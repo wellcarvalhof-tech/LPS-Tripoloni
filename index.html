@@ -8114,15 +8114,22 @@
    * ("quanto do que foi combinado aconteceu"), e mudar um deles era caçar número em cinco
    * lugares. Agora o critério mora aqui, e os gráficos perguntam. */
   var ATEND_VERDE=90, ATEND_AMARELO=60;
-  function atendHex(p){ return (p>=ATEND_VERDE)?'#22c55e':((p>=ATEND_AMARELO)?'#eab308':'#ef4444'); }
-  function atendVar(p){ return (p==null)?'--muted':((p>=ATEND_VERDE)?'--good':((p>=ATEND_AMARELO)?'--warn':'--crit')); }
-  function atendClasse(p){ return (p==null)?'info':((p>=ATEND_VERDE)?'good':((p>=ATEND_AMARELO)?'warn':'crit')); }
-  function atendLegenda(){
-    return 'Verde ≥ '+ATEND_VERDE+'%, amarelo '+ATEND_AMARELO+'–'+ATEND_VERDE+'%, vermelho &lt; '+ATEND_AMARELO+'%.';
+  /* O IRR tem meta própria: 85%. Remover restrição no prazo e cumprir a semana programada são
+   * compromissos diferentes, e a construtora cobra cada um no seu número — por isso a meta é
+   * argumento, e não uma constante só para todo mundo. Quem não passa meta usa a da casa. */
+  var IRR_VERDE=85;
+  function atendMeta(v){ return (v==null)?ATEND_VERDE:v; }
+  function atendHex(p,meta){ var m=atendMeta(meta); return (p>=m)?'#22c55e':((p>=ATEND_AMARELO)?'#eab308':'#ef4444'); }
+  function atendVar(p,meta){ var m=atendMeta(meta); return (p==null)?'--muted':((p>=m)?'--good':((p>=ATEND_AMARELO)?'--warn':'--crit')); }
+  function atendClasse(p,meta){ var m=atendMeta(meta); return (p==null)?'info':((p>=m)?'good':((p>=ATEND_AMARELO)?'warn':'crit')); }
+  function atendLegenda(meta){
+    var m=atendMeta(meta);
+    return 'Verde ≥ '+m+'%, amarelo '+ATEND_AMARELO+'–'+m+'%, vermelho &lt; '+ATEND_AMARELO+'%.';
   }
   /** As três faixas de fundo do gráfico, na altura que cada uma ocupa de verdade. */
-  function atendFaixasSVG(W,topo,base){
-    var h=base-topo, hv=h*(100-ATEND_VERDE)/100, ha=h*(ATEND_VERDE-ATEND_AMARELO)/100, hr=h*ATEND_AMARELO/100;
+  function atendFaixasSVG(W,topo,base,meta){
+    var m=atendMeta(meta);
+    var h=base-topo, hv=h*(100-m)/100, ha=h*(m-ATEND_AMARELO)/100, hr=h*ATEND_AMARELO/100;
     return '<rect x="0" y="'+topo+'" width="'+W+'" height="'+hv.toFixed(1)+'" fill="#22c55e" opacity=".10"/>'+
       '<rect x="0" y="'+(topo+hv).toFixed(1)+'" width="'+W+'" height="'+ha.toFixed(1)+'" fill="#eab308" opacity=".12"/>'+
       '<rect x="0" y="'+(topo+hv+ha).toFixed(1)+'" width="'+W+'" height="'+hr.toFixed(1)+'" fill="#ef4444" opacity=".10"/>';
@@ -8507,7 +8514,7 @@
       return '<div class="mpq"><div class="mpq-l" title="'+escAttr(k)+'">'+escAttr(k)+'</div>'+
         '<div class="mpq-b"><div style="display:flex;height:100%;width:'+Math.max(4,100*n/maxN)+'%;border-radius:3px;overflow:hidden">'+segs+'</div></div>'+
         '<div class="mpq-n mono">'+n+'</div>'+
-        '<div class="mpq-i mono" style="color:var('+atendVar(ind.irr)+')">'+(ind.irr==null?'—':ind.irr+'%')+'</div></div>';
+        '<div class="mpq-i mono" style="color:var('+atendVar(ind.irr,IRR_VERDE)+')">'+(ind.irr==null?'—':ind.irr+'%')+'</div></div>';
     }).join('');
     return '<div class="card"><div class="eyebrow">IRR e situação por '+rotulo+'</div>'+
       '<div class="mpq mpq-head"><div class="mpq-l">'+rotulo+'</div><div class="mpq-b"></div><div class="mpq-n">Nº</div><div class="mpq-i">IRR</div></div>'+
@@ -8526,19 +8533,19 @@
     var ks=Object.keys(porSem).sort(); if(!ks.length)return '<div class="note">Nenhuma restrição com prazo já vencido no período.</div>';
     ks=ks.slice(-20);
     var W=Math.max(320,ks.length*34), H=150, base=H-22, topo=10;
-    var faixas=atendFaixasSVG(W,topo,base);
+    var faixas=atendFaixasSVG(W,topo,base,IRR_VERDE);
     var bw=Math.min(26,(W/ks.length)*0.62);
     var barras=ks.map(function(k,i){
       var g=porSem[k], pct=g.tot?Math.round(100*g.prazo/g.tot):0;
       var x=(i+0.5)*(W/ks.length), h=(base-topo)*pct/100;
-      var cor=atendHex(pct);
+      var cor=atendHex(pct,IRR_VERDE);
       return '<rect x="'+(x-bw/2)+'" y="'+(base-h)+'" width="'+bw+'" height="'+h+'" rx="2" fill="'+cor+'"><title>'+g.lab+': '+g.prazo+' de '+g.tot+' no prazo</title></rect>'+
         '<text x="'+x+'" y="'+(base-h-3)+'" text-anchor="middle" font-size="9" fill="var(--ink-2)">'+pct+'%</text>'+
         '<text x="'+x+'" y="'+(H-6)+'" text-anchor="middle" font-size="9" fill="var(--muted)">'+g.lab+'</text>';
     }).join('');
     return '<div style="overflow-x:auto"><svg viewBox="0 0 '+W+' '+H+'" style="width:100%;min-width:'+W+'px;height:'+H+'px;display:block">'+
       faixas+'<line x1="0" y1="'+base+'" x2="'+W+'" y2="'+base+'" stroke="var(--line)"/>'+barras+'</svg></div>'+
-      '<div class="note" style="margin-top:6px">Semana em que a restrição deveria estar removida. '+atendLegenda()+'</div>';
+      '<div class="note" style="margin-top:6px">Semana em que a restrição deveria estar removida. '+atendLegenda(IRR_VERDE)+'</div>';
   }
 
   /* ---------- Importar a planilha de restrições que a obra já acompanha ----------
@@ -9057,7 +9064,7 @@
       '<input class="einp" type="date" id="mpDashFim" value="'+escAttr(MP_DASH.fim)+'">'+
       '<button class="btn" id="mpDashLimpar">Tudo</button></div>';
     var irrTxt=(ind.irr==null?'—':ind.irr+'%');
-    var irrCor=atendVar(ind.irr);
+    var irrCor=atendVar(ind.irr,IRR_VERDE);
     var kpis='<div class="grid g4" style="margin-bottom:14px">'+
       '<div class="kpi"><div class="stripe" style="background:var('+irrCor+')"></div><div class="lab">IRR</div>'+
         '<div class="val num" style="color:var('+irrCor+')">'+irrTxt+'</div>'+
