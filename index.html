@@ -26926,8 +26926,12 @@
    *  lenta; linhas que se cruzam são frentes que vão se encontrar no mesmo lote. É a mesma
    *  informação da matriz, lida de uma vez só. */
   /* O gráfico de tempo-caminho tem duas escolhas, e as duas mudam o que se enxerga:
-   *   eixos — "como a matriz" (lote na horizontal, tempo subindo na vertical, igual à prancheta)
-   *           ou deitado (tempo na horizontal), que é como a maioria dos livros desenha.
+   *   eixos — "como a matriz" (lote na horizontal, tempo subindo na vertical, igual à prancheta),
+   *           deitado (tempo na horizontal), que é como a maioria dos livros desenha, ou
+   *           "espaço-tempo": o km da obra deitado e o tempo DESCENDO, que é a prancheta que a
+   *           rodovia usa — lá o eixo horizontal é o estaqueamento, não a lista de lotes, e cada
+   *           lote ocupa a extensão que ele tem de verdade. A inclinação da linha passa a ser
+   *           ritmo em km/semana, que é o número com que se discute atraso em obra linear.
    *   por   — uma linha por SERVIÇO (a leitura de resumo: por onde o serviço passou e quando)
    *           ou uma por EQUIPE (a leitura de frente: quem está onde). */
   var TCL_EIXO='matriz', TCL_POR='servico';
@@ -26962,7 +26966,7 @@
       var sv=SERV[si]; if(!sv)return;
       var trechos=Object.keys(porSvc[si]).map(function(li){ return porSvc[si][li]; })
         .sort(function(a,b){ return posDoLote[a.li]-posDoLote[b.li]; });
-      out.push({nome:sv.n,cor:svcColor(sv),trechos:trechos});
+      out.push({nome:sv.n,cor:svcColor(sv),eq:Math.max(1,+sv.eq||1),trechos:trechos});
     });
     return out;
   }
@@ -26970,37 +26974,74 @@
     var segs=viewSegs(segsDaTelaTC()).filter(function(g){ return !TC_HIDDEN_SVC[g.si]&&g.dur>0; });
     if(!segs.length)return '<div class="note">Nada desenhado ainda neste cronograma.</div>';
     var lotIdxs=viewLotIdxs();
+    var espaco=(TCL_EIXO==='espaco');
+    /* No espaço-tempo o eixo é a OBRA, e aí a ordem dos lotes é a do km, não a da prancheta:
+     * lote cadastrado fora de ordem faria a linha voltar atrás sem que nada tivesse voltado. */
+    var temKm=lotIdxs.length>0;
+    lotIdxs.forEach(function(li){ if(LOTE_KM0[li]==null)temKm=false; });
+    if(espaco&&temKm)lotIdxs=lotIdxs.slice().sort(function(a,b){ return (+LOTE_KM0[a]||0)-(+LOTE_KM0[b]||0); });
     var posDoLote={}; lotIdxs.forEach(function(li,i){ posDoLote[li]=i; });
     segs=segs.filter(function(g){ return posDoLote[g.li]!=null; });
     if(!segs.length)return '<div class="note">Nada desenhado nos lotes em exibição.</div>';
     var tw=1; segs.forEach(function(g){ tw=Math.max(tw,g.start+g.dur-1); });
     var nL=lotIdxs.length, comoMatriz=(TCL_EIXO==='matriz');
+    /* A extensão de cada lote em metros. Com km de projeto cadastrado, cada um fica onde está
+     * na rodovia (inclusive com vão entre dois lotes, que é verdade e não erro de desenho);
+     * sem km, eles entram em sequência pelo comprimento; sem nem comprimento, 1 km cada —
+     * o desenho continua valendo como proporção. */
+    var mIni=[], mFim=[], acc=0;
+    lotIdxs.forEach(function(li,i){
+      var c=Math.max(1,+LOTE_COMPR[li]||0)||1000;
+      var a=temKm?(+LOTE_KM0[li]||0):acc;
+      mIni[i]=a; mFim[i]=a+c; acc=a+c;
+    });
+    var mMin=mIni.length?mIni[0]:0, mMax=mFim.length?mFim[mFim.length-1]:1000;
+    mIni.forEach(function(v,i){ mMin=Math.min(mMin,v); mMax=Math.max(mMax,mFim[i]); });
+    var mExt=Math.max(1,mMax-mMin);
     /* Tamanho generoso de proposito: o grafico vive dentro de um quadro que rola, entao
      * apertar tudo pra caber na largura da tela so tornava ilegivel o que ele tem de util —
      * a inclinacao de cada frente. Cada lote e cada semana ganham espaco fixo. */
-    var pl=comoMatriz?74:140, pr=24, pt=comoMatriz?40:22, pb=comoMatriz?34:44;
-    var W=comoMatriz?Math.max(900,pl+pr+nL*118):Math.max(1100,pl+pr+tw*26);
-    var H=comoMatriz?Math.max(520,pt+pb+tw*19):Math.max(420,pt+pb+nL*46);
+    var pl=espaco?96:(comoMatriz?74:140), pr=espaco?30:24, pt=espaco?34:(comoMatriz?40:22), pb=espaco?30:(comoMatriz?34:44);
+    var W=espaco?Math.max(900,Math.min(3600,pl+pr+Math.round(mExt/1000*52)))
+                :(comoMatriz?Math.max(900,pl+pr+nL*118):Math.max(1100,pl+pr+tw*26));
+    var H=espaco?Math.max(520,pt+pb+tw*13)
+                :(comoMatriz?Math.max(520,pt+pb+tw*19):Math.max(420,pt+pb+nL*46));
     var iw=W-pl-pr, ih=H-pt-pb;
     /* Um ponto do desenho é sempre (posição do lote, semana); quem decide onde isso cai na tela
      * é só esta função — trocar os eixos não mexe em mais nada. */
     /* Deitado, o lote cresce de BAIXO pra cima, como numa linha de balanco: o primeiro lote
      * fica na base e a obra sobe. Como a matriz, ele cresce da esquerda pra direita, igual
      * as colunas da prancheta. */
+    /* No espaço-tempo, p (posição em lotes) vira metro antes de virar pixel: é o que faz o
+     * lote de 4 km ocupar o dobro do de 2 km. */
+    var metroDe=function(p){
+      var i=Math.max(0,Math.min(nL-1,Math.floor(p)));
+      if(p>=nL)return mFim[nL-1];
+      var fr=Math.max(0,Math.min(1,p-i));
+      return mIni[i]+(mFim[i]-mIni[i])*fr;
+    };
     var eixoL=function(p){
+      if(espaco)return pl+iw*((metroDe(p)-mMin)/mExt);
       var f=p/Math.max(1,nL);
       return comoMatriz?(pl+iw*f):(pt+ih-ih*f);
     };
     var eixoT=function(w){
       var f=(w-1)/Math.max(1,tw);
+      if(espaco)return pt+ih*f;                   // no espaço-tempo o tempo DESCE
       return comoMatriz?(pt+ih-ih*f):(pl+iw*f);   // como a matriz, o tempo sobe
     };
-    var proj=function(p,w){ return comoMatriz?[eixoL(p),eixoT(w)]:[eixoT(w),eixoL(p)]; };
+    var proj=function(p,w){ return (comoMatriz||espaco)?[eixoL(p),eixoT(w)]:[eixoT(w),eixoL(p)]; };
     var s='';
     lotIdxs.forEach(function(li,i){
       /* Deitado o eixo e invertido (lote cresce pra cima), entao a faixa vai do menor pro
        * maior — sem isso a altura sairia negativa e a faixa nao apareceria. */
       var a=eixoL(i), b=eixoL(i+1), lo=Math.min(a,b), hi=Math.max(a,b), meio=(a+b)/2;
+      if(espaco){
+        if(i%2===0)s+='<rect x="'+lo.toFixed(1)+'" y="'+pt+'" width="'+(hi-lo).toFixed(1)+'" height="'+ih+'" fill="var(--elev)" opacity="0.45"/>';
+        s+='<line x1="'+a.toFixed(1)+'" y1="'+pt+'" x2="'+a.toFixed(1)+'" y2="'+(pt+ih)+'" stroke="var(--line-2)"/>';
+        s+='<text class="axm" style="font-size:9.5px" x="'+meio.toFixed(1)+'" y="'+(pt+ih+14)+'" text-anchor="middle">'+escAttr(LOTS[li]||'')+'</text>';
+        return;
+      }
       if(i%2===0)s+=comoMatriz
         ? '<rect x="'+lo.toFixed(1)+'" y="'+pt+'" width="'+(hi-lo).toFixed(1)+'" height="'+ih+'" fill="var(--elev)" opacity="0.5"/>'
         : '<rect x="'+pl+'" y="'+lo.toFixed(1)+'" width="'+iw+'" height="'+(hi-lo).toFixed(1)+'" fill="var(--elev)" opacity="0.5"/>';
@@ -27011,14 +27052,42 @@
         ? '<text class="axm" style="font-size:10px" x="'+meio.toFixed(1)+'" y="'+(pt-12)+'" text-anchor="middle">'+escAttr(LOTS[li]||'')+'</text>'
         : '<text class="axm" style="font-size:10px" x="'+(pl-8)+'" y="'+(meio+3.5).toFixed(1)+'" text-anchor="end">'+escAttr(LOTS[li]||'')+'</text>';
     });
-    var passo=Math.max(1,Math.ceil(tw/(comoMatriz?26:24)));
+    if(espaco){
+      /* Régua de km em cima, como na prancheta: marca de 1 em 1 km enquanto couber. */
+      s+='<line x1="'+(eixoL(nL)).toFixed(1)+'" y1="'+pt+'" x2="'+pl+'" y2="'+pt+'" stroke="var(--line)" stroke-width="1.2"/>';
+      var kmPasso=1000*Math.max(1,Math.ceil(mExt/1000/Math.max(4,Math.floor(iw/90))));
+      var k0=Math.ceil(mMin/kmPasso)*kmPasso;
+      for(var km=k0;km<=mMax;km+=kmPasso){
+        var xk=pl+iw*((km-mMin)/mExt);
+        s+='<line x1="'+xk.toFixed(1)+'" y1="'+pt+'" x2="'+xk.toFixed(1)+'" y2="'+(pt+ih)+'" stroke="var(--line-2)" stroke-dasharray="2 5"/>'+
+           '<text class="axm" style="font-size:9.5px" x="'+xk.toFixed(1)+'" y="'+(pt-9)+'" text-anchor="middle">'+
+           (temKm?(Math.round(km/1000)+'+000'):(fmtBR(Math.round(km))+' m'))+'</text>';
+      }
+      s+='<text class="axm" style="font-size:9.5px" x="'+(pl-8)+'" y="'+(pt-9)+'" text-anchor="end">'+(temKm?'km':'extensão')+'</text>';
+    }
+    var passo=Math.max(1,Math.ceil(tw/(comoMatriz?26:(espaco?34:24))));
     for(var w=1;w<=tw;w+=passo){
       var t=eixoT(w);
+      if(espaco){
+        s+='<line x1="'+pl+'" y1="'+t.toFixed(1)+'" x2="'+(W-pr)+'" y2="'+t.toFixed(1)+'" stroke="var(--line-2)" stroke-dasharray="2 5"/>'+
+           '<text class="axm" style="font-size:9.5px" x="'+(pl-8)+'" y="'+(t+3.5).toFixed(1)+'" text-anchor="end">S'+w+' · '+fmtDate(mondayOf(w))+'</text>';
+        continue;
+      }
       s+=comoMatriz
         ? '<line x1="'+pl+'" y1="'+t.toFixed(1)+'" x2="'+(W-pr)+'" y2="'+t.toFixed(1)+'" stroke="var(--line-2)" stroke-dasharray="2 4"/>'+
           '<text class="axm" style="font-size:10px" x="'+(pl-8)+'" y="'+(t+3.5).toFixed(1)+'" text-anchor="end">'+rotSem(mondayOf(w))+'</text>'
         : '<line x1="'+t.toFixed(1)+'" y1="'+pt+'" x2="'+t.toFixed(1)+'" y2="'+(pt+ih)+'" stroke="var(--line-2)" stroke-dasharray="2 4"/>'+
           '<text class="axm" style="font-size:10px" x="'+t.toFixed(1)+'" y="'+(H-14)+'" text-anchor="middle" transform="rotate(-35 '+t.toFixed(1)+' '+(H-14)+')">'+rotSem(mondayOf(w))+'</text>';
+    }
+    if(espaco){
+      /* A semana de hoje: no espaço-tempo ela é a régua que diz, para cada serviço, em que km
+       * a frente deveria estar agora — é a leitura que a tela existe para dar. */
+      var wHoje=mapaSemanaPorData(520)(todayISO());
+      if(wHoje&&wHoje>=1&&wHoje<=tw){
+        var yh=eixoT(wHoje);
+        s+='<line x1="'+pl+'" y1="'+yh.toFixed(1)+'" x2="'+(W-pr)+'" y2="'+yh.toFixed(1)+'" stroke="var(--accent)" stroke-width="1.4" stroke-dasharray="5 4"/>'+
+           '<text class="axm" style="font-size:9.5px;font-weight:700" x="'+(pl-8)+'" y="'+(yh+3.5).toFixed(1)+'" text-anchor="end" fill="var(--accent)">S'+wHoje+' · hoje</text>';
+      }
     }
     var frentes=tcLinhasFrentes(segs,posDoLote);
     /* UM ponto por lote, no meio da faixa e no meio da janela de tempo daquele lote.
@@ -27052,6 +27121,18 @@
           var q=proj(posDoLote[tr.li],tr.de);
           s+='<circle cx="'+q[0].toFixed(1)+'" cy="'+q[1].toFixed(1)+'" r="3" fill="'+f.cor+'"><title>'+dica(tr)+'</title></circle>';
         });
+        /* O rótulo que a prancheta de rodovia usa: quantas equipes aquela frente leva. Vai no
+         * trecho mais longo, que é onde há espaço, e na cor da linha — sem isso, doze linhas
+         * coloridas obrigam a ir e voltar na legenda o tempo todo. */
+        if(espaco&&f.eq){
+          var maior=null;
+          f.trechos.forEach(function(tr){ if(!maior||(tr.ate-tr.de)>(maior.ate-maior.de))maior=tr; });
+          if(maior){
+            var pm=proj(posDoLote[maior.li]+0.5,(maior.de+maior.ate)/2);
+            s+='<text style="font-size:10px;font-weight:700" x="'+(pm[0]+5).toFixed(1)+'" y="'+(pm[1]-4).toFixed(1)+'" fill="'+f.cor+'">'+
+               fmtDec(f.eq,(f.eq%1)?2:0)+' eq.</text>';
+          }
+        }
         return;
       }
       /* Como a matriz, um ponto por lote: a leitura aqui e por onde a frente passou, e o
@@ -27082,6 +27163,7 @@
       '<span class="note" style="margin:0">Eixos</span><div style="display:flex;gap:4px">'+
         b('tcleixo','matriz',TCL_EIXO,'Como a matriz','Lote na horizontal e tempo subindo na vertical, igual à prancheta do Tempo-Caminho')+
         b('tcleixo','tempo',TCL_EIXO,'Tempo na horizontal','O desenho deitado, como na maioria dos livros')+
+        b('tcleixo','espaco',TCL_EIXO,'Espaço-tempo','O km da obra na horizontal e o tempo descendo — a prancheta de obra linear. Cada lote ocupa a extensão que tem de verdade')+
       '</div>'+
       '<span style="width:10px"></span>'+
       '<span class="note" style="margin:0">Uma linha por</span><div style="display:flex;gap:4px">'+
@@ -27116,8 +27198,12 @@
       '<div class="note" style="margin-top:8px">'+
       (TCL_POR==='equipe'
         ? 'Uma linha por equipe: cada frente e por onde ela anda. '
-        : 'Uma linha por serviço, na ordem dos lotes: por onde ele passou e quando. Linha que volta atrás é serviço feito fora da ordem dos lotes, por frentes diferentes. ')+
-      'Linha mais deitada é avanço mais devagar; onde duas se cruzam, elas se encontram no mesmo lote. '+
+        : (TCL_EIXO==='espaco'
+          ? 'Uma linha por serviço, na ordem do km: por onde ele passou e quando. Linha que volta atrás é serviço feito fora da ordem da rodovia, por frentes diferentes. '
+          : 'Uma linha por serviço, na ordem dos lotes: por onde ele passou e quando. Linha que volta atrás é serviço feito fora da ordem dos lotes, por frentes diferentes. '))+
+      (TCL_EIXO==='espaco'
+        ? 'No <b>espaço-tempo</b> o eixo horizontal é a obra em quilômetro e o tempo desce: cada lote ocupa a extensão que tem de verdade, os lotes entram na ordem do km e a inclinação da linha é o ritmo (deitada = mais km por semana). A régua tracejada é a semana de hoje — onde ela corta cada linha é o km em que aquela frente deveria estar agora. O número na linha é quantas equipes o serviço tem. '
+        : 'Linha mais deitada é avanço mais devagar; onde duas se cruzam, elas se encontram no mesmo lote. ')+
       'Sai do mesmo cronograma que a matriz mostra, e respeita o filtro de lotes e os serviços escondidos.</div></div>';
     else{
       var cLB=lbSvc();
