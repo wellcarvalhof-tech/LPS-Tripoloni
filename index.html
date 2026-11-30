@@ -5815,7 +5815,10 @@
     var limpo={};
     Object.keys(EQUIPE_MACRO).forEach(function(m){
       var c=EQUIPE_MACRO[m];
-      if(c&&(c.ativo||(c.crew&&c.crew.length)))limpo[m]={ativo:!!c.ativo,crew:(c.crew||[]).slice()};
+      if(c&&(c.ativo||(c.crew&&c.crew.length))){
+        limpo[m]={ativo:!!c.ativo,crew:(c.crew||[]).slice()};
+        if(c.eqPadrao)limpo[m].eqPadrao=c.eqPadrao;   // de qual equipe padrão veio
+      }
     });
     try{
       await sbUpdateObra(selectedObra.id,{equipe_macro:limpo});
@@ -24398,6 +24401,27 @@
     CAT_EQUIPES.forEach(function(e){ if(!achou&&catEqKey(e[0])===catEqKey(s.n))achou=e[0]; });
     return achou;
   }
+  /** O macro (grupo ou macrofluxo) vinculado a uma equipe padrão, ou ''. */
+  function catEqMacroDe(nomePadrao){
+    var k=catEqKey(nomePadrao), achou='';
+    macrosEmUso().forEach(function(m){
+      var c=EQUIPE_MACRO[m];
+      if(!achou&&c&&c.eqPadrao&&catEqKey(c.eqPadrao)===k)achou=m;
+    });
+    return achou;
+  }
+  /** Onde esta equipe padrão mora: {tipo:'macro',chave} | {tipo:'serv',si} | null.
+   *
+   * O vínculo com macro é sempre EXPLÍCITO; por semelhança de nome, só serviço. "LIMPEZA"
+   * costuma existir como serviço e pode existir como macrofluxo ao mesmo tempo, e escolher o
+   * errado sozinho é pior que não escolher: montaria uma equipe de período inteiro onde se
+   * queria uma que acompanha as equipes ativas, e o histograma mudaria sem ninguém pedir. */
+  function catEqAlvoDe(nomePadrao){
+    var m=catEqMacroDe(nomePadrao);
+    if(m)return {tipo:'macro',chave:m};
+    var si=catEqServicoDe(nomePadrao);
+    return si>=0?{tipo:'serv',si:si}:null;
+  }
   function catEqDoCatalogo(nomePadrao){
     var achou=null;
     CAT_EQUIPES.forEach(function(e){ if(!achou&&catEqKey(e[0])===catEqKey(nomePadrao))achou=e; });
@@ -24405,120 +24429,172 @@
   }
   /** Monta a composição de uma equipe padrão em um serviço. Devolve o que entrou e o que não
    *  existe nesta obra — recurso faltando é dito, nunca engolido. */
-  function catEqMontar(nomePadrao,si){
-    var e=catEqDoCatalogo(nomePadrao), s=SERV[si];
-    if(!e||!s)return {ok:false,itens:0,faltaram:[]};
+  function catEqMontar(nomePadrao,alvo){
+    var e=catEqDoCatalogo(nomePadrao);
+    if(!e||!alvo)return {ok:false,itens:0,faltaram:[]};
     var recPorChave={};
     RECURSOS.forEach(function(r){ recPorChave[r.tipo+'::'+catEqKey(r.n)]=r; });
-    var crew=[], faltaram=[];
+    var eqs=Math.max(1,+e[2]||1);
+    var achados=[], faltaram=[];
     (e[1]||[]).forEach(function(it){
       var tipo=(it[0]==='e')?'equipamento':'funcao';
       var r=recPorChave[tipo+'::'+catEqKey(it[1])];
       if(!r){ faltaram.push(it[1]); return; }
-      crew.push({resourceId:r.id,qtyPerTeam:it[2]});
+      achados.push({id:r.id,qtd:it[2]});
     });
-    if(!crew.length)return {ok:false,itens:0,faltaram:faltaram};
-    s.cfg=Object.assign({},s.cfg,{crew:crew,eqPadrao:e[0]});
+    if(!achados.length)return {ok:false,itens:0,faltaram:faltaram};
+    if(alvo.tipo==='macro'){
+      /* No macro a equipe é UMA só para o grupo inteiro, e a quantidade é o total mobilizado —
+       * não "por equipe". Por isso a composição do catálogo entra multiplicada pelo número de
+       * equipes do padrão: é a mesma gente, contada do jeito que esse cadastro conta. */
+      var c=macroCfg(alvo.chave);
+      c.crew=achados.map(function(x){ return {resourceId:x.id,qty:x.qtd*eqs}; });
+      c.ativo=true; c.eqPadrao=e[0];
+      macroDirty();
+      return {ok:true,itens:c.crew.length,faltaram:faltaram,equipes:0,macro:macroRotulo(alvo.chave)};
+    }
+    var s=SERV[alvo.si];
+    if(!s)return {ok:false,itens:0,faltaram:faltaram};
+    s.cfg=Object.assign({},s.cfg,{crew:achados.map(function(x){ return {resourceId:x.id,qtyPerTeam:x.qtd}; }),eqPadrao:e[0]});
     var mudouEq=false;
-    if((+e[2]||1)>1&&(+s.eq||1)===1){ s.eq=+e[2]; mudouEq=true; }
-    SVC_DIRTY[si]=true;
-    return {ok:true,itens:crew.length,faltaram:faltaram,equipes:mudouEq?s.eq:0};
+    if(eqs>1&&(+s.eq||1)===1){ s.eq=eqs; mudouEq=true; }
+    SVC_DIRTY[alvo.si]=true;
+    return {ok:true,itens:achados.length,faltaram:faltaram,equipes:mudouEq?s.eq:0};
   }
-  /** Liga a equipe padrão a um serviço (si<0 desliga). Uma equipe responde por um serviço só. */
-  function catEqVincular(nomePadrao,si){
+  /** Liga a equipe padrão a um alvo (null desliga). Uma equipe responde por um lugar só. */
+  function catEqVincular(nomePadrao,alvo){
     var k=catEqKey(nomePadrao);
     SERV.forEach(function(s,i){
-      if(i===si)return;
+      if(alvo&&alvo.tipo==='serv'&&alvo.si===i)return;
       if(s.cfg&&s.cfg.eqPadrao&&catEqKey(s.cfg.eqPadrao)===k){
         var c=Object.assign({},s.cfg); delete c.eqPadrao; s.cfg=c; SVC_DIRTY[i]=true;
       }
     });
-    if(si<0||!SERV[si])return;
-    SERV[si].cfg=Object.assign({},SERV[si].cfg,{eqPadrao:nomePadrao});
-    SVC_DIRTY[si]=true;
+    macrosEmUso().forEach(function(m){
+      if(alvo&&alvo.tipo==='macro'&&alvo.chave===m)return;
+      var c=EQUIPE_MACRO[m];
+      if(c&&c.eqPadrao&&catEqKey(c.eqPadrao)===k){ delete c.eqPadrao; macroDirty(); }
+    });
+    if(!alvo)return;
+    if(alvo.tipo==='macro'){ macroCfg(alvo.chave).eqPadrao=nomePadrao; macroDirty(); return; }
+    if(!SERV[alvo.si])return;
+    SERV[alvo.si].cfg=Object.assign({},SERV[alvo.si].cfg,{eqPadrao:nomePadrao});
+    SVC_DIRTY[alvo.si]=true;
   }
-  /** A tabela do catálogo: uma linha por equipe padrão, com o serviço desta obra ao lado. */
+  /** A tabela do catálogo: uma linha por equipe padrão, com o alvo desta obra ao lado. */
   function catEqPainelHTML(){
-    if(!SERV.length)return '<div class="note">Cadastre os serviços da obra antes — a equipe padrão precisa de um serviço para morar.</div>';
-    var usados={};
-    CAT_EQUIPES.forEach(function(e){ var si=catEqServicoDe(e[0]); if(si>=0)usados[si]=e[0]; });
+    if(!SERV.length)return '<div class="note">Cadastre os serviços da obra antes — a equipe padrão precisa de um lugar para morar.</div>';
+    /* Quem já está ocupado, para a lista travar o alvo em vez de deixar duas equipes padrão
+     * caírem no mesmo lugar — isso contaria a mesma gente duas vezes no histograma. */
+    var usadoServ={}, usadoMacro={};
+    CAT_EQUIPES.forEach(function(e){
+      var a=catEqAlvoDe(e[0]);
+      if(!a)return;
+      if(a.tipo==='serv')usadoServ[a.si]=e[0]; else usadoMacro[a.chave]=e[0];
+    });
+    var macros=macrosEmUso();
     var linhas=CAT_EQUIPES.map(function(e){
-      var nome=e[0], si=catEqServicoDe(nome), s=si>=0?SERV[si]:null;
-      var crew=s?((s.cfg&&s.cfg.crew)||[]):[];
-      var explicito=!!(s&&s.cfg&&s.cfg.eqPadrao);
-      var opts='<option value="-1">— nenhum serviço desta obra</option>'+SERV.map(function(x,i){
-        var outro=usados[i]&&catEqKey(usados[i])!==catEqKey(nome);
-        return '<option value="'+i+'"'+(i===si?' selected':'')+(outro?' disabled':'')+'>'+
-          escAttr(x.n)+(outro?(' · já é '+escAttr(usados[i])):'')+'</option>';
-      }).join('');
-      var situacao=!s
-        ? '<span class="note" style="margin:0">sem serviço nesta obra</span>'
-        : (crew.length
-          ? ('<span style="color:var(--good)">equipe montada · '+crew.length+' recurso(s) × '+(s.eq||1)+' equipe(s)</span>')
-          : '<span style="color:var(--warn)">serviço sem equipe montada</span>');
+      var nome=e[0], a=catEqAlvoDe(nome);
+      var s=(a&&a.tipo==='serv')?SERV[a.si]:null;
+      var mc=(a&&a.tipo==='macro')?macroCfg(a.chave):null;
+      var crew=s?((s.cfg&&s.cfg.crew)||[]):(mc?(mc.crew||[]):[]);
+      var explicito=!!((s&&s.cfg&&s.cfg.eqPadrao)||(mc&&mc.eqPadrao));
+      var opt=function(v,rot,sel,travadoPor){
+        return '<option value="'+escAttr(v)+'"'+(sel?' selected':'')+(travadoPor?' disabled':'')+'>'+
+          escAttr(rot)+(travadoPor?(' · já é '+escAttr(travadoPor)):'')+'</option>';
+      };
+      var fluxos=macros.filter(macroEhEap), grupos=macros.filter(function(m){ return !macroEhEap(m); });
+      var optsMacro=function(lista){
+        return lista.map(function(m){
+          var travado=usadoMacro[m]&&catEqKey(usadoMacro[m])!==catEqKey(nome);
+          var n=SERV.filter(function(x){ return macroTem(m,x); }).length;
+          return opt('m::'+m,macroRotulo(m)+' ('+n+' serviço'+(n===1?'':'s')+')',!!(a&&a.tipo==='macro'&&a.chave===m),travado?usadoMacro[m]:'');
+        }).join('');
+      };
+      var opts=opt('','— nenhum alvo nesta obra',!a,'')+
+        '<optgroup label="Serviço (equipe acompanha as equipes ativas)">'+
+          SERV.map(function(x,i){
+            var travado=usadoServ[i]&&catEqKey(usadoServ[i])!==catEqKey(nome);
+            return opt('s::'+i,x.n,!!(a&&a.tipo==='serv'&&a.si===i),travado?usadoServ[i]:'');
+          }).join('')+
+        '</optgroup>'+
+        (fluxos.length?('<optgroup label="Macrofluxo da EAP (equipe fica o período todo)">'+optsMacro(fluxos)+'</optgroup>'):'')+
+        '<optgroup label="Macro-grupo (equipe fica o período todo)">'+optsMacro(grupos)+'</optgroup>';
+      var situacao;
+      if(!a)situacao='<span class="note" style="margin:0">sem alvo nesta obra</span>';
+      else if(s)situacao=crew.length
+        ? ('<span style="color:var(--good)">equipe montada · '+crew.length+' recurso(s) × '+(s.eq||1)+' equipe(s)</span>')
+        : '<span style="color:var(--warn)">serviço sem equipe montada</span>';
+      else situacao=crew.length
+        ? ('<span style="color:var('+(mc.ativo?'--good':'--warn')+')">'+macroTipoTxt(a.chave)+' com '+crew.length+' recurso(s)'+(mc.ativo?'':' · desligado')+'</span>')
+        : '<span style="color:var(--warn)">'+macroTipoTxt(a.chave)+' sem equipe montada</span>';
       return '<tr data-eqcat="'+escAttr(nome)+'">'+
         '<td><b>'+escAttr(nome)+'</b>'+(explicito?' <span class="pill">vinculada</span>':'')+'</td>'+
         '<td class="r mono">'+(e[1]||[]).length+'</td>'+
         '<td class="r mono">'+(+e[2]||1)+'</td>'+
-        '<td><select class="einp" data-eqcatsel="'+escAttr(nome)+'" style="min-width:230px">'+opts+'</select></td>'+
+        '<td><select class="einp" data-eqcatsel="'+escAttr(nome)+'" style="min-width:250px">'+opts+'</select></td>'+
         '<td class="note" style="margin:0">'+situacao+'</td>'+
         '<td><button class="btn" data-eqcataplica="'+escAttr(nome)+'" style="padding:3px 9px;font-size:11.5px"'+
-          (s?'':' disabled')+'>'+(crew.length?'Remontar':'Montar')+'</button></td></tr>';
+          (a?'':' disabled')+'>'+(crew.length?'Remontar':'Montar')+'</button></td></tr>';
     }).join('');
-    return '<div class="note" style="margin-bottom:8px">Cada equipe padrão da construtora aponta para o serviço <b>desta obra</b> que corresponde a ela. '+
-      'Quando o nome bate, o vínculo já vem pronto; quando a obra deu outro nome ao serviço, escolha-o na lista — '+
-      'ao vincular, a composição é montada naquele serviço na hora. Um serviço já usado por outra equipe aparece travado na lista.</div>'+
+    return '<div class="note" style="margin-bottom:8px">Cada equipe padrão da construtora aponta para onde ela mora <b>nesta obra</b>: um <b>serviço</b> (a equipe acompanha as equipes ativas dele) ou um <b>macrofluxo / macro-grupo</b> (a equipe fica mobilizada do começo do primeiro serviço ao fim do último). '+
+      'Quando o nome do serviço bate, o vínculo já vem pronto; no resto, escolha na lista — ao vincular, a composição é montada ali na hora. Alvo já usado por outra equipe aparece travado.</div>'+
       '<div class="tbl-wrap"><table class="edtbl" style="font-size:12px"><thead><tr>'+
       '<th>Equipe padrão</th><th class="r">Recursos</th><th class="r" title="Quantas equipes a construtora costuma pôr nessa frente">Equipes</th>'+
-      '<th>Serviço desta obra</th><th>Situação</th><th></th></tr></thead><tbody>'+linhas+'</tbody></table></div>'+
-      '<div class="note" style="margin-top:8px">Montar substitui a composição que estiver no serviço. O número de equipes do padrão só entra onde o serviço ainda está com 1 — mudar esse número muda a duração no cronograma. '+
+      '<th>Onde mora nesta obra</th><th>Situação</th><th></th></tr></thead><tbody>'+linhas+'</tbody></table></div>'+
+      '<div class="note" style="margin-top:8px">Montar substitui a composição que estiver no alvo. Em serviço, a quantidade é <b>por equipe</b> e o número de equipes do padrão só entra onde o serviço ainda está com 1. '+
+      'Em macrofluxo, a equipe é <b>uma só para o grupo inteiro</b>: a quantidade entra multiplicada pelo número de equipes do padrão, e o macrofluxo é ligado na hora — os serviços dele param de contar equipe própria. '+
       'Depois é preciso <b>💾 Salvar alterações</b>.</div>';
   }
   function catEqWire(){
+    var NL=String.fromCharCode(10);
+    var conta=function(a){
+      if(!a)return 0;
+      if(a.tipo==='serv')return ((SERV[a.si].cfg&&SERV[a.si].cfg.crew)||[]).length;
+      return (macroCfg(a.chave).crew||[]).length;
+    };
+    var nomeAlvo=function(a){ return a?(a.tipo==='serv'?SERV[a.si].n:macroRotulo(a.chave)):''; };
+    var monta=function(nome,alvo){
+      var r=catEqMontar(nome,alvo);
+      go('cr-hist');
+      if(!r.ok){
+        toast('Nenhum recurso de "'+nome+'" existe nesta obra'+
+          (r.faltaram.length?(' ('+r.faltaram.slice(0,3).join(', ')+'…)'):'')+
+          ' — carregue o Catálogo padrão de funções e equipamentos primeiro.');
+        return;
+      }
+      toast('"'+nome+'" em "'+nomeAlvo(alvo)+'" · '+r.itens+' recurso(s)'+
+        (r.equipes?(' · '+r.equipes+' equipes'):'')+
+        (r.macro?(' · '+r.macro+' ligado'):'')+
+        (r.faltaram.length?(' · '+r.faltaram.length+' recurso(s) não existem nesta obra'):'')+
+        '. Salve para gravar.');
+    };
     document.querySelectorAll('[data-eqcatsel]').forEach(function(sel){
       sel.addEventListener('change',function(){
-        var nome=sel.getAttribute('data-eqcatsel'), si=+sel.value;
-        var NL=String.fromCharCode(10);
-        if(si<0){
-          catEqVincular(nome,-1);
+        var nome=sel.getAttribute('data-eqcatsel'), v=sel.value;
+        if(!v){
+          catEqVincular(nome,null);
           go('cr-hist');
-          toast('"'+nome+'" ficou sem serviço vinculado. A equipe que já estava montada continua onde está.');
+          toast('"'+nome+'" ficou sem alvo. A equipe que já estava montada continua onde está.');
           return;
         }
-        var s=SERV[si], crew=(s.cfg&&s.cfg.crew)||[];
-        if(crew.length&&!confirm('"'+s.n+'" já tem equipe montada com '+crew.length+' recurso(s).'+NL+NL+
+        var alvo=(v.indexOf('s::')===0)?{tipo:'serv',si:+v.slice(3)}:{tipo:'macro',chave:v.slice(3)};
+        var n=conta(alvo);
+        if(n&&!confirm('"'+nomeAlvo(alvo)+'" já tem equipe montada com '+n+' recurso(s).'+NL+NL+
           'Substituir pela composição padrão de "'+nome+'"?'))
           { go('cr-hist'); return; }
-        var r=catEqMontar(nome,si);
-        go('cr-hist');
-        if(!r.ok){
-          toast('Nenhum recurso de "'+nome+'" existe nesta obra'+
-            (r.faltaram.length?(' ('+r.faltaram.slice(0,3).join(', ')+'…)'):'')+
-            ' — carregue o Catálogo padrão de funções e equipamentos primeiro.');
-          return;
-        }
-        toast('"'+nome+'" vinculada a "'+SERV[si].n+'" · '+r.itens+' recurso(s)'+
-          (r.equipes?(' · '+r.equipes+' equipes'):'')+
-          (r.faltaram.length?(' · '+r.faltaram.length+' recurso(s) não existem nesta obra'):'')+
-          '. Salve para gravar.');
+        monta(nome,alvo);
       });
     });
     document.querySelectorAll('[data-eqcataplica]').forEach(function(b){
       b.addEventListener('click',function(){
         var nome=b.getAttribute('data-eqcataplica');
-        var si=catEqServicoDe(nome);
-        if(si<0){ toast('Escolha antes o serviço desta obra que corresponde a "'+nome+'".'); return; }
-        var NL=String.fromCharCode(10);
-        var crew=(SERV[si].cfg&&SERV[si].cfg.crew)||[];
-        if(crew.length&&!confirm('Remontar a equipe de "'+SERV[si].n+'" pela composição padrão de "'+nome+'"?'+NL+NL+
-          'Os '+crew.length+' recurso(s) que estão lá hoje são substituídos.'))return;
-        var r=catEqMontar(nome,si);
-        go('cr-hist');
-        toast(r.ok
-          ? ('"'+SERV[si].n+'" com a equipe de "'+nome+'" · '+r.itens+' recurso(s)'+
-             (r.equipes?(' · '+r.equipes+' equipes'):'')+
-             (r.faltaram.length?(' · '+r.faltaram.length+' não existem nesta obra'):'')+'. Salve para gravar.')
-          : ('Nenhum recurso de "'+nome+'" existe nesta obra — carregue o Catálogo padrão de funções e equipamentos primeiro.'));
+        var alvo=catEqAlvoDe(nome);
+        if(!alvo){ toast('Escolha antes onde "'+nome+'" mora nesta obra.'); return; }
+        var n=conta(alvo);
+        if(n&&!confirm('Remontar a equipe de "'+nomeAlvo(alvo)+'" pela composição padrão de "'+nome+'"?'+NL+NL+
+          'Os '+n+' recurso(s) que estão lá hoje são substituídos.'))return;
+        monta(nome,alvo);
       });
     });
   }
@@ -24528,9 +24604,12 @@
     var out=[];
     CAT_EQUIPES.forEach(function(e){
       /* Vínculo explícito primeiro, nome depois — é a mesma regra da tabela do catálogo, e ela
-       * mora numa função só para as duas telas não divergirem. */
-      var si=catEqServicoDe(e[0]);
-      if(si<0)return;
+       * mora numa função só para as duas telas não divergirem. Equipe que mora num macrofluxo
+       * não entra aqui: lá a equipe é uma só para o grupo, e montá-la de novo em cada serviço
+       * do grupo contaria a mesma gente várias vezes. */
+      var alvo=catEqAlvoDe(e[0]);
+      if(!alvo||alvo.tipo!=='serv')return;
+      var si=alvo.si;
       var s=SERV[si];
       /* Serviço que já tem equipe montada fica como está. O padrão é ponto de partida para
        * quem não tem nada, não uma correção do que alguém decidiu. */
