@@ -5730,12 +5730,52 @@
   var EQMACRO_DIRTY=false;
   var SEM_COL_EQMACRO=false;  // true quando a migração 36 ainda não rodou
   function macroDe(s){ return (s&&s.grupo)?String(s.grupo).trim():''; }
+  /* Dois jeitos de agrupar serviço, e a obra usa os dois:
+   *
+   *   MACRO-GRUPO  — o campo `grupo` do serviço (Duplicação, Restauração, OAE…). É classificação
+   *                  de contrato, preenchida à mão no cadastro de serviços.
+   *   MACROFLUXO   — o item de nível 1 da EAP (TERRAPLENAGEM, DRENAGEM, ESTRUTURA DO PAVIMENTO).
+   *                  Já existe, já vem do padrão e é a linguagem com que a obra fala do próprio
+   *                  avanço — é o que o Retigráfico desenha.
+   *
+   * Dimensionar equipe por macrofluxo era o que faltava: quem organiza a obra por macrofluxo
+   * tinha de duplicar essa classificação no campo `grupo` só para conseguir uma equipe de
+   * período inteiro. A chave guarda de onde o macro veio ('eap::NOME'), e daí para baixo os dois
+   * andam pelo mesmo caminho — mesma configuração, mesma janela, mesma conta. */
+  function macroChaveEap(nome){ return 'eap::'+nome; }
+  function macroEhEap(m){ return String(m||'').indexOf('eap::')===0; }
+  function macroRotulo(m){ return macroEhEap(m)?String(m).slice(5):String(m||''); }
+  function macroTipoTxt(m){ return macroEhEap(m)?'macrofluxo':'macro-grupo'; }
+  /** Os macrofluxos da EAP que têm serviço nesta obra, na ordem da EAP. */
+  function macrosDaEap(){
+    var vistos={}, out=[];
+    SERV.forEach(function(sv){
+      var e=(typeof retiEtapaDe==='function')?retiEtapaDe(sv.id):null;
+      if(!e||!e.nome||vistos[e.nome])return;
+      vistos[e.nome]=true; out.push({nome:e.nome,ord:+e.ord||900});
+    });
+    out.sort(function(a,b){ return a.ord-b.ord; });
+    return out.map(function(x){ return x.nome; });
+  }
+  /** Este serviço pertence a este macro? Vale para os dois tipos. */
+  function macroTem(m,sv){
+    if(!sv)return false;
+    if(!macroEhEap(m))return macroDe(sv)===m;
+    var e=(typeof retiEtapaDe==='function')?retiEtapaDe(sv.id):null;
+    return !!(e&&e.nome===macroRotulo(m));
+  }
   /** Macro-grupos que existem de fato: os quatro da lista mais qualquer um já gravado nos
    *  serviços (um valor vindo de importação não pode ficar sem onde ser configurado). */
   function macrosEmUso(){
     var vistos={}, out=[];
     MACROS.forEach(function(m){ vistos[m]=true; out.push(m); });
     SERV.forEach(function(s){ var m=macroDe(s); if(m&&!vistos[m]){ vistos[m]=true; out.push(m); } });
+    /* Os macrofluxos entram depois dos macro-grupos e com a chave marcada — uma obra pode ter
+     * "OAE" nos dois, e eles não são a mesma coisa. */
+    macrosDaEap().forEach(function(n){
+      var k=macroChaveEap(n);
+      if(!vistos[k]){ vistos[k]=true; out.push(k); }
+    });
     return out;
   }
   function macroCfg(m){
@@ -5746,7 +5786,28 @@
   }
   function macroAtivo(m){ var c=EQUIPE_MACRO[m]; return !!(c&&c.ativo&&Array.isArray(c.crew)); }
   /** O serviço está sob um macro-grupo ligado? Então a equipe típica dele não conta. */
-  function servicoSobMacro(s){ var m=macroDe(s); return m&&macroAtivo(m)?m:''; }
+  /** O macro LIGADO que responde por este serviço (macro-grupo primeiro, macrofluxo depois),
+   *  ou ''. É ele que faz a equipe própria do serviço parar de contar. */
+  function servicoSobMacro(s){
+    var m=macroDe(s);
+    if(m&&macroAtivo(m))return m;
+    var achou='';
+    macrosDaEap().forEach(function(n){
+      var k=macroChaveEap(n);
+      if(!achou&&macroAtivo(k)&&macroTem(k,s))achou=k;
+    });
+    return achou;
+  }
+  /** Os outros macros LIGADOS que também pegam este serviço — contar os dois conta a mesma
+   *  gente duas vezes, e quem ligou precisa saber disso na tela, não no número. */
+  function macrosConflitantes(m,s){
+    var out=[];
+    macrosEmUso().forEach(function(k){
+      if(k===m||!macroAtivo(k))return;
+      if(macroTem(k,s))out.push(k);
+    });
+    return out;
+  }
   function macroDirty(){ EQMACRO_DIRTY=true; refreshTopSaveBtn(); }
   async function saveEquipeMacro(){
     if(!selectedObra||!EQMACRO_DIRTY)return;
@@ -6493,25 +6554,34 @@
     var svcSel=eqMacro?null:(HIST_SVC==null?(SERV.length?0:null):HIST_SVC);
     var svc=svcSel!=null?SERV[svcSel]:null;
     var twEq=hist.tw||1;
+    var optMacro=function(m){
+      var n=SERV.filter(function(x){ return macroTem(m,x); }).length;
+      return '<option value="m::'+escAttr(m)+'"'+(eqMacro===m?' selected':'')+'>'+escAttr(macroRotulo(m))+
+        ' ('+n+' serviço'+(n===1?'':'s')+')'+(macroAtivo(m)?' · ligado':'')+'</option>';
+    };
+    var listaMacro=macrosEmUso().filter(function(m){ return !macroEhEap(m); });
+    var listaFluxo=macrosEmUso().filter(macroEhEap);
     var equipeSel='<select class="esel" id="histSvcSel" style="max-width:300px">'+
       '<optgroup label="Macro-grupo (equipe fica o período todo)">'+
-        macrosEmUso().map(function(m){
-          var n=SERV.filter(function(s){return macroDe(s)===m;}).length;
-          return '<option value="m::'+escAttr(m)+'"'+(eqMacro===m?' selected':'')+'>'+escAttr(m)+
-            ' ('+n+' serviço'+(n===1?'':'s')+')'+(macroAtivo(m)?' · ligado':'')+'</option>';
-        }).join('')+
+        listaMacro.map(optMacro).join('')+
       '</optgroup>'+
+      (listaFluxo.length?('<optgroup label="Macrofluxo da EAP (equipe fica o período todo)">'+
+        listaFluxo.map(optMacro).join('')+'</optgroup>'):'')+
       '<optgroup label="Serviço (equipe acompanha as equipes ativas)">'+
         SERV.map(function(s,si){
           var sob=servicoSobMacro(s);
-          return '<option value="s::'+si+'"'+(si===svcSel?' selected':'')+'>'+escAttr(s.n)+(sob?(' · sob '+escAttr(sob)):'')+'</option>';
+          return '<option value="s::'+si+'"'+(si===svcSel?' selected':'')+'>'+escAttr(s.n)+(sob?(' · sob '+escAttr(macroRotulo(sob))):'')+'</option>';
         }).join('')+
       '</optgroup></select>';
 
     var corpoEquipe;
     if(eqMacro){
       var mc=macroCfg(eqMacro), mCrew=mc.crew||[];
-      var svcsDoMacro=SERV.filter(function(s){ return macroDe(s)===eqMacro; });
+      var svcsDoMacro=SERV.filter(function(s){ return macroTem(eqMacro,s); });
+      var conflitos=[];
+      svcsDoMacro.forEach(function(s){
+        macrosConflitantes(eqMacro,s).forEach(function(k){ if(conflitos.indexOf(k)<0)conflitos.push(k); });
+      });
       var jan=(hist.janelaMacro||{})[eqMacro];
       var mRows=mCrew.map(function(item){
         var r=RECURSOS.filter(function(x){return x.id===item.resourceId;})[0]; if(!r)return '';
@@ -6527,19 +6597,24 @@
       corpoEquipe=
         '<div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:10px">'+equipeSel+
           '<label class="lotchip'+(mc.ativo?' on':' other')+'" style="cursor:pointer">'+
-            '<input type="checkbox" id="macroAtivo"'+(mc.ativo?' checked':'')+'>Dimensionar '+escAttr(eqMacro)+' por macro-grupo</label>'+
+            '<input type="checkbox" id="macroAtivo"'+(mc.ativo?' checked':'')+'>Dimensionar '+escAttr(macroRotulo(eqMacro))+' por '+macroTipoTxt(eqMacro)+'</label>'+
           '<span class="note">'+svcsDoMacro.length+' serviço(s) no grupo · total mobilizado: <b style="color:var(--ink)">'+
             fmtBR((hist.totalByMacro||{})[eqMacro]||0)+'</b></span>'+
         '</div>'+
         (SEM_COL_EQMACRO?'<div class="banner" style="margin-bottom:8px;border-color:var(--crit)">A coluna <b>equipe_macro</b> ainda não existe no banco. Rode <b>sql/36_equipe_macro.sql</b> no Supabase pra poder salvar.</div>':'')+
+        (conflitos.length?('<div class="banner" style="margin-bottom:8px;border-color:var(--warn)">Serviços deste '+macroTipoTxt(eqMacro)+
+          ' também estão sob <b>'+conflitos.map(function(k){ return escAttr(macroRotulo(k)); }).join('</b>, <b>')+
+          '</b>, que está ligado. As duas equipes contam no histograma — se for a mesma gente, desligue uma.</div>'):'')+
         (!svcsDoMacro.length
-          ? '<div class="banner" style="margin-bottom:8px"><div>Nenhum serviço está classificado como <b>'+escAttr(eqMacro)+'</b>. '+
-            'Marque o macro-grupo dos serviços em <b>Tempo Caminho → Serviços</b> — sem isso o grupo não tem período nem o que executar.</div></div>'
+          ? ('<div class="banner" style="margin-bottom:8px"><div>Nenhum serviço está em <b>'+escAttr(macroRotulo(eqMacro))+'</b>. '+
+            (macroEhEap(eqMacro)
+              ? 'Ligue os serviços a itens deste macrofluxo em <b>Cadastro → EAP de serviços</b> — sem isso o macrofluxo não tem período nem o que executar.'
+              : 'Marque o macro-grupo dos serviços em <b>Tempo Caminho → Serviços</b> — sem isso o grupo não tem período nem o que executar.')+'</div></div>')
           : (mc.ativo
             ? ('<div class="note" style="margin-bottom:8px">A equipe abaixo responde por <b>'+svcsDoMacro.map(function(s){return escAttr(s.n);}).join(', ')+'</b>'+
                (jan?(' e fica mobilizada de <b>'+rotSem(mondayOf(jan.ini))+'</b> a <b>'+rotSem(mondayOf(jan.fim))+'</b>'):'')+
                '. A equipe típica desses serviços <b>deixou de contar</b> — o que estiver cadastrada lá continua guardado, só não entra no histograma enquanto isto estiver ligado.</div>')
-            : '<div class="note" style="margin-bottom:8px">Ligue a chave acima pra esta equipe entrar no histograma. Enquanto estiver desligada, cada serviço do grupo continua contando a equipe típica dele.</div>'))+
+            : ('<div class="note" style="margin-bottom:8px">Ligue a chave acima pra esta equipe entrar no histograma. Enquanto estiver desligada, cada serviço d'+(macroEhEap(eqMacro)?'o macrofluxo':'o grupo')+' continua contando a equipe típica dele.</div>')))+
         (!mCrew.length?'<div class="note">Nenhum recurso nesta equipe de macro-grupo ainda. Busque abaixo pra adicionar.</div>':
           '<div class="tbl-wrap"><table class="edtbl"><thead><tr><th>Recurso</th><th>Tipo</th><th>Quantidade</th>'+JANELA_TH+'<th></th></tr></thead><tbody>'+mRows+'</tbody></table></div>')+
         (RECURSOS.length?(
@@ -17232,7 +17307,7 @@
       if(!macroAtivo(m))return;
       var ini=-1, fim=-1;
       SERV.forEach(function(s,si){
-        if(macroDe(s)!==m)return;
+        if(!macroTem(m,s))return;
         var teams=teamsByService[si]||[];
         for(var i=0;i<teams.length;i++){
           if(!(teams[i]>0))continue;
