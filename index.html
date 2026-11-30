@@ -13598,6 +13598,8 @@
    * Na volta, nada entra adivinhado: o que não casar não é importado, e a tela diz linha por
    * linha o que faltou. Importação que adivinha é a que polui o realizado. */
   var PROD_MOD_CAB=['Data','Serviço','Lote','Estaca inicial','Estaca final','Quantidade','Detalhes'];
+  var RDO_MOD_CAB=['Data','Clima de manhã','Clima à tarde','Condição de trabalho','Efetivo',
+                   'Equipamentos','Ocorrências do dia'];
   async function prodModeloExcel(){
     if(typeof ExcelJS==='undefined'){ alert('Biblioteca de planilha (ExcelJS) não carregou.'); return; }
     if(!SERV.length||!LOTS.length){ alert('Cadastre serviços e lotes antes de baixar o modelo.'); return; }
@@ -13613,7 +13615,23 @@
     for(var i=0;i<n;i++){
       wl.addRow([SERV[i]?SERV[i].n:'',SERV[i]?SERV[i].u:'',LOTS[i]||'']);
     }
+    /* As listas do cabeçalho do dia moram aqui também — é delas que sai a validação. */
+    RDO_CLIMA.forEach(function(p,i){ wl.getCell('E'+(i+2)).value=p[1]; });
+    wl.getCell('E1').value='Clima'; wl.getCell('E1').font={bold:true};
+    RDO_COND.forEach(function(p,i){ wl.getCell('F'+(i+2)).value=p[1]; });
+    wl.getCell('F1').value='Condição'; wl.getCell('F1').font={bold:true};
+    wl.getColumn(5).width=18; wl.getColumn(6).width=26;
     wl.state='visible';
+    /* ---- aba do cabeçalho do dia: uma linha por dia ---- */
+    var wd=wb.addWorksheet('RDO (dia)',{views:[{state:'frozen',ySplit:1}]});
+    wd.columns=[{width:13},{width:17},{width:17},{width:24},{width:10},{width:40},{width:52}];
+    var cabD=wd.addRow(RDO_MOD_CAB);
+    cabD.eachCell(function(c){
+      c.font={bold:true,color:{argb:'FFFFFFFF'},size:11};
+      c.fill={type:'pattern',pattern:'solid',fgColor:{argb:azul}};
+      c.alignment={vertical:'middle',horizontal:'center'};
+    });
+    cabD.height=22;
     /* ---- aba de preenchimento ---- */
     var ws=wb.addWorksheet('Produção',{views:[{state:'frozen',ySplit:1}]});
     ws.columns=[{width:13},{width:34},{width:14},{width:16},{width:16},{width:14},{width:42}];
@@ -13632,8 +13650,29 @@
     var dEx=new Date(Date.UTC(+hoje[0],+hoje[1]-1,+hoje[2]));
     ws.addRow([dEx,sv.n,lo,'','',100,'exemplo — pode apagar esta linha']);
     ws.addRow([dEx,sv.n,lo,'248+000','248+200',250,'exemplo com trecho']);
-    var LINHAS=300;
+    var LINHAS=300, DIAS=60;
     for(var r=4;r<=LINHAS;r++)ws.addRow([]);
+    /* exemplo + validações do dia */
+    var dEx2=new Date(Date.UTC(+hoje[0],+hoje[1]-1,+hoje[2]));
+    wd.addRow([dEx2,'Bom','Nublado','Praticável',34,'2 escavadeiras, 6 caçambas','exemplo — chuva às 15h parou a frente 2']);
+    for(var rd=3;rd<=DIAS;rd++)wd.addRow([]);
+    for(var ld=2;ld<=DIAS;ld++){
+      var lin=wd.getRow(ld);
+      lin.getCell(1).numFmt='dd/mm/yyyy';
+      lin.getCell(1).dataValidation={type:'date',operator:'greaterThan',formulae:[new Date(2000,0,1)],
+        showErrorMessage:true,errorTitle:'Data',error:'Use uma data (dd/mm/aaaa).'};
+      lin.getCell(2).dataValidation={type:'list',allowBlank:true,formulae:['=Listas!$E$2:$E$'+(RDO_CLIMA.length+1)],
+        showErrorMessage:true,errorTitle:'Clima',error:'Escolha um da lista.'};
+      lin.getCell(3).dataValidation={type:'list',allowBlank:true,formulae:['=Listas!$E$2:$E$'+(RDO_CLIMA.length+1)],
+        showErrorMessage:true,errorTitle:'Clima',error:'Escolha um da lista.'};
+      lin.getCell(4).dataValidation={type:'list',allowBlank:true,formulae:['=Listas!$F$2:$F$'+(RDO_COND.length+1)],
+        showErrorMessage:true,errorTitle:'Condição',error:'Escolha um da lista.'};
+      lin.getCell(5).dataValidation={type:'whole',operator:'greaterThanOrEqual',formulae:[0],allowBlank:true,
+        showErrorMessage:true,errorTitle:'Efetivo',error:'Número de pessoas.'};
+      [1,2,3,4,5,6,7].forEach(function(c){
+        lin.getCell(c).border={bottom:{style:'hair',color:{argb:'FFD9DEE7'}}};
+      });
+    }
     var ultS=SERV.length+1, ultL=LOTS.length+1;
     for(var l=2;l<=LINHAS;l++){
       var li=ws.getRow(l);
@@ -13654,9 +13693,10 @@
     /* ---- aba de instruções ---- */
     var wi=wb.addWorksheet('Como preencher');
     wi.columns=[{width:22},{width:96}];
-    var tit=wi.addRow(['Modelo de importação de realizado — '+((window._OBRA&&window._OBRA.nome)||'obra')]);
+    var tit=wi.addRow(['Modelo de RDO — '+((window._OBRA&&window._OBRA.nome)||'obra')]);
     tit.font={bold:true,size:14}; wi.addRow([]);
-    [['Uma linha','Um lançamento: um serviço, num lote, num dia. O mesmo serviço pode repetir no dia (frentes diferentes).'],
+    [['Duas abas','"RDO (dia)" tem uma linha por dia (clima, condição, efetivo, ocorrências). "Produção" tem os serviços lançados em cada dia. Dá para preencher só uma das duas.'],
+     ['Uma linha','Na aba Produção: um serviço, num lote, num dia. O mesmo serviço pode repetir no dia (frentes diferentes).'],
      ['Data','Dia em que a produção aconteceu. Formato de data — não texto.'],
      ['Serviço','Escolha na lista. É o nome cadastrado nesta obra; nome diferente não é importado.'],
      ['Lote','Escolha na lista. Também é o nome cadastrado aqui.'],
@@ -13664,6 +13704,7 @@
      ['Quantidade','Na unidade do serviço (a aba Listas mostra qual é). Maior que zero.'],
      ['Detalhes','Opcional: frente, material, equipamento — o que ajuda a entender o lançamento depois.'],
      ['','' ],
+     ['Cabeçalho do dia','Clima e condição saem de lista. O dia que já existir no sistema é atualizado; o que não existir é criado.'],
      ['Na importação','O que não casar não entra, e a tela diz o que faltou em cada linha.'],
      ['Atenção','A importação ACRESCENTA. Importar o mesmo arquivo duas vezes lança a produção duas vezes.']
     ].forEach(function(p){
@@ -13674,10 +13715,10 @@
     var nome=((window._OBRA&&window._OBRA.nome)||'obra').replace(/[\\/:*?"<>|]+/g,'_').trim()||'obra';
     var blob=new Blob([buf],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
     var url=URL.createObjectURL(blob);
-    var a=document.createElement('a'); a.href=url; a.download=nome+'_modelo_realizado.xlsx';
+    var a=document.createElement('a'); a.href=url; a.download=nome+'_modelo_rdo.xlsx';
     document.body.appendChild(a); a.click(); document.body.removeChild(a);
     setTimeout(function(){ URL.revokeObjectURL(url); },2000);
-    toast('Modelo baixado — serviço e lote já saem em lista suspensa.');
+    toast('Modelo de RDO baixado — cabeçalho do dia numa aba, serviços na outra, tudo em lista suspensa.');
   }
   /** Data da planilha: serial do Excel, Date ou texto dd/mm/aaaa. Devolve ISO ou ''. */
   function prodDataDe(v){
@@ -13700,10 +13741,11 @@
     if(!selectedObra){ alert('Abra uma obra antes de importar.'); return; }
     if(isReadOnly()){ alert('Seu perfil é só de visualização.'); return; }
     var ws=wb.Sheets['Produção']||wb.Sheets['Producao']||wb.Sheets[wb.SheetNames[0]];
-    if(!ws){ alert('Planilha vazia.'); return; }
-    var aoa=sheetRows(ws);
-    if(aoa.length<2){ alert('A planilha não tem linhas.'); return; }
     var NL=String.fromCharCode(10);
+    var wsDia=wb.Sheets['RDO (dia)']||wb.Sheets['RDO']||wb.Sheets['Dia'];
+    var aoa=ws?sheetRows(ws):[];
+    if(aoa.length<2&&!wsDia){ alert('A planilha não tem linhas.'); return; }
+    if(aoa.length<2)aoa=[PROD_MOD_CAB];
     /* O cabeçalho manda: a ordem das colunas pode mudar, o nome não. */
     var norm=function(x){ return estNorm(x).replace(/\./g,''); };
     var cab=(aoa[0]||[]).map(norm);
@@ -13757,17 +13799,65 @@
         estFim:(cEf>=0?String(row[cEf]==null?'':row[cEf]).trim():''),
         obs:(cO>=0?String(row[cO]==null?'':row[cO]).trim():'')});
     });
-    if(!bons.length){
+    /* ---- cabeçalho do dia ---- */
+    var dias2=[], ruinsDia=[];
+    if(wsDia){
+      var ad=sheetRows(wsDia);
+      var cabd=(ad[0]||[]).map(norm);
+      var achad=function(lista){
+        for(var j=0;j<lista.length;j++)for(var i=0;i<cabd.length;i++)if(cabd[i]===lista[j])return i;
+        return -1;
+      };
+      var dD=achad(['DATA']), dCm=achad(['CLIMA DE MANHA','CLIMA MANHA','CLIMA DE MANHÃ']),
+          dCt=achad(['CLIMA A TARDE','CLIMA TARDE','CLIMA À TARDE']),
+          dCo=achad(['CONDICAO DE TRABALHO','CONDICAO','CONDIÇÃO']),
+          dEf=achad(['EFETIVO']), dEq=achad(['EQUIPAMENTOS']),
+          dOc=achad(['OCORRENCIAS DO DIA','OCORRENCIAS','OCORRÊNCIAS']);
+      var chave=function(lista,txt){
+        var k=estNorm(txt), achou='';
+        lista.forEach(function(p){ if(!achou&&(estNorm(p[1])===k||estNorm(p[0])===k))achou=p[0]; });
+        return achou;
+      };
+      if(dD>=0)ad.slice(1).forEach(function(row,ix){
+        if(!row)return;
+        var vazia2=true;
+        for(var k2=0;k2<row.length;k2++)if(row[k2]!=null&&String(row[k2]).trim()!==''){ vazia2=false; break; }
+        if(vazia2)return;
+        var data2=prodDataDe(row[dD]);
+        if(!data2){ ruinsDia.push({linha:ix+2,erro:'data em branco ou ilegível'}); return; }
+        dias2.push({data:data2,
+          clima_manha:(dCm>=0?chave(RDO_CLIMA,row[dCm]):'')||null,
+          clima_tarde:(dCt>=0?chave(RDO_CLIMA,row[dCt]):'')||null,
+          condicao:(dCo>=0?chave(RDO_COND,row[dCo]):'')||null,
+          efetivo:(dEf>=0&&row[dEf]!=null&&row[dEf]!=='')?(pnum(row[dEf])||0):null,
+          equipamentos:(dEq>=0?String(row[dEq]==null?'':row[dEq]).trim():'')||null,
+          ocorrencias:(dOc>=0?String(row[dOc]==null?'':row[dOc]).trim():'')||null});
+      });
+    }
+    if(!bons.length&&!dias2.length){
       alert('Nenhuma linha pôde ser importada.'+NL+NL+
         (ruins.length?('Primeiros problemas:'+NL+ruins.slice(0,8).map(function(p){ return 'linha '+p.linha+': '+p.erro; }).join(NL)):'A planilha está vazia.'));
       return;
     }
     var total=bons.reduce(function(a,b){ return a+b.qtd; },0);
     var dias={}; bons.forEach(function(b){ dias[b.data]=1; });
-    if(!confirm('Importar '+bons.length+' lançamento(s) de produção?'+NL+NL+
-      Object.keys(dias).length+' dia(s) · '+total.toLocaleString('pt-BR')+' em quantidade somada.'+NL+
+    var oque=[];
+    if(bons.length)oque.push(bons.length+' lançamento(s) de produção');
+    if(dias2.length)oque.push('o cabeçalho de '+dias2.length+' dia(s)');
+    if(!confirm('Importar '+oque.join(' e ')+'?'+NL+NL+
+      (bons.length?(Object.keys(dias).length+' dia(s) com produção · '+total.toLocaleString('pt-BR')+' em quantidade somada.'+NL):'')+
       (ruins.length?(ruins.length+' linha(s) não entram: '+ruins.slice(0,3).map(function(p){ return 'linha '+p.linha+' ('+p.erro+')'; }).join('; ')+(ruins.length>3?' e mais '+(ruins.length-3):'')+'.'+NL):'')+
       NL+'A importação ACRESCENTA ao que já está lançado — ela não substitui nada.'))return;
+    /* O cabeçalho do dia entra primeiro: ele é o RDO, e é o que a tela mostra no topo. */
+    var diasOk=0, diasErro='';
+    for(var di=0;di<dias2.length;di++){
+      var d2=dias2[di];
+      try{
+        await sbSalvaRdoDia(d2.data,{clima_manha:d2.clima_manha,clima_tarde:d2.clima_tarde,
+          condicao:d2.condicao,efetivo:d2.efetivo,equipamentos:d2.equipamentos,ocorrencias:d2.ocorrencias});
+        diasOk++;
+      }catch(e2){ if(!diasErro)diasErro=(e2&&e2.message)||String(e2); }
+    }
     var linhas=bons.map(function(b){
       var o={id:newUuid(),obra_id:selectedObra.id,data:b.data,servico_id:b.servId,lote_id:b.loteId,
              quantidade:b.qtd,observacao:b.obs||null};
@@ -13792,7 +13882,13 @@
         qtd:+o.quantidade||0,estIni:bons[i].estIni||'',estFim:bons[i].estFim||'',obs:bons[i].obs||''});
     });
     renderProd();
-    toast(bons.length+' lançamento(s) importado(s)'+(ruins.length?(' · '+ruins.length+' linha(s) ignorada(s)'):'')+'.');
+    toast(bons.length+' lançamento(s) importado(s)'+
+      (diasOk?(' · '+diasOk+' cabeçalho(s) de dia'):'')+
+      (ruins.length?(' · '+ruins.length+' linha(s) ignorada(s)'):'')+'.');
+    if(diasErro)setTimeout(function(){
+      alert('A produção entrou, mas o cabeçalho do dia não:'+NL+NL+diasErro+NL+NL+
+        'Normalmente é a migração sql/42_rdo.sql, que cria a tabela do RDO.');
+    },300);
     if(ruins.length)setTimeout(function(){
       alert('Linhas que não entraram:'+NL+NL+ruins.slice(0,20).map(function(p){ return 'linha '+p.linha+': '+p.erro; }).join(NL)+
         (ruins.length>20?(NL+'… e mais '+(ruins.length-20)):''));
@@ -13806,8 +13902,8 @@
     var tabs='<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:14px">'+
       '<div class="subtabs" style="margin:0">'+[['lista','Lista'],['tc','Tempo-Caminho'],['realizado','Realizado'],['matriz','Matriz de estacas']].map(function(t){return '<button class="subtab'+(window._prodMode===t[0]?' active':'')+'" data-pmode="'+t[0]+'">'+t[1]+'</button>';}).join('')+'</div>'+
       '<div style="display:flex;gap:8px;flex-wrap:wrap">'+
-        '<button class="btn" id="prodModeloBtn" title="Planilha em branco com serviço e lote em lista suspensa, já com os nomes desta obra">↧ Modelo de realizado</button>'+
-        '<button class="btn" id="prodModeloImp" title="Importa a planilha preenchida pelo modelo: data, serviço, lote, estacas, quantidade e detalhes">↥ Importar pelo modelo</button>'+
+        '<button class="btn" id="prodModeloBtn" title="Planilha do RDO: uma aba para o cabeçalho do dia (clima, condição, efetivo, ocorrências) e outra para os serviços, com serviço e lote em lista suspensa">↧ Modelo de RDO</button>'+
+        '<button class="btn" id="prodModeloImp" title="Importa o RDO preenchido no modelo: cabeçalho do dia e os serviços lançados nele">↥ Importar RDO</button>'+
         '<button class="btn" id="estBancosBtn" title="Planilha de acompanhamento da obra: lê os bancos BD_CARGAS, BD_RACHÃO e B.D_BASE e grava a produção com data, lote e serviço">↥ Importar produção da planilha</button>'+
         '<button class="btn" id="estCargasBtn" title="Planilha semanal de cargas por km (corte, aterro, bota-fora): vira o realizado de corte e aterro, cargas vezes os m3 do caminhão">↥ Importar cargas</button>'+
         '<button class="btn" id="estRealBtnTop" title="Preenche o realizado das estacas que já têm data de término — é o que traz o retroativo do informe de produção pra cá">↻ Puxar realizado das estacas</button>'+
