@@ -7898,10 +7898,256 @@
   };
 
 
+  /* ================= PPC & Causas =================
+   * Até aqui esta tela mostrava números de exemplo — o PPC de verdade estava na Programação
+   * Semanal, uma semana por vez, e a leitura do conjunto (está melhorando? qual causa manda?
+   * qual frente não fecha?) só existia no Excel que alguém montava à mão todo mês.
+   *
+   * Agora sai do banco: cada compromisso da obra tem semana, grupo de atividade, status e, se
+   * não foi cumprido, a causa. Os cinco indicadores do padrão da construtora saem daí:
+   *
+   *   PPC semanal · PPC por grupo de atividade · top causas acumuladas ·
+   *   a causa que mais pesou em cada semana · as três que mais pesam em cada grupo
+   *
+   * Uma consulta só para a obra inteira: por plano seriam dezenas de idas ao banco. */
+  var PPC_DASH={lido:false,carregando:false,erro:'',planos:[],itens:[],causas:{}};
+  var PPC_JANELA=8;        // quantas semanas o painel mostra
+  async function ppcCarrega(forca){
+    if(PPC_DASH.carregando||!selectedObra||!SB)return;
+    if(PPC_DASH.lido&&!forca)return;
+    PPC_DASH.carregando=true; PPC_DASH.erro='';
+    if(current==='lp-ppc')ppcDesenha();
+    try{
+      var planos=await sbProgPlanos(selectedObra.id);
+      var r=await sbTudo(function(){
+        return SB.from('compromissos')
+          .select('plano_id,status,causa_id,grupo,etapa,servico_id')
+          .eq('obra_id',selectedObra.id).order('id',{ascending:true});
+      });
+      if(r.error)throw r.error;
+      var cz=await sbProgCausas(selectedObra.id);
+      var mapa={}; (cz||[]).forEach(function(c){ mapa[c.id]={nome:c.nome,categoria:c.categoria||''}; });
+      PPC_DASH.planos=planos.slice().sort(function(a,b){
+        return (a.data_inicio||'')<(b.data_inicio||'')?-1:((a.data_inicio||'')>(b.data_inicio||'')?1:0);
+      });
+      PPC_DASH.itens=r.data||[];
+      PPC_DASH.causas=mapa;
+    }catch(e){ PPC_DASH.erro=(e&&e.message)||String(e); }
+    PPC_DASH.lido=true; PPC_DASH.carregando=false;
+    if(current==='lp-ppc')ppcDesenha();
+  }
+  function ppcNomeCausa(id){
+    if(!id)return 'Sem causa informada';
+    var c=PPC_DASH.causas[id];
+    return (c&&c.nome)||'Causa removida';
+  }
+  /** O grupo de atividade de um compromisso: o que a programação escreveu, senão o macrofluxo
+   *  da EAP do serviço, senão o próprio serviço. Ninguém fica fora do gráfico por falta de
+   *  classificação — "Sem grupo" também é uma leitura. */
+  function ppcGrupo(it){
+    var g=(it.grupo||'').trim();
+    if(g)return g;
+    var sv=null;
+    SERV.forEach(function(s){ if(s.id===it.servico_id)sv=s; });
+    if(sv){
+      var e=(typeof retiEtapaDe==='function')?retiEtapaDe(sv.id):null;
+      if(e&&e.nome)return e.nome;
+      return sv.n;
+    }
+    return (it.etapa||'').trim()||'Sem grupo';
+  }
+  function ppcRotuloSemana(pl){
+    var ini=pl.data_inicio?brDate(pl.data_inicio).slice(0,5):'';
+    var s=(pl.semana_iso||'').replace(/^(\d{4})-?W?(\d{1,2})$/,'$1 $2');
+    return {curto:(s||'—'),data:ini};
+  }
+  /** Tudo que os cinco gráficos precisam, numa passada só. */
+  function ppcDados(){
+    var planos=PPC_DASH.planos.filter(function(pl){ return !!pl.id; });
+    var porPlano={};
+    PPC_DASH.itens.forEach(function(it){
+      (porPlano[it.plano_id]||(porPlano[it.plano_id]=[])).push(it);
+    });
+    var comItens=planos.filter(function(pl){ return (porPlano[pl.id]||[]).length>0; });
+    if(PPC_JANELA)comItens=comItens.slice(-PPC_JANELA);
+    var semanas=comItens.map(function(pl){
+      var lista=porPlano[pl.id]||[];
+      var ok=0; lista.forEach(function(it){ if(it.status==='concluido')ok++; });
+      var rot=ppcRotuloSemana(pl);
+      return {id:pl.id,lab:rot.curto,data:rot.data,t:lista.length,ok:ok,
+              pct:lista.length?Math.round(100*ok/lista.length):0,itens:lista};
+    });
+    /* PPC por grupo: a mesma conta, dentro de cada grupo de atividade. */
+    var grupos={}, ordemG=[];
+    semanas.forEach(function(sm,si){
+      sm.itens.forEach(function(it){
+        var g=ppcGrupo(it);
+        if(!grupos[g]){ grupos[g]={nome:g,sem:semanas.map(function(){ return {t:0,ok:0}; }),t:0,ok:0,causas:{}}; ordemG.push(g); }
+        var G=grupos[g];
+        G.sem[si].t++; G.t++;
+        if(it.status==='concluido'){ G.sem[si].ok++; G.ok++; }
+        else { var n=ppcNomeCausa(it.causa_id); G.causas[n]=(G.causas[n]||0)+1; }
+      });
+    });
+    /* Causas: só o que não foi cumprido. */
+    var acum={}, totalNC=0;
+    semanas.forEach(function(sm){
+      sm.nc=0; sm.causas={};
+      sm.itens.forEach(function(it){
+        if(it.status==='concluido')return;
+        var n=ppcNomeCausa(it.causa_id);
+        acum[n]=(acum[n]||0)+1; totalNC++;
+        sm.causas[n]=(sm.causas[n]||0)+1; sm.nc++;
+      });
+      var topo=null;
+      Object.keys(sm.causas).forEach(function(n){ if(!topo||sm.causas[n]>sm.causas[topo])topo=n; });
+      sm.topCausa=topo?{nome:topo,n:sm.causas[topo],pct:Math.round(100*sm.causas[topo]/sm.nc)}:null;
+    });
+    var topAcum=Object.keys(acum).map(function(n){
+      return {nome:n,n:acum[n],pct:totalNC?Math.round(100*acum[n]/totalNC):0};
+    }).sort(function(a,b){ return b.n-a.n; });
+    var listaG=ordemG.map(function(g){ return grupos[g]; })
+      .sort(function(a,b){ return b.t-a.t; });
+    listaG.forEach(function(G){
+      var nc=0; Object.keys(G.causas).forEach(function(n){ nc+=G.causas[n]; });
+      G.top3=Object.keys(G.causas).map(function(n){
+        return {nome:n,n:G.causas[n],pct:nc?Math.round(100*G.causas[n]/nc):0};
+      }).sort(function(a,b){ return b.n-a.n; }).slice(0,3);
+      G.pct=G.t?Math.round(100*G.ok/G.t):0;
+    });
+    return {semanas:semanas,grupos:listaG,topAcum:topAcum,totalNC:totalNC,
+            total:semanas.reduce(function(a,s){ return a+s.t; },0),
+            ok:semanas.reduce(function(a,s){ return a+s.ok; },0)};
+  }
+  /* ---------- desenhos ---------- */
+  /** Colunas com rótulo em cima e faixa de atendimento ao fundo. */
+  function ppcColunasSVG(itens,o){
+    o=o||{};
+    var W=o.W||620, H=o.H||200, pl=34, pr=10, pt=18, pb=o.pb||34;
+    var iw=W-pl-pr, ih=H-pt-pb;
+    if(!itens.length)return '<div class="note">Sem semanas programadas no período.</div>';
+    /* A faixa verde/amarelo/vermelho é a régua do PPC. Num gráfico de causa ela mentiria:
+     * lá, percentual alto é problema grande, não meta cumprida. */
+    var s=o.semFaixa?'':atendFaixasSVG(W,pt,pt+ih,o.meta||PPC_VERDE,o.piso||PPC_AMARELO);
+    for(var g=0;g<=100;g+=25){
+      var y=pt+ih-ih*g/100;
+      s+='<line x1="'+pl+'" y1="'+y.toFixed(1)+'" x2="'+(W-pr)+'" y2="'+y.toFixed(1)+'" stroke="var(--line-2)" stroke-dasharray="2 4"/>'+
+         '<text class="axm" style="font-size:9px" x="'+(pl-6)+'" y="'+(y+3).toFixed(1)+'" text-anchor="end">'+g+'%</text>';
+    }
+    var passo=iw/itens.length, bw=Math.min(o.bw||40,passo*0.56);
+    itens.forEach(function(it,i){
+      var x=pl+passo*(i+0.5), h=ih*(it.pct||0)/100;
+      s+='<rect x="'+(x-bw/2).toFixed(1)+'" y="'+(pt+ih-h).toFixed(1)+'" width="'+bw.toFixed(1)+
+         '" height="'+Math.max(1,h).toFixed(1)+'" rx="2" fill="'+(o.cor||atendHex(it.pct||0,o.meta||PPC_VERDE,o.piso||PPC_AMARELO))+'">'+
+         '<title>'+escAttr(it.dica||(it.lab+': '+it.pct+'%'))+'</title></rect>'+
+         '<text x="'+x.toFixed(1)+'" y="'+(pt+ih-h-4).toFixed(1)+'" text-anchor="middle" font-size="10" font-weight="700" fill="var(--ink-2)">'+(it.pct||0)+'%</text>'+
+         '<text x="'+x.toFixed(1)+'" y="'+(H-pb+13)+'" text-anchor="middle" font-size="9" fill="var(--muted)">'+escAttr(it.lab)+'</text>'+
+         (it.sub?('<text x="'+x.toFixed(1)+'" y="'+(H-pb+24)+'" text-anchor="middle" font-size="8.5" fill="var(--muted)">'+escAttr(it.sub)+'</text>'):'');
+    });
+    s+='<line x1="'+pl+'" y1="'+(pt+ih)+'" x2="'+(W-pr)+'" y2="'+(pt+ih)+'" stroke="var(--line)"/>';
+    return '<svg class="chart" viewBox="0 0 '+W+' '+H+'" style="width:100%;height:auto">'+s+'</svg>';
+  }
+  /** Barras horizontais com nome à esquerda e % à direita — o formato de Pareto da casa. */
+  function ppcBarrasHTML(itens,cor){
+    if(!itens.length)return '<div class="note">Nada a mostrar no período.</div>';
+    var max=itens[0].pct||1;
+    return itens.map(function(it){
+      return '<div class="barrow" title="'+escAttr(it.nome+' · '+it.n+' ocorrência(s)')+'">'+
+        '<span class="note" style="margin:0">'+escAttr(it.nome)+'</span>'+
+        '<div class="track"><div class="fill" style="width:'+Math.round(100*(it.pct||0)/max)+'%;background:'+(cor||'var(--crit)')+'"></div></div>'+
+        '<span class="num" style="text-align:right;font-weight:600">'+(it.pct||0)+'%</span></div>';
+    }).join('');
+  }
+  function ppcDesenha(){
+    var raiz=document.getElementById('ppcRaiz');
+    if(!raiz)return;
+    if(!SB||OFFLINE_MODE){
+      raiz.innerHTML='<div class="card"><div class="note">Sem conexão: o PPC lê a Programação Semanal direto do banco.</div></div>';
+      return;
+    }
+    if(PPC_DASH.carregando&&!PPC_DASH.lido){
+      raiz.innerHTML='<div class="card"><div class="note">Carregando a programação da obra…</div></div>';
+      return;
+    }
+    if(PPC_DASH.erro){
+      raiz.innerHTML='<div class="banner" style="border-color:var(--crit)">Não deu pra ler a programação: '+escAttr(PPC_DASH.erro)+'</div>';
+      return;
+    }
+    var D=ppcDados();
+    if(!D.semanas.length){
+      raiz.innerHTML='<div class="card"><div class="eyebrow">Nada programado ainda</div>'+
+        '<div class="note">O PPC nasce da <b>Programação Semanal</b>: crie a semana, marque o que foi concluído e informe a causa do que não foi. '+
+        'Os indicadores aparecem aqui sozinhos.</div>'+
+        '<button class="btn" data-nav="lp-semana" style="margin-top:10px">Ir para a Programação Semanal →</button></div>';
+      var b=raiz.querySelector('[data-nav]');
+      if(b)b.addEventListener('click',function(){ go('lp-semana'); });
+      return;
+    }
+    var geral=D.total?Math.round(100*D.ok/D.total):0;
+    var ult=D.semanas[D.semanas.length-1];
+    var kpis='<div class="kpis" style="margin-bottom:12px">'+
+      kpi(atendClasse(ult.pct,PPC_VERDE,PPC_AMARELO),'PPC da última semana',ult.pct+'%',ult.lab+(ult.data?(' · '+ult.data):'')+' · '+ult.ok+' de '+ult.t)+
+      kpi(atendClasse(geral,PPC_VERDE,PPC_AMARELO),'PPC do período',geral+'%',D.ok+' de '+D.total+' compromissos em '+D.semanas.length+' semana(s)')+
+      kpi(D.totalNC?'crit':'good','Não cumpridos',String(D.totalNC),D.topAcum.length?('maior causa: '+D.topAcum[0].nome):'nenhum no período')+
+      kpi('info','Grupos de atividade',String(D.grupos.length),'com compromisso no período')+
+      '</div>';
+    var semanal='<div class="card" style="margin-bottom:12px"><div class="eyebrow">PPC semanal</div>'+
+      '<div class="note" style="margin-bottom:6px">Compromissos concluídos ÷ programados em cada semana. '+atendLegenda(PPC_VERDE,PPC_AMARELO)+'</div>'+
+      ppcColunasSVG(D.semanas.map(function(s){
+        return {lab:s.lab,sub:s.data,pct:s.pct,dica:s.lab+': '+s.ok+' de '+s.t};
+      }),{W:Math.max(620,D.semanas.length*86),H:220})+'</div>';
+    var porGrupo='<div class="card" style="margin-bottom:12px"><div class="eyebrow">PPC por grupo de atividade</div>'+
+      '<div class="note" style="margin-bottom:8px">A mesma conta dentro de cada frente: onde o combinado fecha e onde não fecha.</div>'+
+      '<div class="grid g3" style="gap:12px">'+D.grupos.slice(0,9).map(function(G){
+        return '<div class="card" style="margin:0;padding:10px 12px">'+
+          '<div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px">'+
+            '<b style="font-size:12.5px">'+escAttr(G.nome)+'</b>'+
+            '<span class="mono" style="color:var('+atendVar(G.pct,PPC_VERDE,PPC_AMARELO)+');font-weight:700">'+G.pct+'%</span></div>'+
+          '<div class="note" style="margin:0 0 4px">'+G.ok+' de '+G.t+' no período</div>'+
+          ppcColunasSVG(D.semanas.map(function(s,i){
+            var c=G.sem[i];
+            return {lab:s.lab.split(' ').pop(),pct:c.t?Math.round(100*c.ok/c.t):0,
+                    dica:G.nome+' · '+s.lab+': '+c.ok+' de '+c.t};
+          }),{W:300,H:140,bw:26,pb:18})+'</div>';
+      }).join('')+'</div></div>';
+    var causas='<div class="grid g2" style="gap:12px;margin-bottom:12px">'+
+      '<div class="card"><div class="eyebrow">Top causas acumuladas</div>'+
+        '<div class="note" style="margin-bottom:8px">Entre os '+D.totalNC+' compromissos não cumpridos do período.</div>'+
+        ppcBarrasHTML(D.topAcum.slice(0,7))+'</div>'+
+      '<div class="card"><div class="eyebrow">A causa que mais pesou em cada semana</div>'+
+        '<div class="note" style="margin-bottom:8px">Percentual dela sobre os não cumpridos daquela semana.</div>'+
+        ppcColunasSVG(D.semanas.map(function(s){
+          return {lab:s.lab.split(' ').pop(),sub:s.topCausa?s.topCausa.nome.slice(0,18):'—',
+                  pct:s.topCausa?s.topCausa.pct:0,
+                  dica:s.topCausa?(s.topCausa.nome+': '+s.topCausa.n+' de '+s.nc):'sem não cumprimento'};
+        }),{W:Math.max(360,D.semanas.length*78),H:210,cor:'var(--accent)',pb:44,semFaixa:true})+'</div>'+
+      '</div>';
+    var top3='<div class="card"><div class="eyebrow">Top 3 causas por grupo de atividade</div>'+
+      '<div class="note" style="margin-bottom:8px">Dentro de cada frente, o que mais impediu o combinado de acontecer.</div>'+
+      '<div class="grid g3" style="gap:12px">'+D.grupos.filter(function(G){ return G.top3.length; }).slice(0,9).map(function(G){
+        return '<div class="card" style="margin:0;padding:10px 12px">'+
+          '<b style="font-size:12.5px">'+escAttr(G.nome)+'</b>'+
+          '<div class="note" style="margin:0 0 6px">'+(G.t-G.ok)+' não cumprido(s)</div>'+
+          ppcBarrasHTML(G.top3)+'</div>';
+      }).join('')+'</div></div>';
+    raiz.innerHTML=kpis+semanal+porGrupo+causas+top3;
+  }
+  function ppcSetup(){
+    var sel=document.getElementById('ppcJanela');
+    if(sel)sel.addEventListener('change',function(){ PPC_JANELA=+sel.value||0; ppcDesenha(); });
+    var b=document.getElementById('ppcRecarrega');
+    if(b)b.addEventListener('click',function(){ ppcCarrega(true); });
+    if(!PPC_DASH.lido)ppcCarrega();
+    else ppcDesenha();
+  }
   VIEWS['lp-ppc']=function(){
-    return head('PPC & Causas','Percentual de Planejamento Concluído e Pareto das causas de não cumprimento',impBtn())+
-    '<div class="grid g-2-1"><div class="card"><div class="eyebrow">Evolução</div><h3 style="margin-bottom:12px">PPC semanal</h3><div id="ppcb2"></div></div>'+
-    '<div class="card"><div class="eyebrow">Pareto</div><h3 style="margin-bottom:12px">Causas (PNC)</h3><div id="pnc"></div></div></div>';
+    var jan='<select class="esel" id="ppcJanela" style="height:28px" title="Quantas semanas o painel considera">'+
+      [[4,'Últimas 4 semanas'],[8,'Últimas 8 semanas'],[12,'Últimas 12 semanas'],[0,'Todas as semanas']].map(function(o){
+        return '<option value="'+o[0]+'"'+(PPC_JANELA===o[0]?' selected':'')+'>'+o[1]+'</option>';
+      }).join('')+'</select>';
+    return head('PPC & Causas','Sai da Programação Semanal: o que foi combinado, o que fechou e o que impediu.',
+      jan+'<button class="btn" id="ppcRecarrega" title="Reler a programação do banco">⟳ Atualizar</button>')+
+      '<div id="ppcRaiz"></div>';
   };
 
   // Fallback for remaining cadastro/etc already defined; generic for any missing
@@ -9008,18 +9254,22 @@
    * compromissos diferentes, e a construtora cobra cada um no seu número — por isso a meta é
    * argumento, e não uma constante só para todo mundo. Quem não passa meta usa a da casa. */
   var IRR_VERDE=85;
+  /* O PPC tem a faixa do relatório da construtora: verde a partir de 85%, vermelho abaixo de
+   * 70%. Cada indicador cobra o seu número — por isso meta e piso são argumento. */
+  var PPC_VERDE=85, PPC_AMARELO=70;
   function atendMeta(v){ return (v==null)?ATEND_VERDE:v; }
-  function atendHex(p,meta){ var m=atendMeta(meta); return (p>=m)?'#22c55e':((p>=ATEND_AMARELO)?'#eab308':'#ef4444'); }
-  function atendVar(p,meta){ var m=atendMeta(meta); return (p==null)?'--muted':((p>=m)?'--good':((p>=ATEND_AMARELO)?'--warn':'--crit')); }
-  function atendClasse(p,meta){ var m=atendMeta(meta); return (p==null)?'info':((p>=m)?'good':((p>=ATEND_AMARELO)?'warn':'crit')); }
-  function atendLegenda(meta){
-    var m=atendMeta(meta);
-    return 'Verde ≥ '+m+'%, amarelo '+ATEND_AMARELO+'–'+m+'%, vermelho &lt; '+ATEND_AMARELO+'%.';
+  function atendPiso(v){ return (v==null)?ATEND_AMARELO:v; }
+  function atendHex(p,meta,piso){ var m=atendMeta(meta),b=atendPiso(piso); return (p>=m)?'#22c55e':((p>=b)?'#eab308':'#ef4444'); }
+  function atendVar(p,meta,piso){ var m=atendMeta(meta),b=atendPiso(piso); return (p==null)?'--muted':((p>=m)?'--good':((p>=b)?'--warn':'--crit')); }
+  function atendClasse(p,meta,piso){ var m=atendMeta(meta),b=atendPiso(piso); return (p==null)?'info':((p>=m)?'good':((p>=b)?'warn':'crit')); }
+  function atendLegenda(meta,piso){
+    var m=atendMeta(meta), b=atendPiso(piso);
+    return 'Verde ≥ '+m+'%, amarelo '+b+'–'+m+'%, vermelho &lt; '+b+'%.';
   }
   /** As três faixas de fundo do gráfico, na altura que cada uma ocupa de verdade. */
-  function atendFaixasSVG(W,topo,base,meta){
-    var m=atendMeta(meta);
-    var h=base-topo, hv=h*(100-m)/100, ha=h*(m-ATEND_AMARELO)/100, hr=h*ATEND_AMARELO/100;
+  function atendFaixasSVG(W,topo,base,meta,piso){
+    var m=atendMeta(meta), b=atendPiso(piso);
+    var h=base-topo, hv=h*(100-m)/100, ha=h*(m-b)/100, hr=h*b/100;
     return '<rect x="0" y="'+topo+'" width="'+W+'" height="'+hv.toFixed(1)+'" fill="#22c55e" opacity=".10"/>'+
       '<rect x="0" y="'+(topo+hv).toFixed(1)+'" width="'+W+'" height="'+ha.toFixed(1)+'" fill="#eab308" opacity=".12"/>'+
       '<rect x="0" y="'+(topo+hv+ha).toFixed(1)+'" width="'+W+'" height="'+hr.toFixed(1)+'" fill="#ef4444" opacity=".10"/>';
@@ -9029,20 +9279,20 @@
     if(!lista.length)return '<div class="note">Nenhuma semana programada ainda. Crie uma em Last Planner &rarr; Programação Semanal.</div>';
     var ks=lista.slice(-20);
     var W=Math.max(320,ks.length*40), H=170, base=H-24, topo=12;
-    var meta=topo+(base-topo)*(1-ATEND_VERDE/100);
+    var meta=topo+(base-topo)*(1-PPC_VERDE/100);
     var bw=Math.min(28,(W/ks.length)*0.6);
     var barras=ks.map(function(g,i){
       var x=(i+0.5)*(W/ks.length), h=(base-topo)*(g.pct||0)/100;
-      var cor=atendHex(g.pct||0);
+      var cor=atendHex(g.pct||0,PPC_VERDE,PPC_AMARELO);
       return '<rect x="'+(x-bw/2).toFixed(1)+'" y="'+(base-h).toFixed(1)+'" width="'+bw.toFixed(1)+'" height="'+h.toFixed(1)+'" rx="2" fill="'+cor+'"><title>'+escAttr(g.sem)+': '+g.ok+' de '+g.t+' concluídos</title></rect>'+
         '<text x="'+x.toFixed(1)+'" y="'+(base-h-3).toFixed(1)+'" text-anchor="middle" font-size="9" fill="var(--ink-2)">'+g.pct+'%</text>'+
         '<text x="'+x.toFixed(1)+'" y="'+(H-7)+'" text-anchor="middle" font-size="9" fill="var(--muted)">'+escAttr(String(g.sem).slice(-3))+'</text>';
     }).join('');
     return '<svg class="chart" viewBox="0 0 '+W+' '+H+'" style="max-height:200px">'+
-      atendFaixasSVG(W,topo,base)+
+      atendFaixasSVG(W,topo,base,PPC_VERDE,PPC_AMARELO)+
       '<line x1="0" y1="'+base+'" x2="'+W+'" y2="'+base+'" stroke="var(--line)"/>'+
       '<line x1="0" y1="'+meta.toFixed(1)+'" x2="'+W+'" y2="'+meta.toFixed(1)+'" stroke="var(--good)" stroke-dasharray="4 3" opacity=".7"/>'+
-      barras+'</svg><div class="note" style="margin-top:4px">Meta ≥ '+ATEND_VERDE+'% (linha tracejada). '+atendLegenda()+' Cada barra é uma semana programada: concluídos ÷ total de compromissos.</div>';
+      barras+'</svg><div class="note" style="margin-top:4px">Meta ≥ '+PPC_VERDE+'% (linha tracejada). '+atendLegenda(PPC_VERDE,PPC_AMARELO)+' Cada barra é uma semana programada: concluídos ÷ total de compromissos.</div>';
   }
   /** Cartões do topo, todos calculados — nada de número de exemplo numa tela de decisão. */
   function torreKpisHTML(){
@@ -9061,7 +9311,7 @@
       kpi(dif<-5?'crit':(dif<0?'warn':'good'),'Avanço realizado',fmtDec(real,1)+'%',
         (d?('previsto pra hoje '+fmtDec(prev,1)+'% · '+(dif>=0?'+':'')+fmtDec(dif,1)+'pp'):'sem cronograma'))+
       kpi('info','Previsto no fim',fmtDec(exSerie[d?d.tw:0]||0,1)+'%',d?('horizonte de '+d.tw+' semanas'):'—')+
-      kpi(ppcUlt?atendClasse(ppcUlt.pct):'info','PPC'+(ppcUlt?(' · '+ppcUlt.sem):''),
+      kpi(ppcUlt?atendClasse(ppcUlt.pct,PPC_VERDE,PPC_AMARELO):'info','PPC'+(ppcUlt?(' · '+ppcUlt.sem):''),
         ppcUlt?(ppcUlt.pct+'%'):'—', ppcUlt?(ppcUlt.ok+' de '+ppcUlt.t+' compromissos'):'nenhuma semana programada')+
       kpi(ind&&ind.c.atrasada?'crit':'accent','Restrições em aberto',abertas==null?'—':String(abertas),
         ind?((ind.c.atrasada||0)+' com prazo vencido'+(ind.irr!=null?(' · IRR '+ind.irr+'%'):'')):'não carregadas')+
@@ -10168,6 +10418,9 @@
    * grupo (livre), lote início, lote fim, detalhamento e quantidade prevista; do acompanhamento:
    * status, quantidade realizada e causa de não cumprimento. */
   var PROG_PLANOS=[], PROG_PLANO=null, PROG_ITENS=[], PROG_CAUSAS=[], PROG_ERRO='', PROG_CARREGANDO=false;
+  /** Mexeu na programação, o painel de PPC releu. Sem isso ele mostraria o retrato de quando
+   *  a tela foi aberta, e quem acabou de marcar a semana veria o número antigo. */
+  function ppcInvalida(){ if(typeof PPC_DASH!=='undefined')PPC_DASH.lido=false; }
   var PROG_LIDO=false; // já consultou o banco nesta obra (mesmo que não exista semana nenhuma)
   var PROG_SEM_ABERTA=true, PROG_GRUPO_FECHADO={}; // chaves de agrupamento da semana e de cada grupo
   var PROG_STATUS=[['planejado','Planejado'],['concluido','Concluído'],['parcial','Parcial'],['nao_concluido','Não concluído']];
@@ -10204,6 +10457,7 @@
     if(r.error)throw r.error; return r.data||[];
   }
   async function sbProgSalvarItem(item){
+    ppcInvalida();
     var env=item;
     if(SEM_COL_PROGDATAS){ env=Object.assign({},item); delete env.data_inicio; delete env.data_fim; }
     var r=await SB.from('compromissos').upsert(env,{onConflict:'id'});
@@ -10215,6 +10469,7 @@
     if(r.error)throw r.error;
   }
   async function sbProgApagarItem(id){
+    ppcInvalida();
     var r=await SB.from('compromissos').delete().eq('id',id);
     if(r.error)throw r.error;
   }
@@ -10390,7 +10645,7 @@
       '<div class="card">'+
         '<div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:10px">'+
           '<span class="lab" style="margin:0">Semana</span>'+semSel+
-          (ppc!=null?'<span class="pill '+atendClasse(ppc)+'">PPC '+ppc+'%</span>':'')+
+          (ppc!=null?'<span class="pill '+atendClasse(ppc,PPC_VERDE,PPC_AMARELO)+'">PPC '+ppc+'%</span>':'')+
           (PROG_ITENS.length?'<button class="iconbtn" id="progSemChave" title="Abrir/fechar as linhas desta semana">'+(PROG_SEM_ABERTA?'▾':'▸')+'</button><span class="note">'+PROG_ITENS.length+' linha(s)</span>':'')+
         '</div>'+corpo+
       '</div>';
@@ -13728,6 +13983,7 @@
       }
     }
     if(view==='torre'){setupTorre();}
+    if(view==='lp-ppc'){ppcSetup();}
     if(view==='cad-eap'){ eapWire(); }
     if(view==='cad-orc'){ orcWire(); }
     if(view==='ac-ava'){ avaWire(); }
@@ -16329,9 +16585,9 @@
   function ppcBars(id){
     var el=document.getElementById(id);if(!el)return;
     var d=[['Sem 30',66],['Sem 31',70],['Sem 32',72],['Sem 33',72],['Sem 34',78]];
-    el.innerHTML=d.map(function(p){var c='var('+atendVar(p[1])+')';
+    el.innerHTML=d.map(function(p){var c='var('+atendVar(p[1],PPC_VERDE,PPC_AMARELO)+')';
       return '<div class="barrow"><span class="note">'+p[0]+'</span><div class="track"><div class="fill" style="width:'+p[1]+'%;background:'+c+'"></div></div><span class="num" style="text-align:right;font-weight:600">'+p[1]+'%</span></div>';}).join('')+
-      '<div class="note" style="margin-top:8px">Meta ≥ '+ATEND_VERDE+'%</div>';
+      '<div class="note" style="margin-top:8px">Meta ≥ '+PPC_VERDE+'%</div>';
   }
 
   function pareto(){
