@@ -13588,6 +13588,216 @@
       }
     });
   }
+  /* ================= Modelo de importação de realizado =================
+   * Importar produção é fácil de fazer errado: o nome do serviço vem escrito de outro jeito, o
+   * lote vem com zero à esquerda, a data vem como texto — e o lançamento cai no lugar errado ou
+   * some sem ninguém ver. O modelo existe para a planilha já nascer certa: o serviço e o lote
+   * saem de lista suspensa com os nomes DESTA obra, a data é data de verdade e a unidade de
+   * cada serviço está escrita ao lado.
+   *
+   * Na volta, nada entra adivinhado: o que não casar não é importado, e a tela diz linha por
+   * linha o que faltou. Importação que adivinha é a que polui o realizado. */
+  var PROD_MOD_CAB=['Data','Serviço','Lote','Estaca inicial','Estaca final','Quantidade','Detalhes'];
+  async function prodModeloExcel(){
+    if(typeof ExcelJS==='undefined'){ alert('Biblioteca de planilha (ExcelJS) não carregou.'); return; }
+    if(!SERV.length||!LOTS.length){ alert('Cadastre serviços e lotes antes de baixar o modelo.'); return; }
+    var wb=new ExcelJS.Workbook();
+    wb.creator='LPS Tripoloni'; wb.created=new Date();
+    var azul='FF002674', cinza='FFEEF1F6';
+    /* ---- aba das listas: é dela que saem as validações ---- */
+    var wl=wb.addWorksheet('Listas');
+    wl.columns=[{header:'Serviços desta obra',width:34},{header:'Unidade',width:12},
+                {header:'Lotes desta obra',width:22}];
+    wl.getRow(1).font={bold:true};
+    var n=Math.max(SERV.length,LOTS.length);
+    for(var i=0;i<n;i++){
+      wl.addRow([SERV[i]?SERV[i].n:'',SERV[i]?SERV[i].u:'',LOTS[i]||'']);
+    }
+    wl.state='visible';
+    /* ---- aba de preenchimento ---- */
+    var ws=wb.addWorksheet('Produção',{views:[{state:'frozen',ySplit:1}]});
+    ws.columns=[{width:13},{width:34},{width:14},{width:16},{width:16},{width:14},{width:42}];
+    var cab=ws.addRow(PROD_MOD_CAB);
+    cab.eachCell(function(c){
+      c.font={bold:true,color:{argb:'FFFFFFFF'},size:11};
+      c.fill={type:'pattern',pattern:'solid',fgColor:{argb:azul}};
+      c.alignment={vertical:'middle',horizontal:'center'};
+    });
+    cab.height=22;
+    /* Duas linhas de exemplo, com dados desta obra — exemplo com nome inventado é o que faz a
+     * pessoa digitar o nome inventado. */
+    var hoje=todayISO().split('-'), sv=SERV[0], lo=LOTS[0];
+    /* Meia-noite em UTC: com meia-noite local, o Excel grava a data com três horas sobrando e
+     * a célula mostra 30/11/2026 03:00. */
+    var dEx=new Date(Date.UTC(+hoje[0],+hoje[1]-1,+hoje[2]));
+    ws.addRow([dEx,sv.n,lo,'','',100,'exemplo — pode apagar esta linha']);
+    ws.addRow([dEx,sv.n,lo,'248+000','248+200',250,'exemplo com trecho']);
+    var LINHAS=300;
+    for(var r=4;r<=LINHAS;r++)ws.addRow([]);
+    var ultS=SERV.length+1, ultL=LOTS.length+1;
+    for(var l=2;l<=LINHAS;l++){
+      var li=ws.getRow(l);
+      li.getCell(1).numFmt='dd/mm/yyyy';
+      li.getCell(6).numFmt='#,##0.###';
+      li.getCell(1).dataValidation={type:'date',operator:'greaterThan',formulae:[new Date(2000,0,1)],
+        showErrorMessage:true,errorTitle:'Data',error:'Use uma data (dd/mm/aaaa).'};
+      li.getCell(2).dataValidation={type:'list',allowBlank:true,formulae:['=Listas!$A$2:$A$'+ultS],
+        showErrorMessage:true,errorTitle:'Serviço',error:'Escolha um serviço da lista — é por ele que a produção acha o lugar.'};
+      li.getCell(3).dataValidation={type:'list',allowBlank:true,formulae:['=Listas!$C$2:$C$'+ultL],
+        showErrorMessage:true,errorTitle:'Lote',error:'Escolha um lote da lista desta obra.'};
+      li.getCell(6).dataValidation={type:'decimal',operator:'greaterThan',formulae:[0],
+        showErrorMessage:true,errorTitle:'Quantidade',error:'A quantidade tem de ser maior que zero.'};
+      [1,2,3,4,5,6,7].forEach(function(c){
+        li.getCell(c).border={bottom:{style:'hair',color:{argb:'FFD9DEE7'}}};
+      });
+    }
+    /* ---- aba de instruções ---- */
+    var wi=wb.addWorksheet('Como preencher');
+    wi.columns=[{width:22},{width:96}];
+    var tit=wi.addRow(['Modelo de importação de realizado — '+((window._OBRA&&window._OBRA.nome)||'obra')]);
+    tit.font={bold:true,size:14}; wi.addRow([]);
+    [['Uma linha','Um lançamento: um serviço, num lote, num dia. O mesmo serviço pode repetir no dia (frentes diferentes).'],
+     ['Data','Dia em que a produção aconteceu. Formato de data — não texto.'],
+     ['Serviço','Escolha na lista. É o nome cadastrado nesta obra; nome diferente não é importado.'],
+     ['Lote','Escolha na lista. Também é o nome cadastrado aqui.'],
+     ['Estacas','Opcionais. Texto livre (255+000). Servem para dizer onde no lote a frente andou.'],
+     ['Quantidade','Na unidade do serviço (a aba Listas mostra qual é). Maior que zero.'],
+     ['Detalhes','Opcional: frente, material, equipamento — o que ajuda a entender o lançamento depois.'],
+     ['','' ],
+     ['Na importação','O que não casar não entra, e a tela diz o que faltou em cada linha.'],
+     ['Atenção','A importação ACRESCENTA. Importar o mesmo arquivo duas vezes lança a produção duas vezes.']
+    ].forEach(function(p){
+      var r2=wi.addRow(p); r2.getCell(1).font={bold:true};
+      r2.getCell(2).alignment={wrapText:true};
+    });
+    var buf=await wb.xlsx.writeBuffer();
+    var nome=((window._OBRA&&window._OBRA.nome)||'obra').replace(/[\\/:*?"<>|]+/g,'_').trim()||'obra';
+    var blob=new Blob([buf],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
+    var url=URL.createObjectURL(blob);
+    var a=document.createElement('a'); a.href=url; a.download=nome+'_modelo_realizado.xlsx';
+    document.body.appendChild(a); a.click(); document.body.removeChild(a);
+    setTimeout(function(){ URL.revokeObjectURL(url); },2000);
+    toast('Modelo baixado — serviço e lote já saem em lista suspensa.');
+  }
+  /** Data da planilha: serial do Excel, Date ou texto dd/mm/aaaa. Devolve ISO ou ''. */
+  function prodDataDe(v){
+    if(v==null||v==='')return '';
+    if(v instanceof Date&&isFinite(v.getTime()))return new Date(v.getTime()-v.getTimezoneOffset()*60000).toISOString().slice(0,10);
+    if(typeof v==='number'&&isFinite(v)){
+      var d=new Date(Date.UTC(1899,11,30)+v*86400000);
+      return isFinite(d.getTime())?d.toISOString().slice(0,10):'';
+    }
+    var t=String(v).trim();
+    var m=/^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{2,4})$/.exec(t);
+    if(m){
+      var ano=+m[3]; if(ano<100)ano+=2000;
+      return ano+'-'+('0'+m[2]).slice(-2)+'-'+('0'+m[1]).slice(-2);
+    }
+    if(/^\d{4}-\d{2}-\d{2}/.test(t))return t.slice(0,10);
+    return '';
+  }
+  async function importProdModeloWorkbook(wb){
+    if(!selectedObra){ alert('Abra uma obra antes de importar.'); return; }
+    if(isReadOnly()){ alert('Seu perfil é só de visualização.'); return; }
+    var ws=wb.Sheets['Produção']||wb.Sheets['Producao']||wb.Sheets[wb.SheetNames[0]];
+    if(!ws){ alert('Planilha vazia.'); return; }
+    var aoa=sheetRows(ws);
+    if(aoa.length<2){ alert('A planilha não tem linhas.'); return; }
+    var NL=String.fromCharCode(10);
+    /* O cabeçalho manda: a ordem das colunas pode mudar, o nome não. */
+    var norm=function(x){ return estNorm(x).replace(/\./g,''); };
+    var cab=(aoa[0]||[]).map(norm);
+    var acha=function(lista){
+      for(var j=0;j<lista.length;j++){
+        for(var i=0;i<cab.length;i++)if(cab[i]===lista[j])return i;
+      }
+      return -1;
+    };
+    var cD=acha(['DATA']), cS=acha(['SERVICO','SERVIÇO']), cL=acha(['LOTE']),
+        cEi=acha(['ESTACA INICIAL','EST INICIAL','ESTACA INICIO']),
+        cEf=acha(['ESTACA FINAL','EST FINAL','ESTACA FIM']),
+        cQ=acha(['QUANTIDADE','QTD','QUANT']), cO=acha(['DETALHES','OBSERVACAO','OBSERVAÇÃO','OBS']);
+    if(cD<0||cS<0||cL<0||cQ<0){
+      alert('Não achei as colunas obrigatórias.'+NL+NL+
+        'A primeira linha precisa ter: Data, Serviço, Lote e Quantidade.'+NL+
+        'Baixe o modelo pelo botão "↧ Modelo de realizado" e preencha nele.');
+      return;
+    }
+    var svcPorNome={}, lotPorNome={};
+    SERV.forEach(function(s,si){
+      svcPorNome[chaveNomeServ(s.n)]=si;
+      if(s.codigo)svcPorNome[chaveNomeServ(s.codigo)]=si;
+    });
+    LOTS.forEach(function(l,li){ lotPorNome[chaveNomeServ(l)]=li; });
+    var ids=window._LOTIDS||[];
+    var bons=[], ruins=[];
+    aoa.slice(1).forEach(function(row,ix){
+      if(!row)return;
+      var vazia=true;
+      for(var k=0;k<row.length;k++)if(row[k]!=null&&String(row[k]).trim()!==''){ vazia=false; break; }
+      if(vazia)return;
+      var linha=ix+2;
+      var data=prodDataDe(row[cD]);
+      var nomeS=String(row[cS]==null?'':row[cS]).trim();
+      var nomeL=String(row[cL]==null?'':row[cL]).trim();
+      var qtd=pnum(row[cQ]);
+      var si=svcPorNome[chaveNomeServ(nomeS)];
+      var li=lotPorNome[chaveNomeServ(nomeL)];
+      var erro='';
+      if(!data)erro='data em branco ou ilegível';
+      else if(!nomeS)erro='serviço em branco';
+      else if(si==null)erro='serviço "'+nomeS+'" não existe nesta obra';
+      else if(!nomeL)erro='lote em branco';
+      else if(li==null)erro='lote "'+nomeL+'" não existe nesta obra';
+      else if(!(qtd>0))erro='quantidade inválida';
+      else if(!ids[li])erro='lote sem identificador no banco';
+      if(erro){ ruins.push({linha:linha,erro:erro}); return; }
+      bons.push({data:data,si:si,li:li,servId:SERV[si].id,loteId:ids[li],qtd:qtd,
+        estIni:(cEi>=0?String(row[cEi]==null?'':row[cEi]).trim():''),
+        estFim:(cEf>=0?String(row[cEf]==null?'':row[cEf]).trim():''),
+        obs:(cO>=0?String(row[cO]==null?'':row[cO]).trim():'')});
+    });
+    if(!bons.length){
+      alert('Nenhuma linha pôde ser importada.'+NL+NL+
+        (ruins.length?('Primeiros problemas:'+NL+ruins.slice(0,8).map(function(p){ return 'linha '+p.linha+': '+p.erro; }).join(NL)):'A planilha está vazia.'));
+      return;
+    }
+    var total=bons.reduce(function(a,b){ return a+b.qtd; },0);
+    var dias={}; bons.forEach(function(b){ dias[b.data]=1; });
+    if(!confirm('Importar '+bons.length+' lançamento(s) de produção?'+NL+NL+
+      Object.keys(dias).length+' dia(s) · '+total.toLocaleString('pt-BR')+' em quantidade somada.'+NL+
+      (ruins.length?(ruins.length+' linha(s) não entram: '+ruins.slice(0,3).map(function(p){ return 'linha '+p.linha+' ('+p.erro+')'; }).join('; ')+(ruins.length>3?' e mais '+(ruins.length-3):'')+'.'+NL):'')+
+      NL+'A importação ACRESCENTA ao que já está lançado — ela não substitui nada.'))return;
+    var linhas=bons.map(function(b){
+      var o={id:newUuid(),obra_id:selectedObra.id,data:b.data,servico_id:b.servId,lote_id:b.loteId,
+             quantidade:b.qtd,observacao:b.obs||null};
+      if(!SEM_TAB_RDO){ o.estaca_ini=b.estIni||null; o.estaca_fim=b.estFim||null; }
+      return o;
+    });
+    try{
+      try{
+        await sbInserirEmBlocos('producao_diaria',linhas);
+      }catch(e1){
+        if(!/estaca_ini|estaca_fim/.test((e1&&e1.message)||''))throw e1;
+        SEM_TAB_RDO=true;
+        linhas.forEach(function(o){ delete o.estaca_ini; delete o.estaca_fim; });
+        await sbInserirEmBlocos('producao_diaria',linhas);
+      }
+    }catch(e){
+      alert('A planilha foi lida sem problema — quem recusou foi o banco:'+NL+NL+((e&&e.message)||e));
+      return;
+    }
+    linhas.forEach(function(o,i){
+      window.PROD_LIST.unshift({id:o.id,data:o.data,servId:o.servico_id,loteId:o.lote_id,
+        qtd:+o.quantidade||0,estIni:bons[i].estIni||'',estFim:bons[i].estFim||'',obs:bons[i].obs||''});
+    });
+    renderProd();
+    toast(bons.length+' lançamento(s) importado(s)'+(ruins.length?(' · '+ruins.length+' linha(s) ignorada(s)'):'')+'.');
+    if(ruins.length)setTimeout(function(){
+      alert('Linhas que não entraram:'+NL+NL+ruins.slice(0,20).map(function(p){ return 'linha '+p.linha+': '+p.erro; }).join(NL)+
+        (ruins.length>20?(NL+'… e mais '+(ruins.length-20)):''));
+    },400);
+  }
   function renderProd(){
     var root=document.getElementById('prodRoot');if(!root)return;
     /* O botão de puxar o realizado das estacas vivia só na aba Matriz de estacas, e é na
@@ -13596,6 +13806,8 @@
     var tabs='<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:14px">'+
       '<div class="subtabs" style="margin:0">'+[['lista','Lista'],['tc','Tempo-Caminho'],['realizado','Realizado'],['matriz','Matriz de estacas']].map(function(t){return '<button class="subtab'+(window._prodMode===t[0]?' active':'')+'" data-pmode="'+t[0]+'">'+t[1]+'</button>';}).join('')+'</div>'+
       '<div style="display:flex;gap:8px;flex-wrap:wrap">'+
+        '<button class="btn" id="prodModeloBtn" title="Planilha em branco com serviço e lote em lista suspensa, já com os nomes desta obra">↧ Modelo de realizado</button>'+
+        '<button class="btn" id="prodModeloImp" title="Importa a planilha preenchida pelo modelo: data, serviço, lote, estacas, quantidade e detalhes">↥ Importar pelo modelo</button>'+
         '<button class="btn" id="estBancosBtn" title="Planilha de acompanhamento da obra: lê os bancos BD_CARGAS, BD_RACHÃO e B.D_BASE e grava a produção com data, lote e serviço">↥ Importar produção da planilha</button>'+
         '<button class="btn" id="estCargasBtn" title="Planilha semanal de cargas por km (corte, aterro, bota-fora): vira o realizado de corte e aterro, cargas vezes os m3 do caminhão">↥ Importar cargas</button>'+
         '<button class="btn" id="estRealBtnTop" title="Preenche o realizado das estacas que já têm data de término — é o que traz o retroativo do informe de produção pra cá">↻ Puxar realizado das estacas</button>'+
@@ -13661,6 +13873,15 @@
     if(cgTop)cgTop.addEventListener('click',importarCargasArquivo);
     var bdTop=document.getElementById('estBancosBtn');
     if(bdTop)bdTop.addEventListener('click',importarBancosArquivo);
+    var mdBtn=document.getElementById('prodModeloBtn');
+    if(mdBtn)mdBtn.addEventListener('click',function(){ comCarga(prodModeloExcel); });
+    var mdImp=document.getElementById('prodModeloImp');
+    if(mdImp)mdImp.addEventListener('click',function(){
+      pickExcelFile(function(file){
+        readWorkbookFile(file).then(importProdModeloWorkbook)
+          .catch(function(err){ alert('Não consegui ler o arquivo: '+((err&&err.message)||err)); });
+      });
+    });
     ['pdServ','pdLote'].forEach(function(id){
       var e=document.getElementById(id);
       if(e)e.addEventListener('change',pdAtualizaSaldo);
