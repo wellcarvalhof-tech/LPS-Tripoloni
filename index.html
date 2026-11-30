@@ -2585,10 +2585,760 @@
     });
     mostraArea();
   }
+  /* ===================== Exportar apresentação (.pptx) =====================
+   * O deck de planejamento que a obra apresenta todo mês é sempre o mesmo desenho com os
+   * números do mês: histograma previsto × realizado, marcos, e por macrofluxo um tempo-caminho,
+   * o saldo a executar e a composição de equipe. Montar isso à mão é copiar tabela do sistema
+   * pro PowerPoint — e é aí que o número apresentado começa a divergir do número do sistema.
+   *
+   * Aqui o arquivo sai do próprio banco. O que é dado vem preenchido; o que é leitura de obra
+   * ("2 equipes", "material advindo do corte") sai como caixa de texto vazia, no lugar certo,
+   * para quem apresenta escrever. Prometer que o sistema escreve a análise seria mentira.
+   *
+   * Um .pptx é um ZIP de XML, e o JSZip já está na página por causa dos gráficos do Excel.
+   * Os gráficos saem NATIVOS (editáveis no PowerPoint), com a planilha de dados embutida —
+   * é o ExcelJS que escreve essa planilha, o mesmo que já exporta as outras telas. */
+  var PX_W=12192000, PX_H=6858000;              // 16:9, em EMU
+  function pxCm(v){ return Math.round(v*360000); }
+  var PXC={tinta:'1F2937',fraca:'5A6472',linha:'E2E6EC',azul:'002674',escuro:'0E1A4A',
+           cabec:'EEF1F6',vermelho:'B42318',verde:'0F7B3F',branco:'FFFFFF',cinza:'B0B7C2'};
+  function pxEsc(t){
+    return String(t==null?'':t).replace(/&/g,'&amp;').replace(/</g,'&lt;')
+      .replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+  }
+  /** Um parágrafo de texto. `o`: sz (pt×100), b, i, cor, al (l|ctr|r). */
+  function pxPara(txt,o){
+    o=o||{};
+    var pPr='<a:pPr algn="'+(o.al||'l')+'"/>';
+    var rPr='<a:rPr lang="pt-BR" sz="'+(o.sz||1100)+'"'+(o.b?' b="1"':'')+(o.i?' i="1"':'')+'>'+
+      '<a:solidFill><a:srgbClr val="'+(o.cor||PXC.tinta)+'"/></a:solidFill>'+
+      '<a:latin typeface="Arial"/></a:rPr>';
+    return '<a:p>'+pPr+'<a:r>'+rPr+'<a:t>'+pxEsc(txt)+'</a:t></a:r></a:p>';
+  }
+  /** Caixa de texto. `txt` pode ser string ou lista de {txt,...} para várias linhas. */
+  function pxTexto(id,x,y,w,h,txt,o){
+    o=o||{};
+    var paras=(Object.prototype.toString.call(txt)==='[object Array]')
+      ? txt.map(function(p){ return pxPara(p.txt,p); }).join('')
+      : pxPara(txt,o);
+    return '<p:sp><p:nvSpPr><p:cNvPr id="'+id+'" name="t'+id+'"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>'+
+      '<p:spPr><a:xfrm><a:off x="'+x+'" y="'+y+'"/><a:ext cx="'+w+'" cy="'+h+'"/></a:xfrm>'+
+      '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>'+
+      (o.fundo?('<a:solidFill><a:srgbClr val="'+o.fundo+'"/></a:solidFill>'):'<a:noFill/>')+
+      (o.borda?('<a:ln w="12700"><a:solidFill><a:srgbClr val="'+o.borda+'"/></a:solidFill></a:ln>'):'')+
+      '</p:spPr>'+
+      '<p:txBody><a:bodyPr wrap="square" lIns="'+(o.pad||45720)+'" tIns="27432" rIns="'+(o.pad||45720)+'" bIns="27432" anchor="'+(o.anchor||'t')+'"><a:spAutoFit/></a:bodyPr><a:lstStyle/>'+
+      paras+'</p:txBody></p:sp>';
+  }
+  /** Retângulo cheio — serve de faixa, régua e fundo de capítulo. */
+  function pxRet(id,x,y,w,h,cor){
+    return '<p:sp><p:nvSpPr><p:cNvPr id="'+id+'" name="r'+id+'"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>'+
+      '<p:spPr><a:xfrm><a:off x="'+x+'" y="'+y+'"/><a:ext cx="'+w+'" cy="'+h+'"/></a:xfrm>'+
+      '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>'+
+      '<a:solidFill><a:srgbClr val="'+cor+'"/></a:solidFill><a:ln><a:noFill/></a:ln></p:spPr>'+
+      '<p:txBody><a:bodyPr/><a:lstStyle/><a:p/></p:txBody></p:sp>';
+  }
+  /** Uma célula da tabela. */
+  function pxCel(txt,o){
+    o=o||{};
+    return '<a:tc><a:txBody><a:bodyPr/><a:lstStyle/>'+
+      pxPara(txt,{sz:o.sz||900,b:o.b,cor:o.cor||PXC.tinta,al:o.al||'l'})+'</a:txBody>'+
+      '<a:tcPr marL="45720" marR="45720" marT="18288" marB="18288" anchor="ctr">'+
+      (o.fundo?('<a:solidFill><a:srgbClr val="'+o.fundo+'"/></a:solidFill>'):'')+
+      '<a:lnB w="6350" cap="flat"><a:solidFill><a:srgbClr val="'+PXC.linha+'"/></a:solidFill></a:lnB>'+
+      '</a:tcPr></a:tc>';
+  }
+  /** Tabela. `cols` = larguras em EMU; `linhas` = [[{t,b,al,cor,fundo}...]]. */
+  function pxTabela(id,x,y,cols,linhas,o){
+    o=o||{};
+    var alt=o.alt||pxCm(0.62);
+    var larg=cols.reduce(function(a,b){ return a+b; },0);
+    var grid='<a:tblGrid>'+cols.map(function(c){ return '<a:gridCol w="'+c+'"/>'; }).join('')+'</a:tblGrid>';
+    var trs=linhas.map(function(l,li){
+      return '<a:tr h="'+(li===0?Math.round(alt*0.95):alt)+'">'+
+        l.map(function(c,ci){
+          return pxCel(c.t,{b:c.b||li===0,al:c.al||(ci?'ctr':'l'),cor:c.cor||(li===0?PXC.fraca:PXC.tinta),
+                            fundo:c.fundo||(li===0?PXC.cabec:''),sz:c.sz||(li===0?800:900)});
+        }).join('')+'</a:tr>';
+    }).join('');
+    return '<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="'+id+'" name="tbl'+id+'"/>'+
+      '<p:cNvGraphicFramePr><a:graphicFrameLocks noGrp="1"/></p:cNvGraphicFramePr><p:nvPr/></p:nvGraphicFramePr>'+
+      '<p:xfrm><a:off x="'+x+'" y="'+y+'"/><a:ext cx="'+larg+'" cy="'+(alt*linhas.length)+'"/></p:xfrm>'+
+      '<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table">'+
+      '<a:tbl><a:tblPr firstRow="1" bandRow="0"/>'+grid+trs+'</a:tbl>'+
+      '</a:graphicData></a:graphic></p:graphicFrame>';
+  }
+  function pxGraficoFrame(id,x,y,w,h,rid){
+    return '<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="'+id+'" name="g'+id+'"/>'+
+      '<p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr>'+
+      '<p:xfrm><a:off x="'+x+'" y="'+y+'"/><a:ext cx="'+w+'" cy="'+h+'"/></p:xfrm>'+
+      '<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart">'+
+      '<c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"'+
+      ' xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="'+rid+'"/>'+
+      '</a:graphicData></a:graphic></p:graphicFrame>';
+  }
+  function pxImagem(id,x,y,w,h,rid){
+    return '<p:pic><p:nvPicPr><p:cNvPr id="'+id+'" name="img'+id+'"/>'+
+      '<p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr><p:nvPr/></p:nvPicPr>'+
+      '<p:blipFill><a:blip xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:embed="'+rid+'"/>'+
+      '<a:stretch><a:fillRect/></a:stretch></p:blipFill>'+
+      '<p:spPr><a:xfrm><a:off x="'+x+'" y="'+y+'"/><a:ext cx="'+w+'" cy="'+h+'"/></a:xfrm>'+
+      '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>';
+  }
+  function pxSlideXML(corpo,fundo){
+    return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'+
+      '<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"'+
+      ' xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'+
+      ' xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">'+
+      '<p:cSld>'+(fundo?('<p:bg><p:bgPr><a:solidFill><a:srgbClr val="'+fundo+'"/></a:solidFill><a:effectLst/></p:bgPr></p:bg>'):'')+
+      '<p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>'+
+      '<p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/>'+
+      '<a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>'+
+      corpo+'</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>';
+  }
+  /* ---------- gráfico nativo ----------
+   * Com c:numRef + cache: o PowerPoint desenha pelo cache (abre rápido, funciona offline) e
+   * "Editar Dados" abre a planilha embutida. Sem a planilha, o gráfico aparece mas não deixa
+   * editar os números — e aí "nativo" vira meia promessa. */
+  function pxRef(aba,col,n){ return "'"+aba+"'!$"+col+"$2:$"+col+"$"+(n+1); }
+  function pxStrCache(vals){
+    return '<c:strCache><c:ptCount val="'+vals.length+'"/>'+
+      vals.map(function(v,i){ return '<c:pt idx="'+i+'"><c:v>'+pxEsc(v)+'</c:v></c:pt>'; }).join('')+'</c:strCache>';
+  }
+  function pxNumCache(vals){
+    return '<c:numCache><c:formatCode>General</c:formatCode><c:ptCount val="'+vals.length+'"/>'+
+      vals.map(function(v,i){ return (v==null||isNaN(v))?'':('<c:pt idx="'+i+'"><c:v>'+v+'</c:v></c:pt>'); }).join('')+'</c:numCache>';
+  }
+  function pxColLetra(i){ return String.fromCharCode(66+i); }   // 0 -> B
+  /** cfg: {titulo, cats:[], series:[{nome,vals,cor,tipo}], aba} */
+  function pxChartXML(cfg,n){
+    var aba=cfg.aba||'Dados', ax1=200000000+n*2, ax2=200000001+n*2;
+    var nC=cfg.cats.length;
+    var barras=[], linhas=[];
+    cfg.series.forEach(function(s,i){
+      var ser='<c:ser><c:idx val="'+i+'"/><c:order val="'+i+'"/>'+
+        '<c:tx><c:strRef><c:f>'+pxEsc("'"+aba+"'!$"+pxColLetra(i)+"$1")+'</c:f>'+
+          '<c:strCache><c:ptCount val="1"/><c:pt idx="0"><c:v>'+pxEsc(s.nome)+'</c:v></c:pt></c:strCache></c:strRef></c:tx>'+
+        (s.cor?('<c:spPr>'+((s.tipo==='line')
+          ? '<a:ln w="28575"><a:solidFill><a:srgbClr val="'+s.cor+'"/></a:solidFill></a:ln>'
+          : '<a:solidFill><a:srgbClr val="'+s.cor+'"/></a:solidFill><a:ln><a:noFill/></a:ln>')+'</c:spPr>'):'')+
+        (s.tipo==='line'?'<c:marker><c:symbol val="none"/></c:marker>':'')+
+        '<c:cat><c:strRef><c:f>'+pxEsc(pxRef(aba,'A',nC))+'</c:f>'+pxStrCache(cfg.cats)+'</c:strRef></c:cat>'+
+        '<c:val><c:numRef><c:f>'+pxEsc(pxRef(aba,pxColLetra(i),nC))+'</c:f>'+pxNumCache(s.vals)+'</c:numRef></c:val>'+
+        (s.tipo==='line'?'<c:smooth val="0"/>':'')+'</c:ser>';
+      (s.tipo==='line'?linhas:barras).push(ser);
+    });
+    var corpo='';
+    if(barras.length)corpo+='<c:barChart><c:barDir val="col"/><c:grouping val="clustered"/><c:varyColors val="0"/>'+
+      barras.join('')+'<c:gapWidth val="60"/><c:overlap val="-18"/>'+
+      '<c:axId val="'+ax1+'"/><c:axId val="'+ax2+'"/></c:barChart>';
+    if(linhas.length)corpo+='<c:lineChart><c:grouping val="standard"/><c:varyColors val="0"/>'+
+      linhas.join('')+'<c:marker val="0"/><c:axId val="'+ax1+'"/><c:axId val="'+ax2+'"/></c:lineChart>';
+    return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'+
+      '<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"'+
+      ' xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"'+
+      ' xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'+
+      '<c:chart>'+
+      (cfg.titulo?('<c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="1000" b="1"/></a:pPr>'+
+        '<a:r><a:rPr lang="pt-BR" sz="1000" b="1"><a:solidFill><a:srgbClr val="'+PXC.tinta+'"/></a:solidFill>'+
+        '<a:latin typeface="Arial"/></a:rPr><a:t>'+pxEsc(cfg.titulo)+'</a:t></a:r></a:p></c:rich></c:tx>'+
+        '<c:overlay val="0"/></c:title><c:autoTitleDeleted val="0"/>'):'<c:autoTitleDeleted val="1"/>')+
+      '<c:plotArea><c:layout/>'+corpo+
+        '<c:catAx><c:axId val="'+ax1+'"/><c:scaling><c:orientation val="minMax"/></c:scaling>'+
+          '<c:delete val="0"/><c:axPos val="b"/>'+
+          '<c:txPr><a:bodyPr rot="-2700000"/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="800"/></a:pPr><a:endParaRPr lang="pt-BR"/></a:p></c:txPr>'+
+          '<c:crossAx val="'+ax2+'"/><c:crosses val="autoZero"/><c:auto val="1"/>'+
+          '<c:lblAlgn val="ctr"/><c:lblOffset val="100"/><c:noMultiLvlLbl val="0"/></c:catAx>'+
+        '<c:valAx><c:axId val="'+ax2+'"/><c:scaling><c:orientation val="minMax"/></c:scaling>'+
+          '<c:delete val="0"/><c:axPos val="l"/><c:majorGridlines/>'+
+          '<c:numFmt formatCode="'+pxEsc(cfg.numFmt||'General')+'" sourceLinked="0"/>'+
+          '<c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="800"/></a:pPr><a:endParaRPr lang="pt-BR"/></a:p></c:txPr>'+
+          '<c:crossAx val="'+ax1+'"/><c:crosses val="autoZero"/><c:crossBetween val="between"/></c:valAx>'+
+      '</c:plotArea><c:legend><c:legendPos val="b"/><c:overlay val="0"/>'+
+      '<c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="800"/></a:pPr><a:endParaRPr lang="pt-BR"/></a:p></c:txPr></c:legend>'+
+      '<c:plotVisOnly val="1"/><c:dispBlanksAs val="gap"/></c:chart>'+
+      '<c:externalData r:id="rId1"><c:autoUpdate val="0"/></c:externalData></c:chartSpace>';
+  }
+  /** A planilha que mora dentro do gráfico. Mesmo formato que o PowerPoint cria sozinho:
+   *  categorias na coluna A, uma coluna por série. */
+  async function pxChartXLSX(cfg){
+    if(typeof ExcelJS==='undefined')return null;
+    var wb=new ExcelJS.Workbook();
+    var ws=wb.addWorksheet(cfg.aba||'Dados');
+    ws.addRow([''].concat(cfg.series.map(function(s){ return s.nome; })));
+    cfg.cats.forEach(function(c,i){
+      ws.addRow([c].concat(cfg.series.map(function(s){ var v=s.vals[i]; return (v==null||isNaN(v))?null:v; })));
+    });
+    return await wb.xlsx.writeBuffer();
+  }
+  /* ---------- SVG da tela → PNG do slide ----------
+   * O desenho do app usa variáveis de cor do CSS, e dentro de uma <img> elas não existem: o
+   * gráfico sairia preto no branco. Por isso as cores são resolvidas antes de serializar. */
+  function pxInlineCores(svgTxt){
+    var cs=getComputedStyle(document.documentElement);
+    return svgTxt.replace(/var\((--[a-z0-9-]+)(?:\s*,\s*([^)]+))?\)/gi,function(_,nome,alt){
+      var v=(cs.getPropertyValue(nome)||'').trim();
+      return v||(alt||'#888').trim();
+    });
+  }
+  function pxSvgParaPng(svgEl,larguraPx){
+    return new Promise(function(ok,err){
+      try{
+        var vb=(svgEl.getAttribute('viewBox')||'0 0 900 500').split(/\s+/).map(Number);
+        var w=vb[2]||900, h=vb[3]||500;
+        var esc=pxInlineCores(new XMLSerializer().serializeToString(svgEl));
+        if(esc.indexOf('xmlns=')<0)esc=esc.replace('<svg','<svg xmlns="http://www.w3.org/2000/svg"');
+        var escala=Math.max(1,Math.min(3,(larguraPx||1800)/w));
+        var img=new Image();
+        img.onload=function(){
+          var cv=document.createElement('canvas');
+          cv.width=Math.round(w*escala); cv.height=Math.round(h*escala);
+          var ctx=cv.getContext('2d');
+          ctx.fillStyle='#ffffff'; ctx.fillRect(0,0,cv.width,cv.height);
+          ctx.drawImage(img,0,0,cv.width,cv.height);
+          var b64=cv.toDataURL('image/png').split(',')[1];
+          ok({b64:b64,w:cv.width,h:cv.height});
+        };
+        img.onerror=function(){ err(new Error('não consegui desenhar o gráfico')); };
+        img.src='data:image/svg+xml;base64,'+btoa(unescape(encodeURIComponent(esc)));
+      }catch(e){ err(e); }
+    });
+  }
+  /* ---------- os dados de cada slide ---------- */
+  /** Histograma por mês: previsto (pico do mês) e realizado apontado, por classe de recurso. */
+  function pxHistDados(){
+    var antes=HIST_PERIODO; HIST_PERIODO='mes';
+    var h=computeHistogram(HIST_MODO), tw=h.tw||1;
+    var semanas=[]; for(var w=1;w<=tw;w++)semanas.push(w);
+    var pers=histPeriodos(semanas);
+    HIST_PERIODO=antes;
+    var isoDe={}; semanas.forEach(function(w){ isoDe[w]=calWeekDate(w).toISOString().slice(0,10); });
+    var grupo=function(r){
+      if(r.tipo==='equipamento')return 'equip';
+      return (normClasse(r.classe,r.tipo)==='indireto')?'moi':'mod';
+    };
+    /* Série semanal de cada recurso: previsto vem do cronograma, realizado do apontamento. */
+    var porRec=RECURSOS.map(function(r){
+      var prev=h.byResource[r.id]||[], real=[];
+      for(var i=0;i<tw;i++)real.push(+REALIZADO_REC[r.id+'::'+isoDe[i+1]]||0);
+      return {r:r,g:grupo(r),prev:prev,real:real,
+              picoPrev:pers.map(function(p){ return histPico(prev,p); }),
+              picoReal:pers.map(function(p){ return histPico(real,p); })};
+    });
+    var soma=function(filtro,campo){
+      return pers.map(function(p,i){
+        var t=0;
+        porRec.forEach(function(x){ if(filtro(x))t+=x[campo][i]||0; });
+        return Math.round(t);
+      });
+    };
+    /* O mês "de hoje" é a coluna que a apresentação discute: o último com apontamento, ou o
+     * mês corrente quando ainda não há nada apontado. */
+    var ixHoje=-1;
+    pers.forEach(function(p,i){
+      var temReal=false;
+      porRec.forEach(function(x){ if(x.picoReal[i]>0)temReal=true; });
+      if(temReal)ixHoje=i;
+    });
+    if(ixHoje<0){
+      var hojeK=new Date(); hojeK=hojeK.getFullYear()+'-'+('0'+(hojeK.getMonth()+1)).slice(-2);
+      pers.forEach(function(p,i){ if(p.k===hojeK)ixHoje=i; });
+    }
+    if(ixHoje<0)ixHoje=0;
+    var g=function(k){ return function(x){ return x.g===k; }; };
+    return {pers:pers,porRec:porRec,ixHoje:ixHoje,
+      mod:{prev:soma(g('mod'),'picoPrev'),real:soma(g('mod'),'picoReal')},
+      moi:{prev:soma(g('moi'),'picoPrev'),real:soma(g('moi'),'picoReal')},
+      equip:{prev:soma(g('equip'),'picoPrev'),real:soma(g('equip'),'picoReal')},
+      mo:{prev:soma(function(x){ return x.g!=='equip'; },'picoPrev'),
+          real:soma(function(x){ return x.g!=='equip'; },'picoReal')}};
+  }
+  /** Término de cada serviço no cronograma — os marcos que a apresentação cobra. */
+  function pxMarcos(){
+    var segs=viewSegs(buildSchedule()), fimDe={};
+    segs.forEach(function(sg){
+      var f=sg.start+sg.dur-1;
+      if(!fimDe[sg.si]||f>fimDe[sg.si])fimDe[sg.si]=f;
+    });
+    return Object.keys(fimDe).map(function(si){
+      var w=fimDe[si], d=new Date(mondayOf(w).getTime()); d.setDate(d.getDate()+4);
+      return {si:+si,nome:SERV[+si].n,w:w,data:d,iso:d.toISOString().slice(0,10)};
+    }).sort(function(a,b){ return a.w-b.w; });
+  }
+  /** Saldo a executar e ritmo previsto, para os serviços de um capítulo. */
+  function pxSaldos(sis){
+    var lotIdxs=viewLotIdxs();
+    var segs=viewSegs(buildSchedule());
+    var semDe={}, fimDe={};
+    segs.forEach(function(sg){
+      for(var i=0;i<sg.dur;i++){ if(!(sg.wq[i]>0))continue; (semDe[sg.si]||(semDe[sg.si]={}))[sg.start+i]=1; }
+      var f=sg.start+sg.dur-1; if(!fimDe[sg.si]||f>fimDe[sg.si])fimDe[sg.si]=f;
+    });
+    return sis.map(function(si){
+      var s=SERV[si], q=0;
+      lotIdxs.forEach(function(li){ q+=orcNum((QTY[li]||[])[si])||0; });
+      var nSem=Object.keys(semDe[si]||{}).length;
+      return {si:si,nome:s.n,un:s.u,qtd:q,semanas:nSem,
+              ritmo:nSem?Math.round(q/nSem):Math.round(+s.p||0),
+              equipes:+s.eq||1,fim:fimDe[si]||0};
+    }).filter(function(x){ return x.qtd>0; });
+  }
+  /** Os capítulos do deck: um por macrofluxo da EAP com serviço no cronograma. Sem EAP, um
+   *  capítulo só com a obra inteira — o deck existe de qualquer jeito. */
+  function pxCapitulos(){
+    var caps=[];
+    macrosDaEap().forEach(function(n){
+      var k=macroChaveEap(n), sis=[];
+      SERV.forEach(function(s,si){ if(macroTem(k,s))sis.push(si); });
+      if(sis.length)caps.push({nome:n,chave:k,sis:sis});
+    });
+    if(!caps.length&&SERV.length)caps.push({nome:'SERVIÇOS DA OBRA',chave:'',sis:SERV.map(function(_,i){ return i; })});
+    return caps.slice(0,8);
+  }
+  /** O tempo-caminho do capítulo, desenhado pelo app e devolvido como PNG. */
+  async function pxTempoCaminho(sis){
+    var antesEixo=TCL_EIXO, antesPor=TCL_POR, antesOcultos=TC_HIDDEN_SVC;
+    TCL_EIXO='espaco'; TCL_POR='servico';
+    var ocultos={}; SERV.forEach(function(_,si){ if(sis.indexOf(si)<0)ocultos[si]=true; });
+    TC_HIDDEN_SVC=ocultos;
+    var html='';
+    try{ html=tcLinhasSVG(); }catch(e){ html=''; }
+    TCL_EIXO=antesEixo; TCL_POR=antesPor; TC_HIDDEN_SVC=antesOcultos;
+    if(!html||html.indexOf('<svg')<0)return null;
+    var d=document.createElement('div');
+    d.style.cssText='position:fixed;left:-20000px;top:0;width:1400px';
+    d.innerHTML=html;
+    document.body.appendChild(d);
+    var svg=d.querySelector('svg');
+    var png=null;
+    try{ png=await pxSvgParaPng(svg,1900); }catch(e){ png=null; }
+    d.remove();
+    return png;
+  }
+  /* ---------- o deck ---------- */
+  function pxDeck(){
+    var d={slides:[],charts:[],imgs:[]};
+    /* Cada slide guarda o XML e as amarras que ele precisa (gráfico, imagem). O id das formas
+     * começa em 2: o 1 é do grupo raiz do slide. */
+    d.add=function(corpo,rels,fundo){ d.slides.push({xml:pxSlideXML(corpo,fundo),rels:rels||[]}); };
+    d.chart=function(cfg){ d.charts.push(cfg); return d.charts.length-1; };
+    d.img=function(png){ d.imgs.push(png); return d.imgs.length-1; };
+    return d;
+  }
+  var PX_M=pxCm(1.3);                 // margem lateral
+  var PX_LARG=PX_W-PX_M*2;
+  /** Cabeçalho padrão: antetítulo, título, subtítulo e régua. Devolve o y onde o corpo começa. */
+  function pxCabecalho(titulo,sub,olho){
+    var s='';
+    s+=pxTexto(2,PX_M,pxCm(0.5),PX_LARG,pxCm(0.5),olho||'PLANEJAMENTO EXECUTIVO',{sz:800,b:true,cor:PXC.azul});
+    s+=pxTexto(3,PX_M,pxCm(0.95),PX_LARG,pxCm(0.8),titulo,{sz:1800,b:true,cor:PXC.escuro});
+    if(sub)s+=pxTexto(4,PX_M,pxCm(1.75),PX_LARG,pxCm(0.6),sub,{sz:1000,cor:PXC.fraca});
+    s+=pxRet(5,PX_M,pxCm(2.35),PX_LARG,9525,PXC.linha);
+    return s;
+  }
+  function pxRodape(id,txt){
+    return pxTexto(id,PX_M,PX_H-pxCm(0.9),PX_LARG,pxCm(0.5),txt,{sz:700,cor:PXC.cinza});
+  }
+  function pxSlideCapitulo(d,nome,n){
+    var corpo=pxRet(2,0,0,PX_W,PX_H,PXC.escuro)+
+      pxTexto(3,PX_M,PX_H/2-pxCm(1.2),PX_LARG,pxCm(1.6),nome,{sz:3200,b:true,cor:PXC.branco})+
+      pxTexto(4,PX_M,PX_H/2+pxCm(0.5),PX_LARG,pxCm(0.6),'Capítulo '+n,{sz:1200,cor:PXC.cinza});
+    d.add(corpo,[],PXC.escuro);
+  }
+  /* ---------- os slides ---------- */
+  function pxSlideCapa(d){
+    var nome=(window._OBRA&&window._OBRA.nome)||(selectedObra&&selectedObra.nome)||'Obra';
+    var b=activeBaseline();
+    var segs=buildSchedule(), tw=1;
+    segs.forEach(function(sg){ tw=Math.max(tw,sg.start+sg.dur-1); });
+    var ini=mondayOf(1), fim=new Date(mondayOf(tw).getTime()); fim.setDate(fim.getDate()+4);
+    var corpo=pxRet(2,0,0,PX_W,PX_H,PXC.escuro)+
+      pxRet(3,0,PX_H-pxCm(1.1),PX_W,pxCm(1.1),PXC.azul)+
+      pxTexto(4,PX_M,pxCm(2.2),PX_LARG,pxCm(0.6),'PLANEJAMENTO EXECUTIVO',{sz:1100,b:true,cor:PXC.cinza})+
+      pxTexto(5,PX_M,pxCm(2.9),PX_LARG,pxCm(1.6),nome,{sz:3600,b:true,cor:PXC.branco})+
+      pxTexto(6,PX_M,pxCm(4.8),PX_LARG,pxCm(0.6),
+        'Início '+fmtDate(ini)+' · término previsto '+fmtDate(fim)+' · '+tw+' semanas · '+
+        LOTS.length+' lotes × '+SERV.length+' serviços',{sz:1200,cor:PXC.branco})+
+      pxTexto(7,PX_M,pxCm(5.6),PX_LARG,pxCm(0.6),
+        (b?('Linha de base '+(b.revisao||'')+(b.nome?(' — '+b.nome):'')):'Cronograma ao vivo (sem linha de base)')+
+        ' · gerado em '+fmtDate(new Date()),{sz:1000,cor:PXC.cinza});
+    d.add(corpo,[],PXC.escuro);
+  }
+  /** Um slide de histograma: tabela à esquerda, gráfico nativo à direita. */
+  function pxSlideHist(d,H,cfg){
+    var pers=H.pers, ix=H.ixHoje, labs=pers.map(function(p){ return p.lab; });
+    var prev=cfg.serie.prev, real=cfg.serie.real;
+    var dif=(real[ix]||0)-(prev[ix]||0);
+    var pico=0, picoLab='';
+    prev.forEach(function(v,i){ if(v>pico){ pico=v; picoLab=labs[i]; } });
+    var sub=cfg.rotulo+': '+fmtBR(real[ix]||0)+' em '+labs[ix]+', '+
+      (dif===0?'em linha com o previsto':(fmtBR(Math.abs(dif))+(dif<0?' abaixo':' acima')+' do previsto'))+
+      (pico?('; pico de '+fmtBR(pico)+' em '+picoLab):'');
+    var corpo=pxCabecalho(cfg.titulo,sub,'HISTOGRAMA · PREVISTO × REALIZADO');
+    var id=10;
+    // ---- tabela ----
+    var mesesTab=pers.slice(ix,ix+7);
+    var cabec=[{t:cfg.col1},{t:labs[ix]+' prev.'},{t:labs[ix]+' real.'},{t:'dif.'}]
+      .concat(mesesTab.slice(1).map(function(p){ return {t:p.lab}; }));
+    var linhas=[cabec];
+    var corpos=cfg.linhas.slice(0,13);
+    corpos.forEach(function(l){
+      var dd=(l.real[ix]||0)-(l.prev[ix]||0);
+      linhas.push([{t:l.nome,al:'l'},{t:fmtBR(l.prev[ix]||0)},{t:l.real[ix]?fmtBR(l.real[ix]):'–'},
+        {t:l.real[ix]?((dd>0?'+':'')+fmtBR(dd)):'–',cor:(l.real[ix]&&dd<0)?PXC.vermelho:((l.real[ix]&&dd>0)?PXC.verde:PXC.fraca)}]
+        .concat(mesesTab.slice(1).map(function(p,i){ return {t:fmtBR(l.prev[ix+1+i]||0)}; })));
+    });
+    if(cfg.linhas.length>13){
+      var resto=cfg.linhas.slice(13);
+      var sm=function(campo,i){ var t=0; resto.forEach(function(l){ t+=l[campo][i]||0; }); return t; };
+      linhas.push([{t:'outros ('+resto.length+')',al:'l',b:true},{t:fmtBR(sm('prev',ix)),b:true},
+        {t:fmtBR(sm('real',ix)),b:true},{t:'',b:true}]
+        .concat(mesesTab.slice(1).map(function(p,i){ return {t:fmtBR(sm('prev',ix+1+i)),b:true}; })));
+    }
+    linhas.push([{t:'TOTAL',al:'l',b:true},{t:fmtBR(prev[ix]||0),b:true},{t:fmtBR(real[ix]||0),b:true},
+      {t:(dif>0?'+':'')+fmtBR(dif),b:true,cor:dif<0?PXC.vermelho:PXC.verde}]
+      .concat(mesesTab.slice(1).map(function(p,i){ return {t:fmtBR(prev[ix+1+i]||0),b:true}; })));
+    var nCol=linhas[0].length;
+    var wTab=Math.round(PX_LARG*0.52);
+    var c0=Math.round(wTab*0.34), cN=Math.round((wTab-c0)/(nCol-1));
+    var cols=[c0]; for(var i=1;i<nCol;i++)cols.push(cN);
+    corpo+=pxTexto(id++,PX_M,pxCm(2.7),wTab,pxCm(0.5),cfg.tituloTab,{sz:900,b:true,cor:PXC.fraca});
+    corpo+=pxTabela(id++,PX_M,pxCm(3.25),cols,linhas,{alt:pxCm(0.52)});
+    // ---- gráfico ----
+    var ic=d.chart({titulo:cfg.rotulo+' · previsto × realizado',cats:labs,
+      series:[{nome:'Previsto',vals:prev,cor:'B0B7C2'},
+              {nome:'Realizado',vals:real.map(function(v,i){ return i<=ix?v:null; }),cor:PXC.azul}]});
+    var xG=PX_M+wTab+pxCm(0.6);
+    corpo+=pxGraficoFrame(id++,xG,pxCm(2.7),PX_W-xG-PX_M,pxCm(10.4),'rId2');
+    corpo+=pxRodape(id++,'Previsto = pico do mês no cronograma · realizado = apontado no histograma. '+cfg.nota);
+    d.add(corpo,[{tipo:'chart',i:ic}]);
+  }
+  function pxSlideMarcos(d){
+    var marcos=pxMarcos();
+    var corpo=pxCabecalho('Principais marcos de entrega',
+      marcos.length?('Término de '+marcos.length+' serviços · último em '+fmtDate(marcos[marcos.length-1].data)):'Sem cronograma',
+      'CRONOGRAMA');
+    var id=10;
+    var metade=Math.ceil(marcos.length/2);
+    var col=function(lista,x){
+      var linhas=[[{t:'Atividade'},{t:'Término'},{t:'Semana'}]];
+      lista.forEach(function(m){
+        linhas.push([{t:m.nome,al:'l'},{t:fmtDate(m.data)},{t:rotSem(mondayOf(m.w))}]);
+      });
+      var w=Math.round((PX_LARG-pxCm(0.8))/2);
+      return pxTabela(id++,x,pxCm(2.8),[Math.round(w*0.54),Math.round(w*0.23),Math.round(w*0.23)],linhas,{alt:pxCm(0.5)});
+    };
+    if(marcos.length)corpo+=col(marcos.slice(0,metade),PX_M);
+    if(marcos.length>metade)corpo+=col(marcos.slice(metade),PX_M+Math.round((PX_LARG-pxCm(0.8))/2)+pxCm(0.8));
+    corpo+=pxRodape(id++,'Data do último dia útil da semana em que o serviço termina no cronograma de referência.');
+    d.add(corpo,[]);
+  }
+  function pxSlideTempoCaminho(d,cap,png){
+    var corpo=pxCabecalho('Tempo-caminho · '+cap.nome,
+      cap.sis.length+' serviço(s) · km da obra na horizontal, tempo descendo','TEMPO-CAMINHO');
+    var id=10, rels=[];
+    if(png){
+      var ii=d.img(png); rels.push({tipo:'image',i:ii});
+      var w=PX_LARG, h=Math.round(w*png.h/png.w);
+      var maxH=pxCm(12.2);
+      if(h>maxH){ h=maxH; w=Math.round(h*png.w/png.h); }
+      corpo+=pxImagem(id++,PX_M+Math.round((PX_LARG-w)/2),pxCm(2.75),w,h,'rId2');
+    } else {
+      corpo+=pxTexto(id++,PX_M,pxCm(4),PX_LARG,pxCm(1),'Sem cronograma desenhado para este capítulo.',{sz:1200,cor:PXC.fraca});
+    }
+    /* As três caixas de leitura de obra. Vazias de propósito: o sistema sabe quando a frente
+     * passa, não por que ela passa assim. */
+    var wBox=Math.round((PX_LARG-pxCm(1.2))/3);
+    for(var k=0;k<3;k++){
+      corpo+=pxTexto(id++,PX_M+k*(wBox+pxCm(0.6)),PX_H-pxCm(2.5),wBox,pxCm(1.4),'',
+        {sz:900,cor:PXC.tinta,fundo:PXC.cabec,borda:PXC.linha});
+    }
+    corpo+=pxRodape(id++,'As três caixas acima são para a leitura da obra — equipes, sequência, restrição de frente.');
+    d.add(corpo,rels);
+  }
+  function pxSlideSaldo(d,cap){
+    var saldos=pxSaldos(cap.sis).sort(function(a,b){ return b.qtd-a.qtd; });
+    var tot=saldos.reduce(function(a,x){ return a+x.qtd; },0);
+    var corpo=pxCabecalho(cap.nome+' · saldo e ritmo',
+      saldos.length?('Saldo a executar em '+saldos.length+' serviço(s) · maior: '+saldos[0].nome+' com '+fmtBR(saldos[0].qtd)+' '+saldos[0].un):'Sem quantidade cadastrada',
+      'SALDO A EXECUTAR');
+    var id=10, rels=[];
+    var linhas=[[{t:'Serviço'},{t:'Saldo'},{t:'Un.'},{t:'Equipes'},{t:'Ritmo/sem'},{t:'Semanas'},{t:'Término'}]];
+    saldos.slice(0,12).forEach(function(x){
+      var d2=new Date(mondayOf(x.fim||1).getTime()); d2.setDate(d2.getDate()+4);
+      linhas.push([{t:x.nome,al:'l'},{t:fmtBR(x.qtd)},{t:x.un},{t:String(x.equipes)},
+        {t:fmtBR(x.ritmo)},{t:String(x.semanas)},{t:x.fim?fmtDate(d2):'–'}]);
+    });
+    var wTab=Math.round(PX_LARG*0.56);
+    corpo+=pxTabela(id++,PX_M,pxCm(2.8),
+      [Math.round(wTab*0.34),Math.round(wTab*0.14),Math.round(wTab*0.08),Math.round(wTab*0.1),
+       Math.round(wTab*0.13),Math.round(wTab*0.1),Math.round(wTab*0.11)],linhas,{alt:pxCm(0.5)});
+    // gráfico do serviço de maior saldo: quantidade prevista por mês
+    if(saldos.length){
+      var si=saldos[0].si;
+      var antes=HIST_PERIODO; HIST_PERIODO='mes';
+      var segs=viewSegs(buildSchedule()).filter(function(sg){ return sg.si===si; });
+      var tw=1; segs.forEach(function(sg){ tw=Math.max(tw,sg.start+sg.dur-1); });
+      var sem=[]; for(var w=1;w<=tw;w++)sem.push(w);
+      var pers=histPeriodos(sem);
+      HIST_PERIODO=antes;
+      var porSem=[]; for(var i=0;i<tw;i++)porSem.push(0);
+      segs.forEach(function(sg){ for(var j=0;j<sg.dur;j++)porSem[sg.start+j-1]+=sg.wq[j]||0; });
+      var vals=pers.map(function(p){ return Math.round(histSoma(porSem,p)); });
+      var naoZero=pers.map(function(p,i){ return vals[i]; });
+      var ic=d.chart({titulo:saldos[0].nome+' previsto · '+saldos[0].un+' por mês',
+        cats:pers.map(function(p){ return p.lab; }),
+        series:[{nome:'Previsto',vals:naoZero,cor:PXC.azul}]});
+      rels.push({tipo:'chart',i:ic});
+      var xG=PX_M+wTab+pxCm(0.6);
+      corpo+=pxGraficoFrame(id++,xG,pxCm(2.8),PX_W-xG-PX_M,pxCm(9.2),'rId2');
+    }
+    corpo+=pxRodape(id++,'Saldo = quantidade cadastrada nos lotes em exibição. Ritmo = saldo ÷ semanas com produção no cronograma.');
+    d.add(corpo,rels);
+  }
+  function pxSlideEquipe(d,cap){
+    var saldos=pxSaldos(cap.sis).sort(function(a,b){ return b.qtd-a.qtd; });
+    var mc=cap.chave&&macroAtivo(cap.chave)?macroCfg(cap.chave):null;
+    var alvoNome=mc?(cap.nome+' (equipe do macrofluxo)'):(saldos.length?saldos[0].nome:'');
+    var crew=[], porEquipe=1;
+    if(mc){ crew=(mc.crew||[]).map(function(c){ return {id:c.resourceId,q:+c.qty||0,tot:+c.qty||0}; }); }
+    else if(saldos.length){
+      var s=SERV[saldos[0].si];
+      porEquipe=+s.eq||1;
+      crew=((s.cfg&&s.cfg.crew)||[]).map(function(c){ return {id:c.resourceId,q:+c.qtyPerTeam||0,tot:(+c.qtyPerTeam||0)*porEquipe}; });
+    }
+    var recDe={}; RECURSOS.forEach(function(r){ recDe[r.id]=r; });
+    crew=crew.filter(function(c){ return recDe[c.id]; });
+    var corpo=pxCabecalho(cap.nome+' · composição de equipe',
+      crew.length?(alvoNome+' · '+crew.length+' recurso(s)'+(mc?'':(' por equipe × '+porEquipe+' equipe(s)'))):'Equipe típica ainda não montada',
+      'HISTOGRAMA PREVISTO');
+    var id=10;
+    var linhas=[[{t:'Recurso'},{t:'Tipo'},{t:mc?'No macrofluxo':'Por equipe'},{t:mc?'':'Total ('+porEquipe+' eq.)'}]];
+    var tQ=0,tT=0;
+    crew.sort(function(a,b){ return b.tot-a.tot; }).slice(0,16).forEach(function(c){
+      var r=recDe[c.id];
+      linhas.push([{t:r.n,al:'l'},{t:r.tipo==='funcao'?'Função':'Equipamento'},
+        {t:fmtDec(c.q,(c.q%1)?2:0)},{t:mc?'':fmtDec(c.tot,(c.tot%1)?2:0)}]);
+    });
+    crew.forEach(function(c){ tQ+=c.q; tT+=c.tot; });
+    linhas.push([{t:'TOTAL',al:'l',b:true},{t:'',b:true},{t:fmtDec(tQ,(tQ%1)?2:0),b:true},
+      {t:mc?'':fmtDec(tT,(tT%1)?2:0),b:true}]);
+    var wTab=Math.round(PX_LARG*0.62);
+    corpo+=pxTabela(id++,PX_M,pxCm(2.9),
+      [Math.round(wTab*0.42),Math.round(wTab*0.2),Math.round(wTab*0.19),Math.round(wTab*0.19)],linhas,{alt:pxCm(0.5)});
+    corpo+=pxTexto(id++,PX_M+wTab+pxCm(0.8),pxCm(2.9),PX_LARG-wTab-pxCm(0.8),pxCm(1.2),'',
+      {sz:1000,fundo:PXC.cabec,borda:PXC.linha});
+    corpo+=pxRodape(id++,mc
+      ? 'Equipe dimensionada por macrofluxo: fica mobilizada do começo do primeiro serviço ao fim do último.'
+      : 'Equipe típica do serviço de maior saldo, multiplicada pelo número de equipes do cronograma.');
+    d.add(corpo,[]);
+  }
+  /* ---------- o pacote ----------
+   * Um .pptx é um ZIP com um contrato: cada peça precisa estar declarada no
+   * [Content_Types].xml e amarrada por um .rels a quem a usa. Tema, mestre e layout entram no
+   * mínimo que o PowerPoint aceita — o desenho dos slides é todo explícito, para o arquivo não
+   * depender de nada herdado. */
+  function pxTema(){
+    var c=function(n,v){ return '<a:'+n+'><a:srgbClr val="'+v+'"/></a:'+n+'>'; };
+    var fill='<a:solidFill><a:schemeClr val="phClr"/></a:solidFill>';
+    var ln='<a:ln w="9525" cap="flat" cmpd="sng" algn="ctr"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:prstDash val="solid"/></a:ln>';
+    return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'+
+      '<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="LPS">'+
+      '<a:themeElements><a:clrScheme name="LPS">'+
+        '<a:dk1><a:sysClr val="windowText" lastClr="000000"/></a:dk1>'+
+        '<a:lt1><a:sysClr val="window" lastClr="FFFFFF"/></a:lt1>'+
+        c('dk2',PXC.escuro)+c('lt2','E8E8E8')+c('accent1',PXC.azul)+c('accent2','E97132')+
+        c('accent3','196B24')+c('accent4','0F9ED5')+c('accent5','A02B93')+c('accent6','4EA72E')+
+        c('hlink','0563C1')+c('folHlink','954F72')+
+      '</a:clrScheme>'+
+      '<a:fontScheme name="LPS">'+
+        '<a:majorFont><a:latin typeface="Arial"/><a:ea typeface=""/><a:cs typeface=""/></a:majorFont>'+
+        '<a:minorFont><a:latin typeface="Arial"/><a:ea typeface=""/><a:cs typeface=""/></a:minorFont>'+
+      '</a:fontScheme>'+
+      '<a:fmtScheme name="LPS">'+
+        '<a:fillStyleLst>'+fill+fill+fill+'</a:fillStyleLst>'+
+        '<a:lnStyleLst>'+ln+ln+ln+'</a:lnStyleLst>'+
+        '<a:effectStyleLst><a:effectStyle><a:effectLst/></a:effectStyle>'+
+          '<a:effectStyle><a:effectLst/></a:effectStyle><a:effectStyle><a:effectLst/></a:effectStyle></a:effectStyleLst>'+
+        '<a:bgFillStyleLst>'+fill+fill+fill+'</a:bgFillStyleLst>'+
+      '</a:fmtScheme></a:themeElements><a:objectDefaults/><a:extraClrSchemeLst/></a:theme>';
+  }
+  function pxMestre(){
+    return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'+
+      '<p:sldMaster xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"'+
+      ' xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'+
+      ' xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">'+
+      '<p:cSld><p:bg><p:bgPr><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill><a:effectLst/></p:bgPr></p:bg>'+
+      '<p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>'+
+      '<p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>'+
+      '</p:spTree></p:cSld>'+
+      '<p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2"'+
+      ' accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/>'+
+      '<p:sldLayoutIdLst><p:sldLayoutId id="2147483649" r:id="rId1"/></p:sldLayoutIdLst>'+
+      '<p:txStyles><p:titleStyle/><p:bodyStyle/><p:otherStyle/></p:txStyles></p:sldMaster>';
+  }
+  function pxLayout(){
+    return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'+
+      '<p:sldLayout xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"'+
+      ' xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'+
+      ' xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" type="blank" preserve="1">'+
+      '<p:cSld name="Em branco"><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>'+
+      '<p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>'+
+      '</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sldLayout>';
+  }
+  function pxApresentacao(n){
+    var ids='';
+    for(var i=0;i<n;i++)ids+='<p:sldId id="'+(256+i)+'" r:id="rId'+(i+2)+'"/>';
+    return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'+
+      '<p:presentation xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"'+
+      ' xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'+
+      ' xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" saveSubsetFonts="1">'+
+      '<p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rId1"/></p:sldMasterIdLst>'+
+      '<p:sldIdLst>'+ids+'</p:sldIdLst>'+
+      '<p:sldSz cx="'+PX_W+'" cy="'+PX_H+'"/><p:notesSz cx="'+PX_H+'" cy="'+PX_W+'"/>'+
+      '<p:defaultTextStyle/></p:presentation>';
+  }
+  function pxRels(lista){
+    return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'+
+      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'+
+      lista.map(function(r,i){
+        return '<Relationship Id="'+(r.id||('rId'+(i+1)))+'" Type="'+r.tipo+'" Target="'+r.alvo+'"'+
+          (r.modo?(' TargetMode="'+r.modo+'"'):'')+'/>';
+      }).join('')+'</Relationships>';
+  }
+  var PXR={
+    doc:'http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument',
+    mestre:'http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster',
+    slide:'http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide',
+    layout:'http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout',
+    tema:'http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme',
+    chart:'http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart',
+    imagem:'http://schemas.openxmlformats.org/officeDocument/2006/relationships/image',
+    pacote:'http://schemas.openxmlformats.org/officeDocument/2006/relationships/package'
+  };
+  async function pxZip(d,nomeObra){
+    var zip=new JSZip();
+    var ct=['<?xml version="1.0" encoding="UTF-8" standalone="yes"?>',
+      '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">',
+      '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>',
+      '<Default Extension="xml" ContentType="application/xml"/>',
+      '<Default Extension="png" ContentType="image/png"/>',
+      '<Default Extension="xlsx" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"/>',
+      '<Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/>',
+      '<Override PartName="/ppt/slideMasters/slideMaster1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml"/>',
+      '<Override PartName="/ppt/slideLayouts/slideLayout1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml"/>',
+      '<Override PartName="/ppt/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>',
+      '<Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>',
+      '<Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/>'];
+    zip.file('_rels/.rels',pxRels([
+      {tipo:PXR.doc,alvo:'ppt/presentation.xml'},
+      {tipo:'http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties',alvo:'docProps/core.xml'},
+      {tipo:'http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties',alvo:'docProps/app.xml'}]));
+    var agora=new Date().toISOString().replace(/\.\d+Z$/,'Z');
+    zip.file('docProps/core.xml','<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'+
+      '<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties"'+
+      ' xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/"'+
+      ' xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">'+
+      '<dc:title>'+pxEsc('Planejamento executivo · '+nomeObra)+'</dc:title>'+
+      '<dc:creator>LPS Tripoloni</dc:creator><cp:lastModifiedBy>LPS Tripoloni</cp:lastModifiedBy>'+
+      '<dcterms:created xsi:type="dcterms:W3CDTF">'+agora+'</dcterms:created>'+
+      '<dcterms:modified xsi:type="dcterms:W3CDTF">'+agora+'</dcterms:modified></cp:coreProperties>');
+    zip.file('docProps/app.xml','<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'+
+      '<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties"'+
+      ' xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes">'+
+      '<Application>LPS Tripoloni</Application><Slides>'+d.slides.length+'</Slides></Properties>');
+    zip.file('ppt/theme/theme1.xml',pxTema());
+    zip.file('ppt/slideMasters/slideMaster1.xml',pxMestre());
+    zip.file('ppt/slideMasters/_rels/slideMaster1.xml.rels',pxRels([
+      {tipo:PXR.layout,alvo:'../slideLayouts/slideLayout1.xml'},
+      {tipo:PXR.tema,alvo:'../theme/theme1.xml'}]));
+    zip.file('ppt/slideLayouts/slideLayout1.xml',pxLayout());
+    zip.file('ppt/slideLayouts/_rels/slideLayout1.xml.rels',pxRels([
+      {tipo:PXR.mestre,alvo:'../slideMasters/slideMaster1.xml'}]));
+    zip.file('ppt/presentation.xml',pxApresentacao(d.slides.length));
+    var relsPres=[{tipo:PXR.mestre,alvo:'slideMasters/slideMaster1.xml'}];
+    d.slides.forEach(function(_,i){ relsPres.push({tipo:PXR.slide,alvo:'slides/slide'+(i+1)+'.xml'}); });
+    relsPres.push({tipo:PXR.tema,alvo:'theme/theme1.xml'});
+    zip.file('ppt/_rels/presentation.xml.rels',pxRels(relsPres));
+    // gráficos (cada um com a planilha que o torna editável)
+    for(var c=0;c<d.charts.length;c++){
+      var n=c+1;
+      zip.file('ppt/charts/chart'+n+'.xml',pxChartXML(d.charts[c],n));
+      zip.file('ppt/charts/_rels/chart'+n+'.xml.rels',pxRels([
+        {tipo:PXR.pacote,alvo:'../embeddings/dados'+n+'.xlsx'}]));
+      ct.push('<Override PartName="/ppt/charts/chart'+n+'.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/>');
+      var buf=null;
+      try{ buf=await pxChartXLSX(d.charts[c]); }catch(e){ buf=null; }
+      if(buf)zip.file('ppt/embeddings/dados'+n+'.xlsx',buf);
+    }
+    d.imgs.forEach(function(png,i){ zip.file('ppt/media/imagem'+(i+1)+'.png',png.b64,{base64:true}); });
+    d.slides.forEach(function(sl,i){
+      var n=i+1;
+      zip.file('ppt/slides/slide'+n+'.xml',sl.xml);
+      var rl=[{tipo:PXR.layout,alvo:'../slideLayouts/slideLayout1.xml'}];
+      sl.rels.forEach(function(r){
+        rl.push(r.tipo==='chart'
+          ? {tipo:PXR.chart,alvo:'../charts/chart'+(r.i+1)+'.xml'}
+          : {tipo:PXR.imagem,alvo:'../media/imagem'+(r.i+1)+'.png'});
+      });
+      zip.file('ppt/slides/_rels/slide'+n+'.xml.rels',pxRels(rl));
+      ct.push('<Override PartName="/ppt/slides/slide'+n+'.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>');
+    });
+    ct.push('</Types>');
+    zip.file('[Content_Types].xml',ct.join(''));
+    return await zip.generateAsync({type:'blob',
+      mimeType:'application/vnd.openxmlformats-officedocument.presentationml.presentation'});
+  }
+  /* ---------- o botão ---------- */
+  async function exportApresentacaoPPTX(){
+    if(typeof JSZip==='undefined'){ alert('A biblioteca de compactação (JSZip) não carregou — recarregue a página.'); return; }
+    if(!SERV.length||!LOTS.length){ alert('Cadastre serviços, lotes e quantidades antes de gerar a apresentação.'); return; }
+    var nome=(window._OBRA&&window._OBRA.nome)||(selectedObra&&selectedObra.nome)||'Obra';
+    var d=pxDeck();
+    pxSlideCapa(d);
+    var H=pxHistDados();
+    var linhasDe=function(g){
+      return H.porRec.filter(function(x){ return x.g===g&&(x.picoPrev.some(function(v){ return v>0; })||x.picoReal.some(function(v){ return v>0; })); })
+        .map(function(x){ return {nome:x.r.n,prev:x.picoPrev,real:x.picoReal}; })
+        .sort(function(a,b){ return (b.prev[H.ixHoje]||0)-(a.prev[H.ixHoje]||0); });
+    };
+    var moTudo=linhasDe('mod').concat(linhasDe('moi'))
+      .sort(function(a,b){ return (b.prev[H.ixHoje]||0)-(a.prev[H.ixHoje]||0); });
+    pxSlideHist(d,H,{titulo:'Histograma · mão de obra total',rotulo:'Mão de obra total',
+      col1:'Função',tituloTab:'EFETIVO TOTAL · PREVISTO × REALIZADO',serie:H.mo,linhas:moTudo,
+      nota:'Direta e indireta somadas.'});
+    pxSlideHist(d,H,{titulo:'Histograma · mão de obra direta',rotulo:'Mão de obra direta',
+      col1:'Função',tituloTab:'MÃO DE OBRA DIRETA · PREVISTO × REALIZADO',serie:H.mod,linhas:linhasDe('mod'),
+      nota:'Funções classificadas como direta no cadastro de recursos.'});
+    pxSlideHist(d,H,{titulo:'Histograma · mão de obra indireta',rotulo:'Mão de obra indireta',
+      col1:'Função',tituloTab:'MÃO DE OBRA INDIRETA · PREVISTO × REALIZADO',serie:H.moi,linhas:linhasDe('moi'),
+      nota:'Inclui o apoio administrativo alocado.'});
+    pxSlideHist(d,H,{titulo:'Histograma · equipamentos',rotulo:'Equipamentos',
+      col1:'Equipamento',tituloTab:'EQUIPAMENTOS · PREVISTO × REALIZADO',serie:H.equip,linhas:linhasDe('equip'),
+      nota:'Próprio e terceiro somados.'});
+    pxSlideMarcos(d);
+    var caps=pxCapitulos();
+    for(var i=0;i<caps.length;i++){
+      pxSlideCapitulo(d,caps[i].nome,i+1);
+      var png=null;
+      try{ png=await pxTempoCaminho(caps[i].sis); }catch(e){ png=null; }
+      pxSlideTempoCaminho(d,caps[i],png);
+      pxSlideSaldo(d,caps[i]);
+      pxSlideEquipe(d,caps[i]);
+    }
+    var blob=await pxZip(d,nome);
+    var url=URL.createObjectURL(blob);
+    var a=document.createElement('a'); a.href=url;
+    a.download=(nome.replace(/[\\/:*?"<>|]+/g,'_').trim()||'obra')+'_apresentacao.pptx';
+    document.body.appendChild(a); a.click(); document.body.removeChild(a);
+    setTimeout(function(){ URL.revokeObjectURL(url); },2000);
+    toast(d.slides.length+' slides gerados. Os campos de leitura da obra ficaram em branco para você preencher.');
+  }
   VIEWS['torre-rel']=function(){
     var nome=(window._OBRA&&window._OBRA.nome)||(selectedObra&&selectedObra.nome)||'Obra';
     var top='<div class="page-head-mini" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">'+
       '<button class="btn" id="execBack">← Voltar</button><button class="btn primary" id="execPrint">🖨 Imprimir / PDF</button>'+
+      '<button class="btn" id="execPptx" title="Gera a apresentação de planejamento em PowerPoint: histogramas, marcos e, por macrofluxo, tempo-caminho, saldo e composição de equipe">↧ Apresentação (.pptx)</button>'+
       '<span class="note" style="margin-left:10px">Unidade do relatório:</span>'+relUnidBotoesHTML()+'</div>';
     if(!SERV.length||!LOTS.length)return top+'<div class="note">Cadastre serviços, lotes e quantidades pra gerar o relatório.</div>';
     var segsAll=buildSchedule(), segs=viewSegs(segsAll);
@@ -2684,6 +3434,13 @@
   }
   function execReportDraw(){
     var back=document.getElementById('execBack'); if(back)back.addEventListener('click',function(){ go('torre'); });
+    var bPptx=document.getElementById('execPptx');
+    if(bPptx)bPptx.addEventListener('click',function(){
+      bPptx.disabled=true; bPptx.textContent='Gerando…';
+      comCarga(exportApresentacaoPPTX).catch(function(e){
+        alert('Falha ao gerar a apresentação: '+((e&&e.message)||e));
+      }).then(function(){ bPptx.disabled=false; bPptx.textContent='↧ Apresentação (.pptx)'; });
+    });
     var pr=document.getElementById('execPrint');
     if(pr)pr.addEventListener('click',function(){
       document.body.classList.add('printing-report');
