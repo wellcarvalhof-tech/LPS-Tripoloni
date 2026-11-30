@@ -6611,6 +6611,9 @@
       '<button class="btn" id="histExportarEquipes">↧ Exportar equipes</button>',
       corpoEquipe
     );
+    var eqCat=sectionCard('eqcat','Catálogo de equipes típicas',
+      'As equipes padrão da construtora e o serviço desta obra que responde por cada uma.',
+      null,catEqPainelHTML());
     // Mesma lógica da "Equipe típica do serviço" acima, só que selecionando um item de Nível 3
     // do Apoio Administrativo em vez de um serviço — pra cada item, monta a composição de
     // funções/equipamentos igual se faz pra equipe de um serviço.
@@ -6744,7 +6747,7 @@
     // Os quatro cards de cadastro (funções, equipamentos, equipe típica, apoio) ficam dentro de um
     // grupo recolhível só — a análise (relatório, totais, gráfico, realizado) fica solta abaixo.
     var cadastro=sectionCard('cadastro','Cadastro histograma','Funções, equipamentos, equipe típica de cada serviço e alocação do apoio administrativo.',null,
-      catalogoFuncoes+catalogoEquip+equipe+apoioAloc);
+      catalogoFuncoes+catalogoEquip+equipe+eqCat+apoioAloc);
     /* Ordem da aba, definida com quem usa: cadastro (configuração), gráfico (o que se olha todo
      * dia), apontamento do realizado, quantidades, relatório do período, curva ABC e, por último,
      * o previsto × realizado por serviço. */
@@ -13356,6 +13359,7 @@
       if(expEquipes)expEquipes.addEventListener('click',exportEquipesWorkbook);
       var eqPad=document.getElementById('histEquipesPadrao');
       if(eqPad)eqPad.addEventListener('click',catEquipesClicado);
+      catEqWire();
       var impEquipes=document.getElementById('histImportarEquipes');
       if(impEquipes)impEquipes.addEventListener('click',function(){pickExcelFile(function(file){readWorkbookFile(file).then(importEquipesWorkbook).catch(function(err){alert('Falha ao ler o arquivo: '+((err&&err.message)||err));});});});
       var gotoApoio=document.getElementById('gotoApoio');
@@ -24266,20 +24270,178 @@
     ["HIDRO DUP",[["f","AJUDANTE/SERVENTE",3]]],
     ["MEIO-FIO",[["f","PEDREIRO",2],["f","AJUDANTE/SERVENTE",1]]]
   ];
+  /* ---------------- Catálogo de equipes típicas × serviços da obra ----------------
+   * O catálogo fala a língua da construtora ("TERRAPLENAGEM - CORTE"); a obra fala a língua do
+   * contrato ("2.1 Escavação de material de 1ª categoria"). Até aqui a ponte entre os dois era
+   * só o nome: serviço batizado de outro jeito simplesmente não recebia equipe nenhuma, e a
+   * pessoa não tinha como saber por quê — o botão dizia "todos já têm equipe" e ia embora.
+   *
+   * Agora cada equipe padrão aponta para um serviço DESTA obra, escolhido na mão quando o nome
+   * não bate. O vínculo mora em servicos.config.eqPadrao (o nome da equipe no catálogo), então
+   * ele sobrevive a renomear o serviço e volta a valer quando o catálogo for atualizado.
+   *
+   * Vínculo explícito ganha do nome: serviço com eqPadrao gravado não é mais candidato a casar
+   * por semelhança com outra equipe — senão a mesma composição entraria em dois lugares. */
+  function catEqKey(n){ return chaveNomeServ(n||''); }
+  /** O serviço desta obra que responde por uma equipe padrão, ou -1. */
+  function catEqServicoDe(nomePadrao){
+    var k=catEqKey(nomePadrao), achado=-1;
+    SERV.forEach(function(s,i){
+      if(achado<0&&s.cfg&&s.cfg.eqPadrao&&catEqKey(s.cfg.eqPadrao)===k)achado=i;
+    });
+    if(achado>=0)return achado;
+    var porNome=-1;
+    SERV.forEach(function(s,i){
+      if(porNome<0&&catEqKey(s.n)===k&&!(s.cfg&&s.cfg.eqPadrao))porNome=i;
+    });
+    return porNome;
+  }
+  /** A equipe padrão a que um serviço está preso (pelo vínculo ou pelo nome), ou ''. */
+  function catEqPadraoDe(si){
+    var s=SERV[si]; if(!s)return '';
+    if(s.cfg&&s.cfg.eqPadrao)return s.cfg.eqPadrao;
+    var achou='';
+    CAT_EQUIPES.forEach(function(e){ if(!achou&&catEqKey(e[0])===catEqKey(s.n))achou=e[0]; });
+    return achou;
+  }
+  function catEqDoCatalogo(nomePadrao){
+    var achou=null;
+    CAT_EQUIPES.forEach(function(e){ if(!achou&&catEqKey(e[0])===catEqKey(nomePadrao))achou=e; });
+    return achou;
+  }
+  /** Monta a composição de uma equipe padrão em um serviço. Devolve o que entrou e o que não
+   *  existe nesta obra — recurso faltando é dito, nunca engolido. */
+  function catEqMontar(nomePadrao,si){
+    var e=catEqDoCatalogo(nomePadrao), s=SERV[si];
+    if(!e||!s)return {ok:false,itens:0,faltaram:[]};
+    var recPorChave={};
+    RECURSOS.forEach(function(r){ recPorChave[r.tipo+'::'+catEqKey(r.n)]=r; });
+    var crew=[], faltaram=[];
+    (e[1]||[]).forEach(function(it){
+      var tipo=(it[0]==='e')?'equipamento':'funcao';
+      var r=recPorChave[tipo+'::'+catEqKey(it[1])];
+      if(!r){ faltaram.push(it[1]); return; }
+      crew.push({resourceId:r.id,qtyPerTeam:it[2]});
+    });
+    if(!crew.length)return {ok:false,itens:0,faltaram:faltaram};
+    s.cfg=Object.assign({},s.cfg,{crew:crew,eqPadrao:e[0]});
+    var mudouEq=false;
+    if((+e[2]||1)>1&&(+s.eq||1)===1){ s.eq=+e[2]; mudouEq=true; }
+    SVC_DIRTY[si]=true;
+    return {ok:true,itens:crew.length,faltaram:faltaram,equipes:mudouEq?s.eq:0};
+  }
+  /** Liga a equipe padrão a um serviço (si<0 desliga). Uma equipe responde por um serviço só. */
+  function catEqVincular(nomePadrao,si){
+    var k=catEqKey(nomePadrao);
+    SERV.forEach(function(s,i){
+      if(i===si)return;
+      if(s.cfg&&s.cfg.eqPadrao&&catEqKey(s.cfg.eqPadrao)===k){
+        var c=Object.assign({},s.cfg); delete c.eqPadrao; s.cfg=c; SVC_DIRTY[i]=true;
+      }
+    });
+    if(si<0||!SERV[si])return;
+    SERV[si].cfg=Object.assign({},SERV[si].cfg,{eqPadrao:nomePadrao});
+    SVC_DIRTY[si]=true;
+  }
+  /** A tabela do catálogo: uma linha por equipe padrão, com o serviço desta obra ao lado. */
+  function catEqPainelHTML(){
+    if(!SERV.length)return '<div class="note">Cadastre os serviços da obra antes — a equipe padrão precisa de um serviço para morar.</div>';
+    var usados={};
+    CAT_EQUIPES.forEach(function(e){ var si=catEqServicoDe(e[0]); if(si>=0)usados[si]=e[0]; });
+    var linhas=CAT_EQUIPES.map(function(e){
+      var nome=e[0], si=catEqServicoDe(nome), s=si>=0?SERV[si]:null;
+      var crew=s?((s.cfg&&s.cfg.crew)||[]):[];
+      var explicito=!!(s&&s.cfg&&s.cfg.eqPadrao);
+      var opts='<option value="-1">— nenhum serviço desta obra</option>'+SERV.map(function(x,i){
+        var outro=usados[i]&&catEqKey(usados[i])!==catEqKey(nome);
+        return '<option value="'+i+'"'+(i===si?' selected':'')+(outro?' disabled':'')+'>'+
+          escAttr(x.n)+(outro?(' · já é '+escAttr(usados[i])):'')+'</option>';
+      }).join('');
+      var situacao=!s
+        ? '<span class="note" style="margin:0">sem serviço nesta obra</span>'
+        : (crew.length
+          ? ('<span style="color:var(--good)">equipe montada · '+crew.length+' recurso(s) × '+(s.eq||1)+' equipe(s)</span>')
+          : '<span style="color:var(--warn)">serviço sem equipe montada</span>');
+      return '<tr data-eqcat="'+escAttr(nome)+'">'+
+        '<td><b>'+escAttr(nome)+'</b>'+(explicito?' <span class="pill">vinculada</span>':'')+'</td>'+
+        '<td class="r mono">'+(e[1]||[]).length+'</td>'+
+        '<td class="r mono">'+(+e[2]||1)+'</td>'+
+        '<td><select class="einp" data-eqcatsel="'+escAttr(nome)+'" style="min-width:230px">'+opts+'</select></td>'+
+        '<td class="note" style="margin:0">'+situacao+'</td>'+
+        '<td><button class="btn" data-eqcataplica="'+escAttr(nome)+'" style="padding:3px 9px;font-size:11.5px"'+
+          (s?'':' disabled')+'>'+(crew.length?'Remontar':'Montar')+'</button></td></tr>';
+    }).join('');
+    return '<div class="note" style="margin-bottom:8px">Cada equipe padrão da construtora aponta para o serviço <b>desta obra</b> que corresponde a ela. '+
+      'Quando o nome bate, o vínculo já vem pronto; quando a obra deu outro nome ao serviço, escolha-o na lista — '+
+      'ao vincular, a composição é montada naquele serviço na hora. Um serviço já usado por outra equipe aparece travado na lista.</div>'+
+      '<div class="tbl-wrap"><table class="edtbl" style="font-size:12px"><thead><tr>'+
+      '<th>Equipe padrão</th><th class="r">Recursos</th><th class="r" title="Quantas equipes a construtora costuma pôr nessa frente">Equipes</th>'+
+      '<th>Serviço desta obra</th><th>Situação</th><th></th></tr></thead><tbody>'+linhas+'</tbody></table></div>'+
+      '<div class="note" style="margin-top:8px">Montar substitui a composição que estiver no serviço. O número de equipes do padrão só entra onde o serviço ainda está com 1 — mudar esse número muda a duração no cronograma. '+
+      'Depois é preciso <b>💾 Salvar alterações</b>.</div>';
+  }
+  function catEqWire(){
+    document.querySelectorAll('[data-eqcatsel]').forEach(function(sel){
+      sel.addEventListener('change',function(){
+        var nome=sel.getAttribute('data-eqcatsel'), si=+sel.value;
+        var NL=String.fromCharCode(10);
+        if(si<0){
+          catEqVincular(nome,-1);
+          go('cr-hist');
+          toast('"'+nome+'" ficou sem serviço vinculado. A equipe que já estava montada continua onde está.');
+          return;
+        }
+        var s=SERV[si], crew=(s.cfg&&s.cfg.crew)||[];
+        if(crew.length&&!confirm('"'+s.n+'" já tem equipe montada com '+crew.length+' recurso(s).'+NL+NL+
+          'Substituir pela composição padrão de "'+nome+'"?'))
+          { go('cr-hist'); return; }
+        var r=catEqMontar(nome,si);
+        go('cr-hist');
+        if(!r.ok){
+          toast('Nenhum recurso de "'+nome+'" existe nesta obra'+
+            (r.faltaram.length?(' ('+r.faltaram.slice(0,3).join(', ')+'…)'):'')+
+            ' — carregue o Catálogo padrão de funções e equipamentos primeiro.');
+          return;
+        }
+        toast('"'+nome+'" vinculada a "'+SERV[si].n+'" · '+r.itens+' recurso(s)'+
+          (r.equipes?(' · '+r.equipes+' equipes'):'')+
+          (r.faltaram.length?(' · '+r.faltaram.length+' recurso(s) não existem nesta obra'):'')+
+          '. Salve para gravar.');
+      });
+    });
+    document.querySelectorAll('[data-eqcataplica]').forEach(function(b){
+      b.addEventListener('click',function(){
+        var nome=b.getAttribute('data-eqcataplica');
+        var si=catEqServicoDe(nome);
+        if(si<0){ toast('Escolha antes o serviço desta obra que corresponde a "'+nome+'".'); return; }
+        var NL=String.fromCharCode(10);
+        var crew=(SERV[si].cfg&&SERV[si].cfg.crew)||[];
+        if(crew.length&&!confirm('Remontar a equipe de "'+SERV[si].n+'" pela composição padrão de "'+nome+'"?'+NL+NL+
+          'Os '+crew.length+' recurso(s) que estão lá hoje são substituídos.'))return;
+        var r=catEqMontar(nome,si);
+        go('cr-hist');
+        toast(r.ok
+          ? ('"'+SERV[si].n+'" com a equipe de "'+nome+'" · '+r.itens+' recurso(s)'+
+             (r.equipes?(' · '+r.equipes+' equipes'):'')+
+             (r.faltaram.length?(' · '+r.faltaram.length+' não existem nesta obra'):'')+'. Salve para gravar.')
+          : ('Nenhum recurso de "'+nome+'" existe nesta obra — carregue o Catálogo padrão de funções e equipamentos primeiro.'));
+      });
+    });
+  }
   /** Quantos serviços desta obra receberiam equipe do padrão agora. Serve para o botão dizer o
    *  que vai fazer antes de fazer. */
   function catEquipesPendentes(){
-    var porNome={};
-    SERV.forEach(function(x,i){ porNome[chaveNomeServ(x.n)]=i; });
     var out=[];
     CAT_EQUIPES.forEach(function(e){
-      var si=porNome[chaveNomeServ(e[0])];
-      if(si==null)return;
+      /* Vínculo explícito primeiro, nome depois — é a mesma regra da tabela do catálogo, e ela
+       * mora numa função só para as duas telas não divergirem. */
+      var si=catEqServicoDe(e[0]);
+      if(si<0)return;
       var s=SERV[si];
       /* Serviço que já tem equipe montada fica como está. O padrão é ponto de partida para
        * quem não tem nada, não uma correção do que alguém decidiu. */
       if(s.cfg&&Array.isArray(s.cfg.crew)&&s.cfg.crew.length)return;
-      out.push({si:si,nome:s.n,itens:e[1],equipes:+e[2]||1});
+      out.push({si:si,nome:s.n,padrao:e[0],itens:e[1],equipes:+e[2]||1});
     });
     return out;
   }
@@ -24300,7 +24462,7 @@
       });
       if(!crew.length)return;
       var s=SERV[p.si];
-      s.cfg=Object.assign({},s.cfg,{crew:crew});
+      s.cfg=Object.assign({},s.cfg,{crew:crew,eqPadrao:p.padrao});
       /* Número de equipes só onde ninguém mexeu (ainda está em 1). Em serviço já configurado
        * isso mudaria a duração no cronograma sem pedir licença. */
       if(p.equipes>1&&(+s.eq||1)===1){ s.eq=p.equipes; equipes++; }
