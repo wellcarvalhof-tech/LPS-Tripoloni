@@ -8104,24 +8104,45 @@
       '<div class="legend" style="margin-top:4px"><span><span class="swatch" style="background:var(--muted);opacity:.55"></span>Previsto no cronograma</span>'+
       '<span><span class="swatch" style="background:var(--accent)"></span>Apontado na Produção Diária</span><span class="note">% = apontado ÷ previsto</span></div>';
   }
-  /** PPC semana a semana, com a meta de 85% marcada. */
+  /* ---------------- Faixas de atendimento ----------------
+   * Verde a partir de 90%, amarelo de 60 a 90, vermelho abaixo de 60 — o padrão da construtora,
+   * o mesmo das pranchetas que a obra já usa. IRR vinha com 60/40 e PPC com 85/70, cada um
+   * escrito no gráfico onde foi desenhado: três critérios diferentes para a mesma pergunta
+   * ("quanto do que foi combinado aconteceu"), e mudar um deles era caçar número em cinco
+   * lugares. Agora o critério mora aqui, e os gráficos perguntam. */
+  var ATEND_VERDE=90, ATEND_AMARELO=60;
+  function atendHex(p){ return (p>=ATEND_VERDE)?'#22c55e':((p>=ATEND_AMARELO)?'#eab308':'#ef4444'); }
+  function atendVar(p){ return (p==null)?'--muted':((p>=ATEND_VERDE)?'--good':((p>=ATEND_AMARELO)?'--warn':'--crit')); }
+  function atendClasse(p){ return (p==null)?'info':((p>=ATEND_VERDE)?'good':((p>=ATEND_AMARELO)?'warn':'crit')); }
+  function atendLegenda(){
+    return 'Verde ≥ '+ATEND_VERDE+'%, amarelo '+ATEND_AMARELO+'–'+ATEND_VERDE+'%, vermelho &lt; '+ATEND_AMARELO+'%.';
+  }
+  /** As três faixas de fundo do gráfico, na altura que cada uma ocupa de verdade. */
+  function atendFaixasSVG(W,topo,base){
+    var h=base-topo, hv=h*(100-ATEND_VERDE)/100, ha=h*(ATEND_VERDE-ATEND_AMARELO)/100, hr=h*ATEND_AMARELO/100;
+    return '<rect x="0" y="'+topo+'" width="'+W+'" height="'+hv.toFixed(1)+'" fill="#22c55e" opacity=".10"/>'+
+      '<rect x="0" y="'+(topo+hv).toFixed(1)+'" width="'+W+'" height="'+ha.toFixed(1)+'" fill="#eab308" opacity=".12"/>'+
+      '<rect x="0" y="'+(topo+hv+ha).toFixed(1)+'" width="'+W+'" height="'+hr.toFixed(1)+'" fill="#ef4444" opacity=".10"/>';
+  }
+  /** PPC semana a semana, com a meta marcada. */
   function torrePpcSVG(lista){
     if(!lista.length)return '<div class="note">Nenhuma semana programada ainda. Crie uma em Last Planner &rarr; Programação Semanal.</div>';
     var ks=lista.slice(-20);
     var W=Math.max(320,ks.length*40), H=170, base=H-24, topo=12;
-    var meta=topo+(base-topo)*(1-0.85);
+    var meta=topo+(base-topo)*(1-ATEND_VERDE/100);
     var bw=Math.min(28,(W/ks.length)*0.6);
     var barras=ks.map(function(g,i){
       var x=(i+0.5)*(W/ks.length), h=(base-topo)*(g.pct||0)/100;
-      var cor=g.pct>=85?'#22c55e':(g.pct>=70?'#eab308':'#ef4444');
+      var cor=atendHex(g.pct||0);
       return '<rect x="'+(x-bw/2).toFixed(1)+'" y="'+(base-h).toFixed(1)+'" width="'+bw.toFixed(1)+'" height="'+h.toFixed(1)+'" rx="2" fill="'+cor+'"><title>'+escAttr(g.sem)+': '+g.ok+' de '+g.t+' concluídos</title></rect>'+
         '<text x="'+x.toFixed(1)+'" y="'+(base-h-3).toFixed(1)+'" text-anchor="middle" font-size="9" fill="var(--ink-2)">'+g.pct+'%</text>'+
         '<text x="'+x.toFixed(1)+'" y="'+(H-7)+'" text-anchor="middle" font-size="9" fill="var(--muted)">'+escAttr(String(g.sem).slice(-3))+'</text>';
     }).join('');
     return '<svg class="chart" viewBox="0 0 '+W+' '+H+'" style="max-height:200px">'+
+      atendFaixasSVG(W,topo,base)+
       '<line x1="0" y1="'+base+'" x2="'+W+'" y2="'+base+'" stroke="var(--line)"/>'+
       '<line x1="0" y1="'+meta.toFixed(1)+'" x2="'+W+'" y2="'+meta.toFixed(1)+'" stroke="var(--good)" stroke-dasharray="4 3" opacity=".7"/>'+
-      barras+'</svg><div class="note" style="margin-top:4px">Meta ≥ 85% (linha tracejada). Cada barra é uma semana programada: concluídos ÷ total de compromissos.</div>';
+      barras+'</svg><div class="note" style="margin-top:4px">Meta ≥ '+ATEND_VERDE+'% (linha tracejada). '+atendLegenda()+' Cada barra é uma semana programada: concluídos ÷ total de compromissos.</div>';
   }
   /** Cartões do topo, todos calculados — nada de número de exemplo numa tela de decisão. */
   function torreKpisHTML(){
@@ -8140,7 +8161,7 @@
       kpi(dif<-5?'crit':(dif<0?'warn':'good'),'Avanço realizado',fmtDec(real,1)+'%',
         (d?('previsto pra hoje '+fmtDec(prev,1)+'% · '+(dif>=0?'+':'')+fmtDec(dif,1)+'pp'):'sem cronograma'))+
       kpi('info','Previsto no fim',fmtDec(exSerie[d?d.tw:0]||0,1)+'%',d?('horizonte de '+d.tw+' semanas'):'—')+
-      kpi(ppcUlt?(ppcUlt.pct>=85?'good':(ppcUlt.pct>=70?'warn':'crit')):'info','PPC'+(ppcUlt?(' · '+ppcUlt.sem):''),
+      kpi(ppcUlt?atendClasse(ppcUlt.pct):'info','PPC'+(ppcUlt?(' · '+ppcUlt.sem):''),
         ppcUlt?(ppcUlt.pct+'%'):'—', ppcUlt?(ppcUlt.ok+' de '+ppcUlt.t+' compromissos'):'nenhuma semana programada')+
       kpi(ind&&ind.c.atrasada?'crit':'accent','Restrições em aberto',abertas==null?'—':String(abertas),
         ind?((ind.c.atrasada||0)+' com prazo vencido'+(ind.irr!=null?(' · IRR '+ind.irr+'%'):'')):'não carregadas')+
@@ -8483,7 +8504,7 @@
       return '<div class="mpq"><div class="mpq-l" title="'+escAttr(k)+'">'+escAttr(k)+'</div>'+
         '<div class="mpq-b"><div style="display:flex;height:100%;width:'+Math.max(4,100*n/maxN)+'%;border-radius:3px;overflow:hidden">'+segs+'</div></div>'+
         '<div class="mpq-n mono">'+n+'</div>'+
-        '<div class="mpq-i mono">'+(ind.irr==null?'—':ind.irr+'%')+'</div></div>';
+        '<div class="mpq-i mono" style="color:var('+atendVar(ind.irr)+')">'+(ind.irr==null?'—':ind.irr+'%')+'</div></div>';
     }).join('');
     return '<div class="card"><div class="eyebrow">IRR e situação por '+rotulo+'</div>'+
       '<div class="mpq mpq-head"><div class="mpq-l">'+rotulo+'</div><div class="mpq-b"></div><div class="mpq-n">Nº</div><div class="mpq-i">IRR</div></div>'+
@@ -8502,21 +8523,19 @@
     var ks=Object.keys(porSem).sort(); if(!ks.length)return '<div class="note">Nenhuma restrição com prazo já vencido no período.</div>';
     ks=ks.slice(-20);
     var W=Math.max(320,ks.length*34), H=150, base=H-22, topo=10;
-    var faixas='<rect x="0" y="'+topo+'" width="'+W+'" height="'+((base-topo)*0.4)+'" fill="#22c55e" opacity=".10"/>'+
-      '<rect x="0" y="'+(topo+(base-topo)*0.4)+'" width="'+W+'" height="'+((base-topo)*0.2)+'" fill="#eab308" opacity=".12"/>'+
-      '<rect x="0" y="'+(topo+(base-topo)*0.6)+'" width="'+W+'" height="'+((base-topo)*0.4)+'" fill="#ef4444" opacity=".10"/>';
+    var faixas=atendFaixasSVG(W,topo,base);
     var bw=Math.min(26,(W/ks.length)*0.62);
     var barras=ks.map(function(k,i){
       var g=porSem[k], pct=g.tot?Math.round(100*g.prazo/g.tot):0;
       var x=(i+0.5)*(W/ks.length), h=(base-topo)*pct/100;
-      var cor=pct>=60?'#22c55e':(pct>=40?'#eab308':'#ef4444');
+      var cor=atendHex(pct);
       return '<rect x="'+(x-bw/2)+'" y="'+(base-h)+'" width="'+bw+'" height="'+h+'" rx="2" fill="'+cor+'"><title>'+g.lab+': '+g.prazo+' de '+g.tot+' no prazo</title></rect>'+
         '<text x="'+x+'" y="'+(base-h-3)+'" text-anchor="middle" font-size="9" fill="var(--ink-2)">'+pct+'%</text>'+
         '<text x="'+x+'" y="'+(H-6)+'" text-anchor="middle" font-size="9" fill="var(--muted)">'+g.lab+'</text>';
     }).join('');
     return '<div style="overflow-x:auto"><svg viewBox="0 0 '+W+' '+H+'" style="width:100%;min-width:'+W+'px;height:'+H+'px;display:block">'+
       faixas+'<line x1="0" y1="'+base+'" x2="'+W+'" y2="'+base+'" stroke="var(--line)"/>'+barras+'</svg></div>'+
-      '<div class="note" style="margin-top:6px">Semana em que a restrição deveria estar removida. Verde ≥ 60%, amarelo 40–60%, vermelho &lt; 40%.</div>';
+      '<div class="note" style="margin-top:6px">Semana em que a restrição deveria estar removida. '+atendLegenda()+'</div>';
   }
 
   /* ---------- Importar a planilha de restrições que a obra já acompanha ----------
@@ -9035,7 +9054,7 @@
       '<input class="einp" type="date" id="mpDashFim" value="'+escAttr(MP_DASH.fim)+'">'+
       '<button class="btn" id="mpDashLimpar">Tudo</button></div>';
     var irrTxt=(ind.irr==null?'—':ind.irr+'%');
-    var irrCor=(ind.irr==null?'--muted':(ind.irr>=60?'--good':(ind.irr>=40?'--warn':'--crit')));
+    var irrCor=atendVar(ind.irr);
     var kpis='<div class="grid g4" style="margin-bottom:14px">'+
       '<div class="kpi"><div class="stripe" style="background:var('+irrCor+')"></div><div class="lab">IRR</div>'+
         '<div class="val num" style="color:var('+irrCor+')">'+irrTxt+'</div>'+
@@ -9471,7 +9490,7 @@
       '<div class="card">'+
         '<div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:10px">'+
           '<span class="lab" style="margin:0">Semana</span>'+semSel+
-          (ppc!=null?'<span class="pill'+(ppc>=85?' good':(ppc>=70?' warn':' crit'))+'">PPC '+ppc+'%</span>':'')+
+          (ppc!=null?'<span class="pill '+atendClasse(ppc)+'">PPC '+ppc+'%</span>':'')+
           (PROG_ITENS.length?'<button class="iconbtn" id="progSemChave" title="Abrir/fechar as linhas desta semana">'+(PROG_SEM_ABERTA?'▾':'▸')+'</button><span class="note">'+PROG_ITENS.length+' linha(s)</span>':'')+
         '</div>'+corpo+
       '</div>';
@@ -15410,9 +15429,9 @@
   function ppcBars(id){
     var el=document.getElementById(id);if(!el)return;
     var d=[['Sem 30',66],['Sem 31',70],['Sem 32',72],['Sem 33',72],['Sem 34',78]];
-    el.innerHTML=d.map(function(p){var c=p[1]>=85?'var(--good)':p[1]>=70?'var(--warn)':'var(--crit)';
+    el.innerHTML=d.map(function(p){var c='var('+atendVar(p[1])+')';
       return '<div class="barrow"><span class="note">'+p[0]+'</span><div class="track"><div class="fill" style="width:'+p[1]+'%;background:'+c+'"></div></div><span class="num" style="text-align:right;font-weight:600">'+p[1]+'%</span></div>';}).join('')+
-      '<div class="note" style="margin-top:8px">Meta ≥ 85%</div>';
+      '<div class="note" style="margin-top:8px">Meta ≥ '+ATEND_VERDE+'%</div>';
   }
 
   function pareto(){
