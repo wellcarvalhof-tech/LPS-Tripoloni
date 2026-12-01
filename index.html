@@ -22016,7 +22016,7 @@
       if(Array.isArray(raw.versoes)){
         ORCS=raw.versoes.filter(function(v){ return v&&v.orc&&v.orc.itens&&v.orc.itens.length; })
           .map(function(v){ return {id:v.id||orcNovoId(),nome:v.nome||'Orçamento',
-                                    cenarioId:v.cenarioId||'',criadoEm:v.criadoEm||'',
+                                    cenarioId:v.cenarioId||'',pacote:v.pacote||'',criadoEm:v.criadoEm||'',
                                     fonteDist:(v.fonteDist==='orcamento'?'orcamento':'cronograma'),
                                     hist:(v.hist&&typeof v.hist==='object')?v.hist:null,
                                     orc:v.orc}; });
@@ -22029,6 +22029,144 @@
     if(ORCS.length&&!ORCS.some(function(v){ return v.id===ORC_ATIVO; }))ORC_ATIVO=ORCS[0].id;
     var va=orcVersaoAtiva();
     ORC=va?va.orc:null;
+    ORC_REV++;
+  }
+  /* ---------------- Orçamento por pacote contratual ----------------
+   * Há obra contratada em partes, cada uma com o seu orçamento e o seu cronograma — Palmeira
+   * tem o Ano 3 e o Ano 4. Os lotes já dizem a que parte pertencem (o pacote contratual, em
+   * Lotes & Quantidades), e o filtro de lotes do topo já sabe mostrar uma parte só. Faltava o
+   * dinheiro acompanhar: cada versão de orçamento pode ser amarrada a um pacote, e o
+   * orçamento que a obra mostra passa a seguir os lotes em exibição —
+   *   só lotes do Ano 3      -> o orçamento do Ano 3 (editável, é a versão de verdade)
+   *   só lotes do Ano 4      -> o do Ano 4
+   *   lotes dos dois         -> os dois SOMADOS, item a item (só leitura: soma não se edita)
+   * Obra sem nenhuma versão amarrada a pacote continua exatamente como era. */
+  var ORC_REV=0, ORC_MESCLA={chave:'',obj:null};
+  /** Pacote -> versão. Havendo mais de uma no mesmo pacote, vale a que está em uso. */
+  function orcVersoesPorPacote(){
+    var out={};
+    ORCS.forEach(function(v){
+      if(!v.pacote)return;
+      if(!out[v.pacote]||v.id===ORC_ATIVO)out[v.pacote]=v;
+    });
+    return out;
+  }
+  /** Os pacotes que têm lote em exibição agora. */
+  function orcPacotesEmVista(){
+    var out={};
+    viewLotIdxs().forEach(function(li){ var p=pacoteOfLote(li); if(p)out[p]=true; });
+    return out;
+  }
+  /** As versões que o filtro de lotes pede, na ordem dos pacotes. [] = nenhuma regra de pacote. */
+  function orcVersoesDaVista(){
+    var porPac=orcVersoesPorPacote(), emVista=orcPacotesEmVista();
+    return Object.keys(porPac).sort().filter(function(p){ return emVista[p]; })
+      .map(function(p){ return porPac[p]; });
+  }
+  function orcDaVista(){
+    var vs=orcVersoesDaVista();
+    if(!vs.length)return null;
+    if(vs.length===1)return vs[0].orc;
+    var chave=vs.map(function(v){ return v.id; }).join('+')+'#'+ORC_REV;
+    if(ORC_MESCLA.chave!==chave)ORC_MESCLA={chave:chave,obj:orcMescla(vs)};
+    return ORC_MESCLA.obj;
+  }
+  /** Soma de orçamentos, item a item. As seções casam pelo NOME (a chave S1, S2… é só a
+   *  posição na planilha de cada um), e o item pela seção + código — o mesmo critério da
+   *  importação. Quantidade, custo, venda e os meses somam; o unitário sai de novo do total
+   *  ÷ quantidade. Item que só um dos dois tem entra como está. */
+  function orcMescla(vs){
+    var base=vs[0].orc;
+    var out={cfg:JSON.parse(JSON.stringify(base.cfg||{})),secoes:[],meses:[],itens:[],custos:{},
+             _combinado:true,_partes:vs.map(function(v){ return v.pacote+' — '+v.nome; }),
+             _pacotes:vs.map(function(v){ return v.pacote; })};
+    var secPorNome={}, porId={}, meses={};
+    out.cfg.bac=0;
+    vs.forEach(function(v){
+      var O=v.orc||{}, mapaSec={};
+      (O.secoes||[]).forEach(function(sc){
+        var nm=chaveNomeServ(sc.nome||sc.k);
+        if(!secPorNome[nm]){ secPorNome[nm]={k:'S'+(out.secoes.length+1),nome:sc.nome}; out.secoes.push(secPorNome[nm]); }
+        mapaSec[sc.k]=secPorNome[nm].k;
+      });
+      out.cfg.bac+=orcNum((O.cfg||{}).bac);
+      (O.meses||[]).forEach(function(m){ meses[m]=1; });
+      Object.keys(O.custos||{}).forEach(function(m){ out.custos[m]=(out.custos[m]||0)+orcNum(O.custos[m]); });
+      (O.itens||[]).forEach(function(it){
+        var sec=mapaSec[it.sec]||it.sec, id=sec+'|'+it.cod;
+        var a=porId[id];
+        if(!a){
+          a=JSON.parse(JSON.stringify(it)); a.id=id; a.sec=sec;
+          a.qtd=orcNum(it.qtd); a.custo=orcNum(it.custo); a.venda=orcNum(it.venda);
+          a.pm={}; a.rm={};
+          porId[id]=a; out.itens.push(a);
+        } else {
+          a.qtd+=orcNum(it.qtd); a.custo+=orcNum(it.custo); a.venda+=orcNum(it.venda);
+          if(!a.svc&&it.svc)a.svc=it.svc;
+          if(it.folha)a.folha=true;
+        }
+        ['pm','rm'].forEach(function(f){
+          Object.keys(it[f]||{}).forEach(function(m){ a[f][m]=(a[f][m]||0)+orcNum(it[f][m]); });
+        });
+      });
+    });
+    out.itens.forEach(function(a){
+      if(a.qtd>0){ a.cu=a.custo/a.qtd; a.vu=a.venda/a.qtd; }
+    });
+    out.meses=Object.keys(meses).sort();
+    return out;
+  }
+  /** Vista somada é só leitura. Quem edita precisa escolher uma parte — senão a mudança iria
+   *  pra um objeto que é refeito a cada desenho e sumiria sem aviso. */
+  function orcSoLeitura(){
+    var o=orcAtual();
+    if(!(o&&o._combinado))return false;
+    alert('Você está vendo '+o._pacotes.join(' + ')+' somados, e a soma é só leitura.'+String.fromCharCode(10)+String.fromCharCode(10)+
+      'Pra mudar, escolha um pacote só (botões no topo desta tela, ou o filtro de lotes).');
+    go(current);
+    return true;
+  }
+  /** Os botões "Ano 3 · Ano 4 · Ano 3 + Ano 4", no topo do orçamento e da AVA. Mexem no mesmo
+   *  filtro de lotes da barra do topo: o cronograma, as curvas e o dinheiro andam juntos. */
+  function orcVistaHTML(){
+    var porPac=orcVersoesPorPacote(), pacs=Object.keys(porPac).sort();
+    if(!pacs.length)return '';
+    var emVista=orcVersoesDaVista().map(function(v){ return v.pacote; });
+    var ehTodos=emVista.length===pacs.length;
+    var bt=function(val,rot,ativo){
+      return '<button class="btn'+(ativo?' primary':'')+'" data-orcvista="'+escAttr(val)+'" style="padding:4px 12px">'+escAttr(rot)+'</button>';
+    };
+    var o=orcAtual();
+    var txt=!emVista.length
+      ? 'Nenhum lote dos pacotes com orçamento está em exibição — vale o orçamento em uso da obra.'
+      : (o&&o._combinado
+          ? ('Somando <b>'+emVista.map(escAttr).join(' + ')+'</b>, item a item. A soma é só leitura — pra editar, escolha um pacote.')
+          : ('Orçamento de <b>'+escAttr(emVista[0])+'</b> ("'+escAttr(porPac[emVista[0]].nome)+'").'));
+    return '<div class="card" style="margin-bottom:12px;padding:10px 14px">'+
+      '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">'+
+        '<span class="eyebrow" style="margin:0 6px 0 0">Ver</span>'+
+        pacs.map(function(p){ return bt(p,p,emVista.length===1&&emVista[0]===p); }).join('')+
+        (pacs.length>1?bt('*',pacs.join(' + '),ehTodos&&pacs.length>1):'')+
+        '<span class="note" style="margin:0 0 0 6px">'+txt+'</span>'+
+      '</div>'+
+      '<div class="note" style="margin:6px 0 0">Mexe no mesmo filtro de lotes da barra do topo: matriz, histograma, curvas e AVA passam a mostrar a mesma parte da obra.</div>'+
+    '</div>';
+  }
+  function orcVistaWire(){
+    document.querySelectorAll('[data-orcvista]').forEach(function(b){
+      b.addEventListener('click',function(){
+        var val=b.getAttribute('data-orcvista'), porPac=orcVersoesPorPacote();
+        var quer={};
+        if(val==='*')Object.keys(porPac).forEach(function(p){ quer[p]=1; }); else quer[val]=1;
+        var sel={}, n=0;
+        LOTS.forEach(function(l,li){
+          if(quer[pacoteOfLote(li)]){ sel[(window._LOTIDS||[])[li]]=true; n++; }
+        });
+        if(!n){ toast('Nenhum lote marcado com esse pacote em Lotes & Quantidades.'); return; }
+        LOT_VIEW=(n===LOTS.length)?null:sel;
+        saveLotView(); refreshLotViewBtn(); go(current);
+      });
+    });
   }
   function orcParaGravar(){
     var va=orcVersaoAtiva();
@@ -22070,7 +22208,10 @@
             contrato:(h.contrato&&typeof h.contrato==='object')?h.contrato:null};
   }
   function orcHistAtivo(){
-    var v=orcVersaoAtiva();
+    /* Com orçamento por pacote, o histórico é o da versão que está na tela; somando dois
+     * pacotes não há histórico (cada um tem o seu) e a distribuição sai do cronograma. */
+    var vsVista=(typeof orcVersoesDaVista==='function')?orcVersoesDaVista():[];
+    var v=vsVista.length?(vsVista.length===1?vsVista[0]:null):orcVersaoAtiva();
     if(!v||v.fonteDist!=='orcamento')return null;
     var h=orcHistDe(v);
     return (h&&h.meses.length)?h:null;
@@ -22099,10 +22240,15 @@
       var sn=CENARIO_VISTA.snap&&CENARIO_VISTA.snap.orcamento;
       if(sn&&sn.itens&&sn.itens.length)return sn;
     }
+    /* Editando um cenário que tem orçamento próprio, é ele. Fora disso, o pacote em vista. */
+    if(!(ACTIVE_CENARIO&&orcVersaoDoCenario(ACTIVE_CENARIO.id))){
+      var dv=orcDaVista();
+      if(dv)return dv;
+    }
     return ORC&&ORC.itens?ORC:(ORC=orcVazio());
   }
   function orcTem(){ return !!(ORC&&ORC.itens&&ORC.itens.length); }
-  function orcSujo(){ ORC_DIRTY=true; var b=document.getElementById('orcSalvar'); if(b)b.disabled=false; }
+  function orcSujo(){ ORC_DIRTY=true; ORC_REV++; var b=document.getElementById('orcSalvar'); if(b)b.disabled=false; }
   function orcNum(v){
     if(v==null||v==='')return 0;
     if(typeof v==='number')return isFinite(v)?v:0;
@@ -22842,20 +22988,37 @@
           return '<option value="'+escAttr(c.id)+'"'+(sel===c.id?' selected':'')+'>'+escAttr(rot)+'</option>';
         }).join('');
     };
+    var pacsLotes={}; LOTE_PACOTE.forEach(function(p){ if(p)pacsLotes[p]=1; });
+    ORCS.forEach(function(v){ if(v.pacote)pacsLotes[v.pacote]=1; });
+    var pacLista=Object.keys(pacsLotes).sort();
+    var pacOpts=function(sel){
+      return '<option value=""'+(sel?'':' selected')+'>— obra inteira —</option>'+
+        pacLista.map(function(p){ return '<option value="'+escAttr(p)+'"'+(sel===p?' selected':'')+'>'+escAttr(p)+'</option>'; }).join('');
+    };
+    /* Com orçamento por pacote, quem está na tela é quem o filtro de lotes pede — o "em uso"
+     * da lista tem de dizer isso, senão marca o Ano 3 enquanto a tela mostra o Ano 4. */
+    var naTela={}; orcVersoesDaVista().forEach(function(v){ naTela[v.id]=1; });
+    var porVista=Object.keys(naTela).length>0;
     var linhas=ORCS.map(function(v){
-      var emUso=(v.id===ORC_ATIVO);
+      var emUso=porVista?!!naTela[v.id]:(v.id===ORC_ATIVO);
       var f=v.orc.itens.filter(function(i){ return i.folha; }).length;
       var base=(v.orc.cfg&&v.orc.cfg.base==='venda')?'venda':'custo';
       var tot=0; v.orc.itens.forEach(function(i){ if(i.folha)tot+=orcNum(i[base]); });
       var cen=v.cenarioId?CENARIOS.filter(function(c){ return c.id===v.cenarioId; })[0]:null;
       return '<tr'+(emUso?' style="background:var(--elev)"':'')+'>'+
-        '<td style="white-space:nowrap">'+(emUso?'<b>● em uso</b>':'<button class="btn" data-orcusa="'+escAttr(v.id)+'" style="padding:3px 9px;font-size:11.5px">Aplicar</button>')+'</td>'+
+        '<td style="white-space:nowrap">'+(emUso?('<b>● '+(porVista?'na tela':'em uso')+'</b>')
+          :(porVista&&v.pacote?'<span class="note">pelo filtro</span>'
+            :'<button class="btn" data-orcusa="'+escAttr(v.id)+'" style="padding:3px 9px;font-size:11.5px">Aplicar</button>'))+'</td>'+
         '<td><b>'+escAttr(v.nome)+'</b>'+(v.criadoEm?('<div class="note" style="margin:0">'+brDate(String(v.criadoEm).slice(0,10))+'</div>'):'')+'</td>'+
         '<td class="r mono">'+v.orc.itens.length+' itens<div class="note" style="margin:0">'+f+' composições</div></td>'+
         '<td class="r mono">'+fmtMoedaCurta(tot)+'<div class="note" style="margin:0">'+base+'</div></td>'+
         '<td><select class="einp" data-orccen="'+escAttr(v.id)+'"'+(ro?' disabled':'')+' style="min-width:170px" '+
           'title="Ao abrir ou ver esse cenário, é este orçamento que vale">'+cenOpts(v.cenarioId)+'</select>'+
           (cen?'':'<div class="note" style="margin:0">vale pra obra, fora de cenário</div>')+'</td>'+
+        '<td>'+(pacLista.length
+          ? ('<select class="einp" data-orcpac="'+escAttr(v.id)+'"'+(ro?' disabled':'')+' style="min-width:130px" '+
+             'title="Este orçamento é o de uma parte da obra: vale quando os lotes desse pacote estão em exibição">'+pacOpts(v.pacote)+'</select>')
+          : '<span class="note" title="Marque o pacote contratual dos lotes em Lotes &amp; Quantidades">sem pacotes</span>')+'</td>'+
         '<td style="white-space:nowrap;text-align:right">'+(ro?'':(
           '<button class="iconbtn" data-orcren="'+escAttr(v.id)+'" title="Renomear">✎</button> '+
           '<button class="iconbtn" data-orcdup="'+escAttr(v.id)+'" title="Duplicar">⧉</button> '+
@@ -22865,9 +23028,11 @@
     return '<div class="card" style="margin-bottom:12px">'+
       '<div class="eyebrow" style="margin-bottom:2px">Orçamentos da obra</div>'+
       '<div class="note" style="margin:0 0 8px">O que está <b>em uso</b> é o que a tela abaixo edita e o que a <b>Curva S</b> e a <b>AVA</b> leem. '+
-        'Amarrar um orçamento a um cenário faz ele valer sempre que esse cenário for aberto ou visto — é assim que o cenário inicial fica com os valores dele.</div>'+
+        'Amarrar um orçamento a um cenário faz ele valer sempre que esse cenário for aberto ou visto — é assim que o cenário inicial fica com os valores dele. '+
+        'Amarrar a um <b>pacote</b> (Ano 3, Ano 4…) faz ele valer quando os lotes desse pacote estão em exibição; com mais de um pacote em exibição, os orçamentos são somados.</div>'+
       '<div class="tbl-wrap"><table class="edtbl" style="font-size:12.5px"><thead><tr>'+
-        '<th></th><th>Orçamento</th><th class="r">Tamanho</th><th class="r">Total</th><th>Cenário</th><th></th>'+
+        '<th></th><th>Orçamento</th><th class="r">Tamanho</th><th class="r">Total</th><th>Cenário</th>'+
+        '<th title="Parte da obra (pacote contratual dos lotes) a que este orçamento pertence">Pacote</th><th></th>'+
       '</tr></thead><tbody>'+linhas+'</tbody></table></div></div>';
   }
   /* ---------------- Importar o histórico de um cronograma físico-financeiro ----------------
@@ -23190,7 +23355,7 @@
       '<button class="btn" id="orcModelo" title="Baixa uma planilha de exemplo já no formato que este app importa, com as colunas certas e uma aba explicando cada uma">▤ Exportar modelo</button>'+
       (orcTem()?'<button class="btn" id="orcExp">↧ Exportar Excel</button><button class="btn" id="orcLimpar">🗑 Limpar</button>':'')+
       '<button class="btn primary" id="orcSalvar"'+(ORC_DIRTY?'':' disabled')+'>💾 Salvar orçamento</button>';
-    var topo=head('Orçamento do projeto','Quadro de quantidades e preços da obra. Dá o peso financeiro de cada atividade para a AVA — não altera o cronograma.',acoes)+orcVersoesHTML();
+    var topo=head('Orçamento do projeto','Quadro de quantidades e preços da obra. Dá o peso financeiro de cada atividade para a AVA — não altera o cronograma.',acoes)+orcVersoesHTML()+orcVistaHTML();
     if(!orcTem())
       return topo+'<div class="card"><div class="eyebrow" style="margin-bottom:4px">Nenhum orçamento importado</div>'+
         '<div class="note">Importe a planilha de composições da obra (PLANILHAS_COMPOR). São lidas duas abas:<br>'+
@@ -23257,6 +23422,17 @@
         if(orcUsaVersao(bt.getAttribute('data-orcusa'))){ toast('Orçamento aplicado. Salve pra gravar na obra.'); go('cad-orc'); }
       });
     });
+    document.querySelectorAll('[data-orcpac]').forEach(function(sel){
+      sel.addEventListener('change',function(){
+        var v=ORCS.filter(function(x){ return x.id===sel.getAttribute('data-orcpac'); })[0]; if(!v)return;
+        /* Um orçamento por pacote: dois disputando o Ano 3 deixariam a escolha pra ordem da
+         * lista. Igual ao que o cenário já faz. */
+        if(sel.value)ORCS.forEach(function(x){ if(x!==v&&x.pacote===sel.value)x.pacote=''; });
+        v.pacote=sel.value||'';
+        orcSujo(); go('cad-orc');
+      });
+    });
+    orcVistaWire();
     document.querySelectorAll('[data-orccen]').forEach(function(sel){
       sel.addEventListener('change',function(){
         var v=ORCS.filter(function(x){ return x.id===sel.getAttribute('data-orccen'); })[0]; if(!v)return;
@@ -23297,6 +23473,7 @@
     });
     document.querySelectorAll('[data-orcfonte]').forEach(function(sel){
       sel.addEventListener('change',function(){
+        if(orcSoLeitura())return;
         var arv=orcArvore(), no=arv.mapa[sel.getAttribute('data-orcfonte')];
         if(!no)return;
         var n=orcAplicaFonte(no,sel.value);
@@ -23325,6 +23502,7 @@
     ['orcBase','orcBac','orcLA','orcLC'].forEach(function(id){
       var e=document.getElementById(id); if(!e)return;
       e.addEventListener('change',function(){
+        if(orcSoLeitura())return;
         var O=orcAtual();
         if(id==='orcBase')O.cfg.base=e.value==='venda'?'venda':'custo';
         if(id==='orcBac')O.cfg.bac=orcNum(e.value);
@@ -23344,6 +23522,7 @@
     });
     document.querySelectorAll('[data-orcsvc]').forEach(function(sel){
       sel.addEventListener('change',function(){
+        if(orcSoLeitura())return;
         var id=sel.getAttribute('data-orcsvc');
         var no=orcArvore().mapa[id];
         if(!no)return;
@@ -23359,6 +23538,7 @@
     if(ct)ct.addEventListener('click',function(){ ORC_OPEN={}; go('cad-orc'); });
     var au=document.getElementById('orcAuto');
     if(au)au.addEventListener('click',function(){
+      if(orcSoLeitura())return;
       var n=0;
       orcAtividades().forEach(function(no){
         if(no.it.svc||orcSvcSubarvore(no).svc)return;
@@ -24878,9 +25058,12 @@
       '<button class="subtab'+(AVA_TAB==='fifi'?' active':'')+'" data-avatab="fifi" title="Custo e receita juntos, previsto e realizado, mês a mês">Físico-Financeiro</button>'+
       '<button class="subtab'+(AVA_TAB==='lanc'?' active':'')+'" data-avatab="lanc">Lançamentos</button></div>';
     var fAva=filtroLotesTexto();
-    var avisoAva=fAva?('<div class="banner" style="margin-bottom:12px">'+escAttr(fAva)+'. '+
-      'O <b>peso</b> de cada atividade vem do orçamento, que não tem lote — ele continua o do contrato inteiro. '+
-      'Já o <b>avanço</b> dos serviços vinculados é o produzido ÷ quantidade cadastrada <b>desses lotes</b>.</div>'):'';
+    var porPacAva=orcVersoesDaVista();
+    var avisoAva=orcVistaHTML()+(fAva?('<div class="banner" style="margin-bottom:12px">'+escAttr(fAva)+'. '+
+      (porPacAva.length
+        ? ('O <b>peso</b> de cada atividade vem do orçamento de <b>'+porPacAva.map(function(v){ return escAttr(v.pacote); }).join(' + ')+'</b>. ')
+        : 'O <b>peso</b> de cada atividade vem do orçamento, que não tem lote — ele continua o do contrato inteiro. ')+
+      'Já o <b>avanço</b> dos serviços vinculados é o produzido ÷ quantidade cadastrada <b>desses lotes</b>.</div>'):'');
     var corpo;
     if(AVA_TAB==='dist')corpo=avaDistHTML();
     else if(AVA_TAB==='fifi')corpo=fifiHTML();
@@ -25016,10 +25199,12 @@
       window.onafterprint=function(){ document.body.classList.remove('printing-report'); document.title=prevTitle; window.onafterprint=null; };
       window.print();
     });
+    orcVistaWire();
     var x=document.getElementById('avaExp');
     if(x)x.addEventListener('click',function(){ comCarga(exportAvaExcel); });
     document.querySelectorAll('[data-avacusto]').forEach(function(inp){
       inp.addEventListener('change',function(){
+        if(orcSoLeitura())return;
         var O=orcAtual(); O.custos=O.custos||{};
         var v=orcNum(inp.value);
         if(v)O.custos[inp.getAttribute('data-avacusto')]=v; else delete O.custos[inp.getAttribute('data-avacusto')];
@@ -25028,6 +25213,7 @@
     });
     document.querySelectorAll('[data-avarm]').forEach(function(inp){
       inp.addEventListener('change',function(){
+        if(orcSoLeitura())return;
         var id=inp.getAttribute('data-avarm'), mes=inp.getAttribute('data-avames');
         var it=orcAtual().itens.filter(function(i){ return i.id===id; })[0];
         if(!it)return;
