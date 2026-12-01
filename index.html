@@ -6591,6 +6591,101 @@
     if(!achou)g.itens.push({si:si,sv:SERV[si],cota:v});
     if(avisos.length)toast(avisos.join(' '));
   }
+  /** Põe o serviço no grupo com uma cota que não quebra o teto: o que sobra, ou uma parte
+   *  igual (e aí os outros encolhem). Mesma regra na tela de Equipes e na de Serviços. */
+  function ecEntra(g,si){
+    if(g.itens.some(function(it){ return it.si===si; }))return;
+    if(!g.un||g.un==='un')g.un=SERV[si].u||g.un;
+    var usado=0; g.itens.forEach(function(it){ usado+=it.cota; });
+    var sobra=Math.floor((+g.lim||0)-usado);
+    ecAjustaCota(g,si,sobra>0?sobra:Math.floor((+g.lim||0)/(g.itens.length+1)));
+  }
+  function ecSai(g,si){ g.itens=g.itens.filter(function(it){ return it.si!==si; }); }
+  /** Equipe nova a partir de um serviço: o teto começa sendo o que ESTE serviço já fazia por
+   *  semana, então criar o grupo não muda o cronograma — muda quando o segundo serviço entra,
+   *  que é justamente o momento em que a conta estava errada. */
+  function ecCria(si){
+    var sv=SERV[si], tot=pnum(sv.p)*Math.max(1,sv.eq||1);
+    return {g:'ec'+Date.now().toString(36)+Math.random().toString(36).slice(2,5),
+            nome:sv.n,un:sv.u||'un',lim:tot,itens:[{si:si,sv:sv,cota:tot}]};
+  }
+  /** O bloco de equipe compartilhada dentro do painel do serviço (Cadastros → Serviços → ▸).
+   *  É onde se configura equipe, então é onde a pergunta "esta equipe é a mesma daquele outro
+   *  serviço?" aparece — mandar a pessoa para outra tela para responder é que não fazia sentido. */
+  function ecSvcHTML(s,si){
+    var c=ecDe(s), gs=ecGrupos();
+    var opts='<option value=""'+(c?'':' selected')+'>— equipe própria deste serviço —</option>'+
+      gs.map(function(g){
+        return '<option value="'+escAttr(g.g)+'"'+((c&&c.g===g.g)?' selected':'')+'>'+
+          escAttr(g.nome)+' — '+fmtBR(g.lim)+' '+escAttr(g.un)+'/sem'+'</option>';
+      }).join('')+
+      '<option value="__novo__">+ Criar uma equipe compartilhada com este serviço</option>';
+    var sel='<select class="esel" data-ecsel="'+si+'" style="min-width:300px">'+opts+'</select>';
+    if(!c){
+      return sel+'<div class="note" style="margin-top:6px">Use quando <b>a mesma frente</b> faz este serviço e outro — '+
+        'pavimento rígido de implantação e de restauração, por exemplo. O teto semanal passa a ser do conjunto, '+
+        'e a soma dos serviços nunca o ultrapassa no cálculo.</div>';
+    }
+    var g=ecGrupo(c.g)||{itens:[],total:0,lim:c.lim,un:c.un,nome:c.nome};
+    var eu=null; g.itens.forEach(function(it){ if(it.si===si)eu=it; });
+    var outros=g.itens.filter(function(it){ return it.si!==si; });
+    var sobra=(+g.lim||0)-g.total;
+    var chk=ecSemanal(g);
+    return sel+
+      '<div style="display:flex;gap:14px;flex-wrap:wrap;align-items:end;margin-top:8px">'+
+        '<span class="ed-team"><em>Nome:</em><input class="einp" data-ecsvf="nome" data-si="'+si+'" value="'+escAttr(g.nome||'')+'" style="width:170px"></span>'+
+        '<span class="ed-team"><em>Teto do conjunto ('+escAttr(g.un||'un')+'/sem):</em><input class="einp" type="number" min="0" step="1" data-ecsvf="lim" data-si="'+si+'" value="'+(g.lim||0)+'" style="width:96px"></span>'+
+        '<span class="ed-team"><em>Cota deste serviço:</em><input class="einp" type="number" min="0" step="1" data-ecsvf="cota" data-si="'+si+'" value="'+((eu&&eu.cota)||0)+'" style="width:96px"></span>'+
+        '<span class="mono" style="font-size:12px;color:var(--muted)">= '+fmtBR(ecProdPorEquipe((eu&&eu.cota)||0,s.eq))+' '+escAttr(s.u)+'/sem × '+Math.max(1,s.eq||1)+' equipe(s)</span>'+
+      '</div>'+
+      '<div class="note" style="margin-top:8px">'+
+        (outros.length
+          ? 'Dividem esta equipe: '+outros.map(function(it){
+              return '<b>'+escAttr(it.sv.n)+'</b> ('+fmtBR(it.cota)+')';
+            }).join(', ')+'. '
+          : 'Por enquanto só este serviço está na equipe — o teto só começa a valer de verdade quando o segundo entrar. ')+
+        'Alocado <b>'+fmtBR(g.total)+'</b> de '+fmtBR(g.lim||0)+' '+escAttr(g.un||'')+'/sem'+
+        (sobra===0?'' : (sobra<0?(' — <b style="color:var(--crit)">passa em '+fmtBR(-sobra)+'</b>')
+                               :(' — <b style="color:var(--warn)">sobra '+fmtBR(sobra)+'</b>')))+'. '+
+        'Aumentar a cota de um serviço encolhe a dos outros pra caber. '+
+        'Produtividade por equipe e aumentos por lote não valem enquanto o serviço está aqui: furariam o teto.</div>'+
+      ((chk&&chk.acima.length)
+        ? '<div class="note" style="margin-top:6px;border-left:3px solid var(--crit);padding-left:8px">'+
+          '<b>O cronograma passa do teto em '+chk.acima.length+' semana(s)</b>: '+
+          chk.acima.slice(0,4).map(function(x){ return 'S'+x.w+' ('+fmtBR(x.q)+')'; }).join(', ')+
+          (chk.acima.length>4?' e mais '+(chk.acima.length-4):'')+
+          ' — ajuste manual na matriz passa por fora da cota.</div>'
+        : '');
+  }
+  function ecSvcWire(){
+    document.querySelectorAll('[data-ecsel]').forEach(function(sel){
+      sel.addEventListener('change',function(){
+        var si=+sel.getAttribute('data-ecsel'), v=sel.value, atual=ecDe(SERV[si]);
+        if(atual){ var ga=ecGrupo(atual.g); if(ga){ ecSai(ga,si); ecGrava(ga); } }
+        if(v==='__novo__')ecGrava(ecCria(si));
+        else if(v){ var g=ecGrupo(v); if(g){ ecEntra(g,si); ecGrava(g); } }
+        go('cad-serv');
+      });
+    });
+    document.querySelectorAll('[data-ecsvf]').forEach(function(inp){
+      inp.addEventListener('change',function(){
+        var si=+inp.getAttribute('data-si'), c=ecDe(SERV[si]); if(!c)return;
+        var g=ecGrupo(c.g); if(!g)return;
+        var campo=inp.getAttribute('data-ecsvf');
+        if(campo==='nome')g.nome=inp.value.trim()||g.nome;
+        else if(campo==='lim'){
+          g.lim=Math.max(0,pnum(inp.value)||0);
+          if(g.lim>0&&g.total>g.lim&&g.total>0){
+            var f=g.lim/g.total;
+            g.itens.forEach(function(it){ it.cota=Math.floor(it.cota*f); });
+            toast('Cotas reduzidas proporcionalmente para caber em '+fmtBR(g.lim)+'.');
+          }
+        }
+        else if(campo==='cota')ecAjustaCota(g,si,inp.value);
+        ecGrava(g); go('cad-serv');
+      });
+    });
+  }
   function ecWire(){
     var nv=document.getElementById('ecNovo');
     if(nv)nv.addEventListener('click',function(){
@@ -6623,17 +6718,9 @@
         var g=ecGrupo(cb.getAttribute('data-ecsvc')); if(!g)return;
         var si=+cb.getAttribute('data-si');
         if(cb.checked){
-          if(!g.itens.some(function(it){ return it.si===si; })){
-            if(!g.un||g.un==='un')g.un=SERV[si].u||g.un;
-            /* Entra com o que sobra do teto; se não sobra nada, entra com uma parte igual e os
-             * outros encolhem — serviço com cota zero não entra no cronograma, e um serviço
-             * sumir do plano por causa da ORDEM em que foi marcado não é resposta. */
-            var usado=0; g.itens.forEach(function(it){ usado+=it.cota; });
-            var sobra=Math.floor((+g.lim||0)-usado);
-            ecAjustaCota(g,si,sobra>0?sobra:Math.floor((+g.lim||0)/(g.itens.length+1)));
-          }
+          ecEntra(g,si);
         } else {
-          g.itens=g.itens.filter(function(it){ return it.si!==si; });
+          ecSai(g,si);
         }
         ecGrava(g); go('cad-equipes');
       });
@@ -6752,6 +6839,7 @@
       '(cota ÷ nº de equipes do serviço), então a soma do conjunto nunca passa do teto no cálculo automático. '+
       'A soma das cotas é travada no limite: ao aumentar a de um serviço, a dos outros encolhe pra caber. '+
       'A cota <b>não</b> se remaneja sozinha — se um dos serviços termina, a folga é sua para redistribuir aqui. '+
+      'Dá para fazer tudo isto também de dentro do serviço, em <b>Cadastros → Serviços → ▸</b>. '+
       'Enquanto um serviço está numa equipe compartilhada, a produtividade dele em <b>Serviços</b> fica travada, '+
       'e produtividade por equipe e aumentos por lote não valem para ele (furariam o teto).</div></div>';
   }
@@ -9259,12 +9347,9 @@
       }
     }
     return '<div class="ed-sec"><span class="lab">Lote inicial de cada equipe</span>'+startLots+'</div>'+
+      '<div class="ed-sec"><span class="lab">Equipe compartilhada com outros serviços</span>'+ecSvcHTML(s,si)+'</div>'+
       (ecDe(s)
-        ? '<div class="ed-sec"><span class="lab">Produtividade</span><div class="note" style="margin:0">'+
-          'Este serviço divide equipe com outros: a produtividade vem da equipe compartilhada <b>'+escAttr(ecDe(s).nome)+'</b> — '+
-          'cota de <b>'+fmtBR(ecDe(s).cota)+' '+escAttr(s.u)+'/sem</b>, repartida entre as '+Math.max(1,s.eq||1)+' equipe(s) do serviço. '+
-          'Produtividade por equipe e aumentos por lote não valem aqui: furariam o teto do conjunto. '+
-          'Ajuste a cota em <b>Cadastros → Equipes</b>.</div></div>'
+        ? ''
         : '<div class="ed-sec"><span class="lab">Produtividade base por equipe ('+s.u+'/sem)</span>'+prods+'</div>'+
           '<div class="ed-sec"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px"><span class="lab" style="margin:0">Aumentos de produtividade (por lote)</span>'+
           '<button class="btn" style="padding:4px 9px" data-bstadd="'+si+'">+ Adicionar</button></div>'+boost+
@@ -14917,6 +15002,7 @@
     if(view==='ac-prod'){renderProd();}
     if(view==='lp-ppc'){ppcBars('ppcb2');pareto();}
     if(view==='cad-serv'){
+      ecSvcWire();
       document.querySelectorAll('[data-exp]').forEach(function(b){
         b.addEventListener('click',function(){
           var si=b.getAttribute('data-exp');
