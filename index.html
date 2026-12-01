@@ -3767,18 +3767,31 @@
       });
     });
     var grupos={};
-    plano.forEach(function(it,i){ if(it.ord==null)it.ord=i; var k=it.li+'::'+it.si; (grupos[k]||(grupos[k]=[])).push(it); });
+    /* Quem chama nem sempre manda id (o "levar o estudo pra obra" mandava só lote, serviço,
+     * equipe e semana) — e é pelo id que a fatia calculada volta pra colocação certa. */
+    plano=plano.map(function(it,i){
+      if(it.ord==null)it.ord=i;
+      return (it.id!=null)?it:Object.assign({},it,{id:'g'+i});
+    });
+    plano.forEach(function(it){ var k=it.li+'::'+it.si; (grupos[k]||(grupos[k]=[])).push(it); });
+    /* A fatia e a posição de cada equipe saem do MESMO cálculo que desenha a tela. Gravar um
+     * rateio próprio (antes era o proporcional à produtividade) fazia o cronograma salvo — o
+     * que vai pro histograma, pra curva e pros relatórios — repartir diferente do que se viu
+     * ao montar: a equipe que terminava junto na tela voltava a parar antes no salvo. */
+    var calc={}; ofiCalc(plano).forEach(function(g){ calc[g.id]=g; });
     Object.keys(grupos).forEach(function(gk){
       var pr=gk.split('::'), li=+pr[0], si=+pr[1], itens=grupos[gk];
       var k=ovrKey(li,si); if(!k)return;
-      var rateio=ofiRateio(li,si,itens.map(function(x){ return x.team; }));
       var o=OVR[k]||(OVR[k]={});
       o.pinned=true;
       // A sequência em que foi montado precisa ser GRAVADA: duas colocações podem cair na mesma
       // semana (a equipe faz uma na primeira metade e outra na segunda), e sem isso o desempate
       // caía no número do lote — quem montasse de trás pra frente via o app inverter tudo.
       o.pins=itens.map(function(x){
-        var p={team:x.team,startWeek:x.ini,qty:rateio[x.team],ordem:x.ord};
+        var g=calc[x.id];
+        var p={team:x.team,startWeek:x.ini,qty:g?g.qty:0,ordem:x.ord};
+        if(g)p.pos=g.startPos;     // onde ela começa de fato (sem arredondar: um fio a mais vira uma semana a mais)
+        else p.semFatia=true;                               // colocada, mas sem nada a fazer
         if(x.fix&&Object.keys(x.fix).length)p.fix=x.fix;   // semanas lançadas à mão
         return p;
       });
@@ -3925,15 +3938,18 @@
     if(!itens.length||!(tot>0))return out;
     var lo=itens[0].pos;
     itens.forEach(function(i){ lo=Math.min(lo,i.pos); });
+    /* i.ate = até quando a equipe está livre (outro lote dela já marcado adiante). Ela não
+     * produz depois disso, então a conta dela para ali — e quem está livre leva o resto. */
+    var ateDe=function(i,T){ return (i.ate!=null&&i.ate<T)?i.ate:T; };
     var cap=function(T){
-      var sm=0; itens.forEach(function(i){ sm+=ofiCapacidade(i.prod,i.pos,T,periods,cache,svcId); });
+      var sm=0; itens.forEach(function(i){ sm+=ofiCapacidade(i.prod,i.pos,ateDe(i,T),periods,cache,svcId); });
       return sm;
     };
     var hi=lo+1, g=0;
     while(cap(hi)<tot&&g++<400)hi=lo+(hi-lo)*2;
     for(var k=0;k<40;k++){ var mid=(lo+hi)/2; if(cap(mid)<tot)lo=mid; else hi=mid; }
     var soma=0;
-    itens.forEach(function(i){ var q=ofiCapacidade(i.prod,i.pos,hi,periods,cache,svcId); out[i.key]=q; soma+=q; });
+    itens.forEach(function(i){ var q=ofiCapacidade(i.prod,i.pos,ateDe(i,hi),periods,cache,svcId); out[i.key]=q; soma+=q; });
     if(soma>0)Object.keys(out).forEach(function(k2){ out[k2]=out[k2]*tot/soma; });
     return out;
   }
@@ -3952,7 +3968,7 @@
       pk=packSegment(pos,qty/prod,prod,qty,periods,cache,undefined,svcId,fixas,tetoSem);
       var bate=null;
       for(var i=0;i<ocupados.length;i++){
-        if(pos<ocupados[i].b-1e-9&&pk.endPos>ocupados[i].a+1e-9){ bate=ocupados[i]; break; }
+        if(pos<ocupados[i].b-1e-6&&pk.endPos>ocupados[i].a+1e-6){ bate=ocupados[i]; break; }
       }
       if(!bate)break;
       pos=bate.b;
@@ -3979,7 +3995,8 @@
   function ofiCalc(plano){
     var periods=calRainPeriods(), cache={};
     var lista=plano||ofiInit().plano;
-    var times={}; lista.forEach(function(x){ var k=x.li+'::'+x.si; (times[k]||(times[k]=[])).push(x.team); });
+    var grupos={};
+    lista.forEach(function(x){ var k=x.li+'::'+x.si; (grupos[k]||(grupos[k]=[])).push(x); });
     // A equipe começa onde ela própria parou, inclusive no MEIO de uma semana. Sem isso, cada
     // lote pequeno consumia uma semana inteira de capacidade: um CFT de 4.500/sem com lotes de
     // 1.000 fazia um lote por semana em vez de quatro e meio, e a produtividade virava enfeite.
@@ -3987,55 +4004,93 @@
     var ordem=lista.slice().sort(function(a,b){
       return (a.ini-b.ini)||((a.ord!=null?a.ord:a.id)-(b.ord!=null?b.ord:b.id));
     });
-    function coloca(rateios,guardaZero){
-      var posEquipe={}, out=[], zeros=[];
-      /* O saldo das equipes compartilhadas é desta passada: os blocos entram na ordem em que
-       * foram desenhados e cada um come da semana o que o anterior deixou. */
-      ecPoolZera();
-      ordem.forEach(function(it){
-        var s=SERV[it.si]; if(!s)return;
-        var k=it.li+'::'+it.si, ke=it.si+'::'+it.team;
-        var prod=ofiProd(s,it.team), qty=(rateios[k]||{})[it.team]||0;
-        if(!(prod>0)||!(qty>1e-6)){
-          if(guardaZero&&prod>0&&((QTY[it.li]||[])[it.si]||0)>0)zeros.push({li:it.li,si:it.si,team:it.team,id:it.id});
-          return;
+    var posEquipe={};   // si::team -> intervalos [a,b) que a equipe já ocupa, em posição fracionária
+    var out=[], zeros=[], feito={};
+    ecPoolZera();
+    /* Primeira posição >= p em que a equipe não está ocupada, e até onde ela fica livre dali. */
+    function folga(ocup,p){
+      var mexeu=true, g=0;
+      while(mexeu&&g++<1000){
+        mexeu=false;
+        for(var i=0;i<ocup.length;i++){
+          if(p>=ocup[i].a-1e-6&&p<ocup[i].b-1e-6){ p=ocup[i].b; mexeu=true; }
         }
-        var ocup=posEquipe[ke]||(posEquipe[ke]=[]);
-        var r=ofiEncaixa(ocup,it.ini-1,qty,prod,periods,cache,s.id,it.fix,ecTetoFn(s,periods,cache));
+      }
+      var ate=Infinity;
+      ocup.forEach(function(o){ if(o.a>p+1e-6&&o.a<ate)ate=o.a; });
+      return {pos:p,ate:ate};
+    }
+    /* O lote é repartido INTEIRO, de uma vez, quando a primeira colocação dele aparece na fila.
+     *
+     * Antes eram duas passadas: a primeira descobria onde cada equipe cairia, a segunda
+     * repartia por esses inícios. Só que repartir muda as durações, que mudam onde as equipes
+     * caem nos OUTROS lotes — e a segunda passada desenhava com inícios que já não eram os
+     * dela. O resultado era o bug de volta: uma equipe terminava cedo e ficava parada enquanto
+     * a outra arrastava o lote, ou uma fatia minúscula ia parar semanas depois do resto.
+     *
+     * Agora, para cada equipe do lote, olha-se a agenda dela como está NAQUELE momento: de
+     * onde ela pode começar e até quando está livre (se já tem outro lote marcado mais à
+     * frente). A quantidade é repartida pra todas terminarem juntas, sem ninguém passar do
+     * próprio limite — quem tem compromisso depois faz o que cabe até lá, e as outras levam o
+     * resto. Assim toda equipe colocada no lote trabalha enquanto está livre e o lote não
+     * fecha. */
+    ordem.forEach(function(it0){
+      var k=it0.li+'::'+it0.si;
+      if(feito[k])return; feito[k]=true;
+      var s=SERV[it0.si]; if(!s)return;
+      var tot=(QTY[it0.li]||[])[it0.si]||0;
+      var itens=grupos[k].slice().sort(function(a,b){
+        return (a.ini-b.ini)||((a.ord!=null?a.ord:a.id)-(b.ord!=null?b.ord:b.id));
+      });
+      var cand=itens.map(function(it){
+        var prod=ofiProd(s,it.team);
+        var f=folga(posEquipe[it.si+'::'+it.team]||[],it.ini-1);
+        return {it:it,prod:prod,pos:f.pos,ate:f.ate,key:it.id};
+      }).filter(function(c){ return c.prod>0; });
+      if(!(tot>0)||!cand.length)return;
+      var q;
+      if(cand.length===1){ q={}; q[cand[0].key]=tot; }
+      else {
+        /* As folgas de todo mundo não comportam o lote? Então a equipe com a menor folga
+         * passa pra próxima janela livre dela (depois do compromisso que a prende), e assim
+         * por diante até caber. O bloco de cada equipe é um trecho só: soltar o limite e
+         * repartir como se ela começasse cedo — que era o que se fazia aqui — dava a ela uma
+         * fatia de quem começa cedo, desenhada depois do compromisso, e o lote acabava na data
+         * dela com as outras paradas. */
+        var capJanela=function(c){
+          return (c.ate===Infinity)?Infinity:ofiCapacidade(c.prod,c.pos,c.ate,periods,cache,s.id);
+        };
+        for(var gq=0;gq<60;gq++){
+          var cabe=0; cand.forEach(function(c){ cabe+=capJanela(c); });
+          if(cabe>=tot)break;
+          var pior=null, capPior=Infinity;
+          cand.forEach(function(c){
+            if(c.ate===Infinity)return;
+            var kc=capJanela(c); if(kc<capPior){ capPior=kc; pior=c; }
+          });
+          if(!pior)break;
+          var nf=folga(posEquipe[pior.it.si+'::'+pior.it.team]||[],pior.ate);
+          pior.pos=nf.pos; pior.ate=nf.ate;
+        }
+        q=ofiRateioIgualFim(tot,cand,periods,cache,s.id);
+      }
+      cand.forEach(function(c){
+        var qty=q[c.key]||0;
+        if(!(qty>1e-6)){ zeros.push({li:c.it.li,si:c.it.si,team:c.it.team,id:c.it.id}); return; }
+        /* Começa onde a folga da equipe começa — é dali que a fatia foi calculada. */
+        var ke=c.it.si+'::'+c.it.team, ocup=posEquipe[ke]||(posEquipe[ke]=[]);
+        var r=ofiEncaixa(ocup,c.pos,qty,c.prod,periods,cache,s.id,c.it.fix,ecTetoFn(s,periods,cache));
         ecPoolUsa(s,r.pk.start,r.pk.wq);
-        /* A equipe só fica presa a partir de quando começa a produzir: esperar a semana liberar
-         * não é trabalho, e marcar como ocupado o que ela passou parada tirava dela lotes que
-         * cabiam ali. */
         var iniR=(r.pk.iniPos!=null?Math.max(r.pos,r.pk.iniPos):r.pos);
         ocup.push({a:iniR,b:r.pk.endPos}); ocup.sort(function(x,y){ return x.a-y.a; });
-        out.push({id:it.id,li:it.li,si:it.si,team:it.team,qty:qty,pedida:it.ini,fix:it.fix||null,
+        out.push({id:c.it.id,li:c.it.li,si:c.it.si,team:c.it.team,qty:qty,pedida:c.it.ini,fix:c.it.fix||null,
                 startPos:iniR,start:r.pk.start,dur:r.pk.duration,endPos:r.pk.endPos,wq:r.pk.wq,
-                /* Mesmo tom por equipe do automático: duas equipes do mesmo serviço lado a lado,
-                 * todas na cor cheia, não dizem qual é qual — e é pela cor que se enxerga uma
-                 * frente andando ao longo dos lotes. */
-                color:teamColor(svcColor(s),it.team,Math.max(1,s.eq||1)),
-                name:s.n,divididoEm:times[k].length});
+                color:teamColor(svcColor(s),c.it.team,Math.max(1,s.eq||1)),
+                name:s.n,divididoEm:grupos[k].length});
       });
-      if(guardaZero)OFI_SEM_FATIA=zeros;
-      return out;
-    }
-    /* 1ª passada: rateio proporcional só pra ter uma duração plausível e descobrir onde cada
-     * equipe cai depois de desviar da própria agenda. */
-    var r1={};
-    Object.keys(times).forEach(function(k){ var pr=k.split('::'); r1[k]=ofiRateio(+pr[0],+pr[1],times[k]); });
-    var posDe={};
-    coloca(r1,false).forEach(function(g){ posDe[g.id]=g.startPos; });
-    /* 2ª passada: com os inícios na mão, reparte pra todo mundo terminar junto. */
-    var r2={};
-    Object.keys(times).forEach(function(k){
-      var pr=k.split('::'), li=+pr[0], si=+pr[1], sv=SERV[si];
-      if(!sv){ r2[k]=r1[k]; return; }
-      var itens=lista.filter(function(x){ return x.li===li&&x.si===si; }).map(function(x){
-        return {key:x.team,prod:ofiProd(sv,x.team),pos:(posDe[x.id]!=null?posDe[x.id]:(x.ini-1))};
-      });
-      r2[k]=ofiRateioIgualFim((QTY[li]||[])[si]||0,itens,periods,cache,sv.id);
     });
-    return coloca(r2,true);
+    OFI_SEM_FATIA=zeros;
+    return out;
   }
   /** Primeira semana >= desejada em que dá pra começar: predecessoras concluídas NESTE lote e a
    *  equipe livre. A posição do lote na lista não entra na conta — é exatamente a amarra que a
@@ -5800,7 +5855,7 @@
       if(!plano.length)return;
       if(!confirm('Levar este estudo para o Tempo-Caminho manual da obra?'+String.fromCharCode(10)+String.fromCharCode(10)+
         'Substitui o que estiver desenhado lá e liga o modo manual. Ainda precisa salvar depois.'))return;
-      tcmEscreveOvr(plano.map(function(x){ return {li:x.li,si:x.si,team:x.team,ini:x.ini}; }));
+      tcmEscreveOvr(plano.map(function(x,i){ return {id:i+1,li:x.li,si:x.si,team:x.team,ini:x.ini,ord:(x.ord!=null?x.ord:i),fix:x.fix||null}; }));
       tcSetModo('manual');
       window._cronoTab='tc';
       if(OFI_MATRIZ){ OFI_MATRIZ.hist=[]; OFI_MATRIZ.refaz=[]; }
@@ -18478,7 +18533,7 @@
         // ajuste já salvo — inclusive team/teams + um único startWeek pra todo mundo).
         var pins;
         if(Array.isArray(o.pins)&&o.pins.length){
-          pins=o.pins.filter(function(p){return p.team>0&&p.team<=teams&&p.startWeek>0;});
+          pins=o.pins.filter(function(p){return p.team>0&&p.team<=teams&&p.startWeek>0&&!p.semFatia;});
         } else if(o.startWeek>0){
           var legacyTeams=(Array.isArray(o.teams)&&o.teams.length)?o.teams.filter(function(x){return x>0&&x<=teams;}):(o.team>0&&o.team<=teams?[o.team]:null);
           pins=(legacyTeams||[]).map(function(t){return {team:t,startWeek:o.startWeek};});
@@ -18486,7 +18541,8 @@
         if(!pins.length)return;
         pinnedLis[li]=true;
         var qtyEachFallback=QTY[li][si]/pins.length;
-        pins.forEach(function(p){ allPins.push({li:li,team:p.team,startWeek:p.startWeek,qty:p.qty>0?p.qty:qtyEachFallback,ordem:(p.ordem!=null?p.ordem:1e9),fix:p.fix||null}); });
+        pins.forEach(function(p){ allPins.push({li:li,team:p.team,startWeek:p.startWeek,qty:p.qty>0?p.qty:qtyEachFallback,ordem:(p.ordem!=null?p.ordem:1e9),fix:p.fix||null,
+          pos:(p.pos!=null&&isFinite(+p.pos))?+p.pos:null}); });
       });
       // Agrupa por equipe, ordena por semana de início e processa em sequência (posição
       // contínua, igual o cálculo automático) — assim, se um lote termina no meio de uma
@@ -18505,13 +18561,17 @@
         var t2=+teamKey;
         // Mesmo desempate da lousa: semana primeiro, e dentro da semana a ordem em que foi
         // montado. Sem isso o motor e a matriz discordariam na mesma semana.
+        /* Com a posição gravada pela montagem manual, a ordem e o início são os DELA: é o que
+         * faz o cronograma salvo ser o mesmo desenho da tela, inclusive quando a equipe
+         * encaixou um lote numa folga entre dois outros. */
+        var posDe=function(p){ return (p.pos!=null)?p.pos:(p.startWeek-1); };
         var list=byTeamPins[teamKey].slice().sort(function(a,b){
-          return (a.startWeek-b.startWeek)||((a.ordem||0)-(b.ordem||0));
+          return (posDe(a)-posDe(b))||(a.startWeek-b.startWeek)||((a.ordem||0)-(b.ordem||0));
         });
         var tPos=0;
         list.forEach(function(p){
           // o piso vale aqui também: é a diferença entre "predecessora" e "não pode acontecer antes de"
-          var startPos=Math.max(p.startWeek-1,tPos,pisoNaoAntes(s,p.li)-1);
+          var startPos=Math.max(posDe(p),tPos,pisoNaoAntes(s,p.li)-1);
           // o aumento vale por lote, entao a produtividade e calculada aqui dentro
           var effProd=prodDaEquipe(s,teamProds,prod,t2,p.li);
           var packed=packSegment(startPos,p.qty/effProd,effProd,p.qty,periods,wfCache,undefined,s.id,p.fix,tetoW);
@@ -18812,7 +18872,7 @@
       var pinosDe=function(li){
         var o=ovrGet(li,si);
         if(!(o&&o.pinned&&Array.isArray(o.pins)))return null;
-        var ps=o.pins.filter(function(p){ return p.team>0&&p.team<=teams&&p.startWeek>0; });
+        var ps=o.pins.filter(function(p){ return p.team>0&&p.team<=teams&&p.startWeek>0&&!p.semFatia; });
         return ps.length?ps:null;
       };
       var primeiroPin=function(li){
@@ -19307,12 +19367,48 @@
   }
   /** O botão, igual nas barras do Tempo-Caminho manual e do Ajuste manual. */
   function botaoSalvarCenarioHTML(){
-    return '<button class="btn" id="btnSalvarCenario" title="Guarda este cronograma como um cenário, pra comparar depois. Não altera a obra.">'+
+    return '<button class="btn" id="btnCriarCenario" title="Cria um cenário com o que está na tela e continua a edição DENTRO dele. O que você desenhar a partir daí vai pro cenário — a obra fica como está no banco.">'+
+      '＋ Criar cenário</button>'+
+      '<button class="btn" id="btnSalvarCenario" title="Guarda uma cópia deste cronograma como cenário e continua editando aqui mesmo. Não altera a obra.">'+
       '🗂 Salvar '+(ACTIVE_CENARIO?'como novo cenário':'como cenário')+'</button>';
   }
   function ligaBotaoSalvarCenario(){
     var b=document.getElementById('btnSalvarCenario');
     if(b)b.addEventListener('click',function(){ salvarComoCenario(b); });
+    var c=document.getElementById('btnCriarCenario');
+    if(c)c.addEventListener('click',function(){ criarCenarioEEditar(c); });
+  }
+  /** Montando o cronograma, a pergunta "e se eu fizer de outro jeito?" aparece no meio do
+   *  desenho. "Salvar como cenário" guarda uma cópia e deixa a pessoa editando a OBRA; aqui é o
+   *  contrário: o que está na tela — inclusive o que ainda não foi salvo — vira um cenário
+   *  novo, e a edição continua dentro dele. A obra fica como está no banco. */
+  async function criarCenarioEEditar(btn){
+    if(!selectedObra){ alert('Abra uma obra antes de criar um cenário.'); return; }
+    if(isReadOnly()){ toast('Seu perfil é só de visualização.'); return; }
+    var padrao=ACTIVE_CENARIO?(ACTIVE_CENARIO.nome+' (variação)')
+      :('Cenário '+(CENARIOS.filter(function(c){ return c.tipo==='rascunho'; }).length+1));
+    var NL=String.fromCharCode(10);
+    var nome=prompt('Nome do novo cenário:'+NL+NL+
+      'Ele começa com o que está na tela agora'+(hasAnyDirty()?' (inclusive o que ainda não foi salvo)':'')+
+      ', e você continua desenhando dentro dele. '+(ACTIVE_CENARIO?('O cenário "'+ACTIVE_CENARIO.nome+'" fica como está no banco.'):'A obra fica como está no banco.'),padrao);
+    if(nome==null)return;
+    nome=(nome||'').replace(/^\s+|\s+$/g,'')||padrao;
+    var rot=btn?btn.innerHTML:null;
+    if(btn){ btn.disabled=true; btn.innerHTML='Criando…'; }
+    try{
+      var snap=captureLiveSnapshot();
+      var id=await sbCreateCenario(selectedObra.id,{nome:nome,tipo:'rascunho',ativo:false,ajustes_manuais:snap,ordem:CENARIOS.length});
+      var c={id:id,nome:nome,tipo:'rascunho',revisao:null,ativo:false,snap:snap,ordem:CENARIOS.length,congeladoEm:null};
+      CENARIOS.push(c);
+      /* O cenário acabou de ser gravado com o estado da tela: as pendências que havia já
+       * estão nele, então não sobra nada pra perguntar nem pra descartar. */
+      SVC_DIRTY={}; CAL_DIRTY=false; QTY_DIRTY={};
+      cenarioAbreNoEditor(c,true);
+      toast('Cenário "'+nome+'" criado — você está editando dentro dele. A obra não mudou.');
+    }catch(e){
+      if(btn){ btn.disabled=false; btn.innerHTML=rot; }
+      alert('Falha ao criar o cenário: '+((e&&e.message)||e));
+    }
   }
   /** Sai da visualização de cenário e volta pra referência da obra. */
   function cenarioSair(){
@@ -19329,9 +19425,9 @@
    *  servicos e saldo), e o que for salvo dali vai pro cenario, nao pra obra. Usada pelo
    *  botao da lista e pelo da tarja de visualizacao — eram dois caminhos pra mesma coisa,
    *  e so um deles abria de verdade. */
-  function cenarioAbreNoEditor(c){
+  function cenarioAbreNoEditor(c,jaEhOQueEstaNaTela){
     if(!c)return;
-    if(hasAnyDirty()&&!confirm('Há alterações não salvas no cronograma atual. Carregar este cenário substitui o que está em edição agora (o que já foi salvo no banco não é perdido). Continuar?'))return;
+    if(!jaEhOQueEstaNaTela&&hasAnyDirty()&&!confirm('Há alterações não salvas no cronograma atual. Carregar este cenário substitui o que está em edição agora (o que já foi salvo no banco não é perdido). Continuar?'))return;
     var snap=c.snap||{ovr:{},feriados:{holidayWeeks:[],rainPeriods:[]},servicos:null};
     OVR=JSON.parse(JSON.stringify(snap.ovr||{}));
     if(snap.servicos&&snap.servicos.length){
