@@ -22259,8 +22259,21 @@
     return isFinite(n)?n:0;
   }
   /** "  2.  1.  1." -> {cod:'2.1.1', nivel:3}. Devolve null quando não é linha de item. */
-  function orcCodigo(v){
+  function orcCodigo(v,aceitaPrefixo){
     var t=String(v==null?'':v).trim();
+    /* Planilha de preços traz o custo indireto com prefixo de letras: "CIN.", "CIN. 1. 1.".
+     * Sem aceitar, a seção INDIRETO inteira sumia na importação. Só vale quando quem chama
+     * pede, e com o ponto logo depois das letras — "TOTAL" ou "Item" continuam não sendo
+     * código. */
+    if(aceitaPrefixo){
+      var mp=t.match(/^([A-Za-z]{1,6})\.([\d.\s]*)$/);
+      if(mp){
+        var resto=mp[2].split('.').map(function(x){ return x.trim(); }).filter(function(x){ return x!==''; });
+        if(resto.some(function(x){ return !/^\d+$/.test(x); }))return null;
+        var pp=[mp[1].toUpperCase()].concat(resto);
+        return {cod:pp.join('.'),nivel:pp.length};
+      }
+    }
     if(!t||!/^[\d.\s]+$/.test(t))return null;
     var partes=t.split('.').map(function(x){ return x.trim(); }).filter(function(x){ return x!==''; });
     if(!partes.length||partes.some(function(x){ return !/^\d+$/.test(x); }))return null;
@@ -22558,31 +22571,59 @@
     var novo=orcVazio();
     novo.cfg.arquivo=nomeArq||''; novo.cfg.importadoEm=new Date().toISOString();
     var sec=null, nSec=0, porChave={};
+    /* Onde está cada número. A planilha de saldo da obra tem posição fixa: custo unitário e
+     * total, faturamento unitário e total nas colunas K a N. A "Planilha de Preços" (a que
+     * abre as composições em equipamento, materiais, mão de obra…) tem a mesma aba e outra
+     * ordem: Pr. Unitário em L, Pr. Total em M, e nenhum faturamento. Lida pela posição
+     * fixa, o preço UNITÁRIO entrava como custo total e o total ia parar no faturamento
+     * unitário — os valores saíam sem pé nem cabeça. Então o cabeçalho é lido: achando
+     * Pr. Unitário e Pr. Total e nenhuma coluna de faturamento, as posições vêm dele. */
+    var COL={cod:0,folha:1,desc:2,un:3,qtd:4,cu:10,custo:11,vu:12,venda:13}, formatoPrecos=false;
+    for(var hr=0;hr<Math.min(20,saldo.aoa.length);hr++){
+      var cabH=(saldo.aoa[hr]||[]).map(function(x){ return chaveNomeServ(String(x==null?'':x)).replace(/\./g,' ').replace(/\s+/g,' ').trim(); });
+      var achaH=function(re){ for(var ci=0;ci<cabH.length;ci++)if(re.test(cabH[ci]))return ci; return -1; };
+      var cQt=achaH(/^quantidade/);
+      if(cQt<0)continue;
+      var cPu=achaH(/^pr(eco)? ?unit/), cPt=achaH(/^pr(eco)? ?total/), cFat=achaH(/fatur|venda/);
+      if(cPu>=0&&cPt>=0&&cFat<0){
+        formatoPrecos=true;
+        var cIt=achaH(/^item/), cCp=achaH(/^comp/), cDs=achaH(/^descri/), cUn=achaH(/^unid/);
+        COL={cod:cIt>=0?cIt:0,folha:cCp>=0?cCp:1,desc:cDs>=0?cDs:2,un:cUn>=0?cUn:3,qtd:cQt,
+             cu:cPu,custo:cPt,vu:-1,venda:-1};
+      }
+      break;
+    }
+    var pegaCol=function(lin,c){ return c>=0?lin[c]:null; };
     saldo.aoa.forEach(function(lin){
       if(!lin||!lin.length)return;
-      var a=lin[0], c=lin[2];
+      var a=lin[COL.cod], c=lin[COL.desc];
       var txtA=String(a==null?'':a).trim();
-      // seção: texto sem número na primeira coluna e sem descrição (DUPLICAÇÃO, MARGINAIS…)
-      if(txtA&&!/\d/.test(txtA)&&!String(c==null?'':c).trim()){
-        if(/quadro|planilha|total/i.test(txtA))return;
+      // seção: texto na primeira coluna, sem descrição, que não é código (DUPLICAÇÃO, MARGINAIS…).
+      // Antes exigia "sem algarismo", e "INTERSECAO - 166,800" (seção com o km no nome) virava
+      // nada — os itens dela caíam dentro da seção de cima, e com código repetido sumiriam.
+      if(txtA&&!String(c==null?'':c).trim()&&!orcCodigo(txtA,formatoPrecos)&&(formatoPrecos||!/\d/.test(txtA))){
+        if(/quadro|planilha|total|^item\b/i.test(txtA))return;
         nSec++; sec={k:'S'+nSec,nome:txtA};
         novo.secoes.push(sec);
         return;
       }
-      var cd=orcCodigo(a); if(!cd)return;
+      var cd=orcCodigo(a,formatoPrecos); if(!cd)return;
       if(!sec){ nSec++; sec={k:'S'+nSec,nome:'Planilha'}; novo.secoes.push(sec); }
       var nome=String(c==null?'':c).trim();
       if(!nome||/^total/i.test(nome))return;
       var chave=sec.k+'|'+cd.cod;
       if(porChave[chave])return;                   // código repetido na mesma seção: fica o 1º
       var it={id:chave,sec:sec.k,cod:cd.cod,nivel:cd.nivel,pai:orcPai(cd.cod),nome:nome,
-        un:String(lin[3]==null?'':lin[3]).trim(),qtd:orcNum(lin[4]),
-        cu:orcNum(lin[10]),custo:orcNum(lin[11]),vu:orcNum(lin[12]),venda:orcNum(lin[13]),
-        folha:!!String(lin[1]==null?'':lin[1]).trim(),svc:null,pm:{},rm:{}};
+        un:String(lin[COL.un]==null?'':lin[COL.un]).trim(),qtd:orcNum(lin[COL.qtd]),
+        cu:orcNum(pegaCol(lin,COL.cu)),custo:orcNum(pegaCol(lin,COL.custo)),
+        vu:orcNum(pegaCol(lin,COL.vu)),venda:orcNum(pegaCol(lin,COL.venda)),
+        folha:!!String(lin[COL.folha]==null?'':lin[COL.folha]).trim(),svc:null,pm:{},rm:{}};
       porChave[chave]=it;
       novo.itens.push(it);
     });
     if(!novo.itens.length)throw new Error('A aba "PLANILHA SALDO" não trouxe nenhum item reconhecível.');
+    /* Planilha de preços não tem faturamento: o peso da AVA sai do custo. */
+    if(formatoPrecos){ novo.cfg.base='custo'; novo.cfg.formato='planilha-precos'; }
 
     /* O total da planilha nem sempre fecha com quantidade × unitário, e quando não fecha
      * quem está errado é o total: o unitário é o número que a própria planilha usa pra
@@ -22622,7 +22663,7 @@
         for(var r=cab+1;r<crono.aoa.length;r++){
           var l2=crono.aoa[r]||[], a2=String(l2[0]==null?'':l2[0]).trim();
           if(/^obra\s*:/i.test(a2)){ iSec++; secC=novo.secoes[iSec-1]; continue; }
-          var cd2=orcCodigo(a2); if(!cd2)continue;
+          var cd2=orcCodigo(a2,formatoPrecos); if(!cd2)continue;
           var alvo=porChave[((secC||novo.secoes[0]||{k:'S1'}).k)+'|'+cd2.cod];
           if(!alvo)continue;
           colMes.forEach(function(x){
