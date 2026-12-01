@@ -9109,12 +9109,39 @@
   }
 
   /* ---- Torre: desempenho por serviço + curva S ponderada ---- */
+  /** O apontado da Produção Diária, semana a semana, por serviço. Mesmo mapa de semanas que
+   *  a curva S usa: data do apontamento → semana de trabalho do plano. */
+  function realizadoSemanalPorSvc(tw){
+    var M=SERV.map(function(){ var a=[]; for(var i=0;i<=tw;i++)a.push(0); return a; });
+    var idx={}; SERV.forEach(function(sv,i){ idx[sv.id]=i; });
+    var lotIds=window._LOTIDS||[], semDa=mapaSemanaPorData(tw), cache={};
+    (window.PROD_LIST||[]).forEach(function(r){
+      var li=lotIds.indexOf(r.loteId);
+      if(li>=0&&!lotInView(li))return;
+      var si=idx[r.servId]; if(si==null)return;
+      var w=cache[r.data]; if(w===undefined)w=cache[r.data]=semDa(r.data);
+      if(!w||w>tw)return;
+      M[si][w]+=+r.qtd||0;
+    });
+    return M;
+  }
+  /* Isto aqui desenhava o realizado como uma fração inventada do previsto (0,72 + resto de
+   * divisão). Num protótipo de layout passa; numa tela que decide reforço de equipe, não:
+   * o gráfico dizia que a obra produziu o que ninguém apontou. Agora é o apontado. */
   function renderTorreDesempenho(){
-    var svc=window._torreSvc==null?1:+window._torreSvc, per=window._torrePer||8;
-    var wq=weeklyQtyBySvc(), end=Math.min(wq.tw,HOJE_W), start=Math.max(1,end-per+1);
+    var svc=window._torreSvc==null?0:+window._torreSvc, per=window._torrePer||8;
+    if(!SERV[svc])svc=0;
+    var wq=weeklyQtyBySvc(), tw=wq.tw;
+    var RS=realizadoSemanalPorSvc(tw);
+    var hoje=Math.max(1,Math.min(hojeWeekNumber(tw)||1,tw));
+    var end=Math.min(tw,hoje), start=Math.max(1,end-per+1);
     var labels=[],prev=[],real=[];
-    for(var w=start;w<=end;w++){labels.push('S'+w);var pv=wq.M[svc][w]||0;prev.push(pv);real.push(Math.round(pv*(0.72+((w*7)%28)/100)));}
-    barLine(document.getElementById('torreBar'),labels,real,prev,svcColor(SERV[svc]));
+    for(var w=start;w<=end;w++){
+      labels.push('S'+w);
+      prev.push(Math.round(wq.M[svc][w]||0));
+      real.push(Math.round(RS[svc][w]||0));
+    }
+    barLine(document.getElementById('torreBar'),labels,real,prev,svcColor(SERV[svc]),null,start);
   }
   function svcCumFrac(){
     var wq=weeklyQtyBySvc(),tw=wq.tw;
@@ -9126,12 +9153,34 @@
     if(wgt==='tempo'){var sp=svcSpan(),d=sp.map(function(x){return x.e>0?x.e-x.s+1:0;}),t=0;d.forEach(function(x){t+=x;});return d.map(function(x){return x/(t||1);});}
     var tq=SERV.map(function(s,si){var t=0;LOTS.forEach(function(l,li){t+=QTY[li][si];});return t;}),g=0;tq.forEach(function(x){g+=x;});return tq.map(function(x){return x/(g||1);});
   }
+  /* Antes: realizado = previsto × 0,93. A curva do protótipo. Agora é a mesma curva da tela
+   * de Acompanhamento, com escopo geral ou de um serviço. */
   function renderTorreCurva(){
-    var wgt=window._torreW||'financeiro', sc=window._torreScope==null?-1:+window._torreScope;
-    var cf=svcCumFrac(),w=curveWeights(wgt),labels=[],prev=[],real=[];
-    for(var t=1;t<=cf.tw;t++){var p=0;if(sc<0){SERV.forEach(function(s,si){p+=w[si]*(cf.frac[si][t]||0);});}else{p=cf.frac[sc][t]||0;}
-      labels.push('S'+t);prev.push(Math.min(100,p*100));real.push(t<=HOJE_W?Math.min(100,p*100*0.93):null);}
-    curveSVG(document.getElementById('torreCurva'),labels,prev,real,null);
+    var el=document.getElementById('torreCurva'); if(!el)return;
+    var sc=window._torreScope==null?-1:+window._torreScope;
+    var d;
+    try{ d=curvaSData(); }catch(e){ el.innerHTML=''; return; }
+    var sel=(sc<0||!SERV[sc])?'total':sc;
+    var E=curvaEixo(d.tw), eixo=E.eixo;
+    var S=curvaSeriesNoEixo(d,sel,eixo,E.pre);
+    if(S.realizado){
+      var corte=E.pre+Math.max(1,Math.min(d.hojeW||1,d.tw));
+      S.realizado=S.realizado.map(function(v,i){ return i<=corte?v:null; });
+    }
+    var cor={contratual:'--crit',execPlan:'--c5',execAtual:'--warn',base:'--crit',realizado:'--good'};
+    var series=[];
+    [['contratual','Contratual',false],['execPlan','Executiva da planilha',true],
+     ['execAtual','Executiva atual',true],['base','Linha de base',true],['realizado','Realizado',false]
+    ].forEach(function(p){
+      if(!S[p[0]])return;
+      series.push({values:S[p[0]],color:cssHex(cor[p[0]]),dashed:p[2],label:p[1],
+                   dots:(p[0]==='realizado'&&eixo.length<=60)});
+    });
+    lineChartSVG(el,series,{W:900,H:280,datas:eixo,ymax:100,fmt:function(v){return Math.round(v)+'%';}});
+    var leg=document.getElementById('torreCurvaLeg');
+    if(leg)leg.innerHTML=series.map(function(sr){
+      return '<span><span class="swatch" style="background:'+sr.color+'"></span>'+escAttr(sr.label)+'</span>';
+    }).join('')+(sel==='total'?torreCurvaAviso(d):'');
   }
   function impBtn(){return '<button class="btn" data-import="1" style="padding:7px 11px">↥ Importar Excel</button>';}
   function renderTorreTab(){
@@ -9144,7 +9193,7 @@
       return;
     }
     if(abaAtual==='prod'){
-      var svcOpts=SERV.map(function(s,i){return '<option value="'+i+'"'+((window._torreSvc==null?1:+window._torreSvc)===i?' selected':'')+'>'+s.n+'</option>';}).join('');
+      var svcOpts=SERV.map(function(s,i){return '<option value="'+i+'"'+((window._torreSvc==null?0:+window._torreSvc)===i?' selected':'')+'>'+escAttr(s.n)+'</option>';}).join('');
       c.innerHTML='<div class="card"><div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:10px">'+
         '<div><div class="eyebrow" style="margin:0">Indicadores de produção</div><h3 style="margin:2px 0 0">Realizado (barras) × Previsto (linha)</h3></div>'+
         '<div style="display:flex;gap:10px;flex-wrap:wrap"><label style="font-size:12.5px">Serviço <select id="torreSvcSel" class="esel">'+svcOpts+'</select></label>'+
@@ -9155,21 +9204,17 @@
       ps.addEventListener('change',function(){window._torrePer=+ps.value;renderTorreDesempenho();});
       renderTorreDesempenho();
     } else {
-      var scopeOpts='<option value="-1">Geral (ponderada)</option>'+SERV.map(function(s,i){return '<option value="'+i+'">'+s.n+'</option>';}).join('');
-      var pesoRows=SERV.map(function(s,i){return '<tr><td><span class="swatch" style="background:'+svcColor(s)+'"></span>'+s.n+'</td><td class="r"><input class="einp" type="number" data-peso="'+i+'" value="'+window.PESO[i]+'" style="width:70px;text-align:right"> %</td></tr>';}).join('');
-      c.innerHTML='<div class="card" style="margin-bottom:14px"><div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:10px">'+
+      var scopeOpts='<option value="-1">Geral (toda a obra)</option>'+SERV.map(function(s,i){return '<option value="'+i+'">'+escAttr(s.n)+'</option>';}).join('');
+      c.innerHTML='<div class="card"><div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:10px">'+
         '<div><div class="eyebrow" style="margin:0">Curva S</div><h3 style="margin:2px 0 0">Previsto × Realizado</h3></div>'+
-        '<div style="display:flex;gap:10px;flex-wrap:wrap"><label style="font-size:12.5px">Ponderação <select id="torreWSel" class="esel"><option value="financeiro">Peso financeiro</option><option value="quantidade">Quantidade</option><option value="tempo">Tempo</option></select></label>'+
-        '<label style="font-size:12.5px">Escopo <select id="torreScopeSel" class="esel">'+scopeOpts+'</select></label></div></div>'+
-        '<div class="legend" style="margin-bottom:8px"><span><span class="swatch" style="background:var(--c1)"></span>Previsto</span><span><span class="swatch" style="background:var(--accent)"></span>Realizado</span></div>'+
-        '<svg class="chart" id="torreCurva"></svg></div>'+
-        '<div class="card"><div class="eyebrow">Peso financeiro dos serviços</div><div class="note" style="margin-bottom:10px">Aparece abaixo da curva; usado quando a ponderação é <b>financeira</b>. Some ~100%.</div>'+
-        '<div class="tbl-wrap"><table class="edtbl"><thead><tr><th>Serviço</th><th class="r">Peso</th></tr></thead><tbody>'+pesoRows+'</tbody></table></div></div>';
-      var ws=document.getElementById('torreWSel'),sc=document.getElementById('torreScopeSel');
-      ws.value=window._torreW||'financeiro'; sc.value=window._torreScope==null?'-1':window._torreScope;
-      ws.addEventListener('change',function(){window._torreW=ws.value;renderTorreCurva();});
+        '<label style="font-size:12.5px">Escopo <select id="torreScopeSel" class="esel">'+scopeOpts+'</select></label></div>'+
+        '<svg class="chart" id="torreCurva" viewBox="0 0 900 280" style="max-height:44vh"></svg>'+
+        '<div class="legend" id="torreCurvaLeg" style="margin-top:4px"></div>'+
+        '<div class="note" style="margin-top:8px">Mesma curva de <b>Acompanhamento → Curva S</b>, onde dá para trocar a ponderação, '+
+        'comparar com a planilha importada e projetar o restante.</div></div>';
+      var sc=document.getElementById('torreScopeSel');
+      sc.value=window._torreScope==null?'-1':window._torreScope;
       sc.addEventListener('change',function(){window._torreScope=sc.value;renderTorreCurva();});
-      document.querySelectorAll('[data-peso]').forEach(function(inp){inp.addEventListener('input',function(){window.PESO[+inp.getAttribute('data-peso')]=+inp.value||0;if((window._torreW||'financeiro')==='financeiro')renderTorreCurva();});});
       renderTorreCurva();
     }
   }
@@ -14416,6 +14461,7 @@
         b.addEventListener('click',function(){ TCL_POR=b.getAttribute('data-tclpor'); go('cr-gantt'); });
       });
       if(GRAF_TAB==='gantt')ganttWire();
+      if(GRAF_TAB==='prod')grafProdWire();
       var gls=document.getElementById('grafLbSvc');
       if(gls)gls.addEventListener('change',function(){ lbRoot().servicoSel=gls.value; go('cr-gantt'); });
       document.querySelectorAll('[data-nav]').forEach(function(a){
@@ -28878,6 +28924,35 @@
         b('tclpor','equipe',TCL_POR,'Equipe','Uma linha por frente: quem está onde')+
       '</div></div>';
   }
+  /* A mesma leitura de produção do Resumo do planejamento, aqui dentro dos gráficos do
+   * cronograma: é onde se olha o plano, e é aí que a pergunta "está saindo o que eu planejei?"
+   * aparece. Mesmas funções, mesmos números — duas telas contando a mesma história. */
+  function grafProdHTML(){
+    var svcOpts=SERV.map(function(s,i){
+      return '<option value="'+i+'"'+((window._torreSvc==null?0:+window._torreSvc)===i?' selected':'')+'>'+escAttr(s.n)+'</option>';
+    }).join('');
+    var per=window._torrePer||8;
+    return '<div class="card" style="margin-bottom:12px">'+
+      '<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:10px">'+
+      '<div><div class="eyebrow" style="margin:0">Produção por semana</div>'+
+      '<h3 style="margin:2px 0 0">Apontado (barras) × previsto (linha)</h3></div>'+
+      '<div style="display:flex;gap:10px;flex-wrap:wrap">'+
+        '<label style="font-size:12.5px">Serviço <select id="torreSvcSel" class="esel">'+svcOpts+'</select></label>'+
+        '<label style="font-size:12.5px">Período <select id="torrePerSel" class="esel">'+
+          [6,8,12,24].map(function(n){ return '<option value="'+n+'"'+(per===n?' selected':'')+'>'+n+' sem</option>'; }).join('')+
+        '</select></label></div></div>'+
+      '<svg class="chart" id="torreBar"></svg>'+
+      '<div class="note" style="margin-top:6px">Até a semana de hoje. A linha é o que o cronograma previu para a semana; a barra, o que foi apontado na Produção Diária. '+
+      'Respeita o filtro de lotes da barra do topo.</div></div>'+
+      '<div class="card"><div class="eyebrow">Produção por serviço — previsto × apontado</div>'+
+      torreProdSVG(torreProdPorServico())+'</div>';
+  }
+  function grafProdWire(){
+    var ss=document.getElementById('torreSvcSel'), ps=document.getElementById('torrePerSel');
+    if(ss)ss.addEventListener('change',function(){ window._torreSvc=ss.value; renderTorreDesempenho(); });
+    if(ps)ps.addEventListener('change',function(){ window._torrePer=+ps.value; renderTorreDesempenho(); });
+    renderTorreDesempenho();
+  }
   function grafTabsHTML(){
     var b=function(v,rot,dica){
       return '<button class="subtab'+(GRAF_TAB===v?' active':'')+'" data-graftab="'+v+'" title="'+escAttr(dica)+'">'+rot+'</button>';
@@ -28886,6 +28961,7 @@
       b('gantt','Gantt','Barras por tarefa: início, término e duração')+
       b('lb','Gráfico da linha de balanço','As etapas de um serviço marchando pelos lotes')+
       b('tc','Gráfico de tempo-caminho','Todas as frentes no mesmo par de eixos: tempo × lote')+
+      b('prod','Produção dos serviços','Previsto do cronograma × apontado na Produção Diária')+
     '</div>';
   }
   function grafWire(){
@@ -28896,11 +28972,13 @@
   VIEWS['cr-gantt']=function(){
     if(!LOTS.length||!SERV.length)
       return head('Gráficos do cronograma','',null)+'<div class="card"><div class="note">Cadastre os serviços e os lotes da obra primeiro (Tempo Caminho &rarr; Serviços / Lotes &amp; Quantidades).</div></div>';
-    var sub=(GRAF_TAB==='lb')?'As etapas de um serviço marchando pelos lotes.'
+    var sub=(GRAF_TAB==='prod')?'O que o cronograma previu e o que a obra apontou, serviço por serviço.'
+           :(GRAF_TAB==='lb')?'As etapas de um serviço marchando pelos lotes.'
            :(GRAF_TAB==='tc')?'Tempo no eixo horizontal, lotes no vertical: cada linha é uma frente andando pela obra.'
            :'Cronograma em barras: tarefa, início, término e duração.';
     var corpo;
-    if(GRAF_TAB==='gantt')corpo=ganttCardHTML();
+    if(GRAF_TAB==='prod')corpo=grafProdHTML();
+    else if(GRAF_TAB==='gantt')corpo=ganttCardHTML();
     else if(GRAF_TAB==='tc')corpo='<div class="card">'+tcLinhasCtlHTML()+tcLinhasSVG()+
       '<div class="note" style="margin-top:8px">'+
       (TCL_POR==='equipe'
