@@ -1282,7 +1282,7 @@
     });
     CENARIOS=cen.map(function(r){return {id:r.id,nome:r.nome,tipo:r.tipo||'rascunho',revisao:r.revisao||null,ativo:!!r.ativo,snap:normalizeSnap(r.ajustes_manuais),ordem:r.ordem||0,congeladoEm:r.congelado_em,criadoPor:r.criado_por||null};});
     window.PROD_LIST=prod.map(function(r){return {id:r.id,data:r.data,servId:r.servico_id,loteId:r.lote_id,qtd:Number(r.quantidade)||0,
-      estIni:r.estaca_ini||'',estFim:r.estaca_fim||'',obs:r.observacao||''};});
+      estIni:r.estaca_ini||'',estFim:r.estaca_fim||'',obs:r.observacao||'',criado:r.created_at||null};});
     /* Cabeçalho do dia, por data. Tabela ausente = migração 42 pendente: a tela avisa dentro do
      * RDO em vez de sumir com o campo. */
     RDO_DIA={}; (d.rdo||[]).forEach(function(r){ if(r&&r.data)RDO_DIA[r.data]=r; });
@@ -14362,6 +14362,86 @@
     if(/^\d{4}-\d{2}-\d{2}/.test(t))return t.slice(0,10);
     return '';
   }
+  /* ---------------- Importações da produção ----------------
+   * Importar acrescenta, nunca substitui — então uma planilha lida errado deixa centenas de
+   * lançamentos errados no meio dos certos, e apagar um a um não é opção. As linhas de uma
+   * importação entram juntas: a partir daqui com o mesmo carimbo de hora; as antigas, em
+   * blocos gravados com segundos de diferença. Agrupar por proximidade da hora de gravação
+   * reconhece as duas. Lançamento à mão fica de fora (grupo de 1 não é importação). */
+  function prodImportacoes(){
+    var com=(window.PROD_LIST||[]).filter(function(r){ return r.criado; }).slice()
+      .sort(function(a,b){ return a.criado<b.criado?-1:(a.criado>b.criado?1:0); });
+    var grupos=[], atual=null, antT=0;
+    com.forEach(function(r){
+      var t=Date.parse(r.criado);
+      if(!atual||!(t-antT<=120000)){ atual={linhas:[]}; grupos.push(atual); }
+      atual.linhas.push(r); antT=t;
+    });
+    return grupos.filter(function(g){ return g.linhas.length>=2; }).map(function(g){
+      var d0=null, d1=null, tot={}, svs={};
+      g.linhas.forEach(function(r){
+        if(!d0||r.data<d0)d0=r.data; if(!d1||r.data>d1)d1=r.data;
+        svs[r.servId]=1;
+      });
+      return {quando:g.linhas[0].criado,ids:g.linhas.map(function(r){ return r.id; }),
+              n:g.linhas.length,de:d0,ate:d1,servicos:Object.keys(svs).length};
+    }).reverse();
+  }
+  async function sbProdApagarIds(ids){
+    for(var i=0;i<ids.length;i+=200){
+      var r=await SB.from('producao_diaria').delete().in('id',ids.slice(i,i+200));
+      if(r.error)throw r.error;
+    }
+  }
+  function prodImportacoesDialogo(){
+    var gs=prodImportacoes();
+    var br=function(iso){ return iso?iso.slice(0,10).split('-').reverse().join('/'):'—'; };
+    var hora=function(iso){
+      var d=new Date(iso); if(isNaN(d))return iso;
+      var p=function(n){ return (n<10?'0':'')+n; };
+      return p(d.getDate())+'/'+p(d.getMonth()+1)+'/'+d.getFullYear()+' às '+p(d.getHours())+':'+p(d.getMinutes());
+    };
+    var back=document.createElement('div'); back.className='segmenu-backdrop';
+    back.innerHTML='<div class="segmenu-panel card" style="max-width:620px">'+
+      '<div class="eyebrow" style="margin-bottom:4px">Importações da produção</div>'+
+      '<div class="note" style="margin-bottom:12px">Cada linha é uma importação: os lançamentos que entraram juntos. '+
+      'Apagar remove <b>só aqueles lançamentos</b> — o que foi lançado à mão e as outras importações ficam. '+
+      'Use quando uma planilha entrou errada: apague e importe de novo.</div>'+
+      (gs.length
+        ? '<div class="tbl-wrap" style="max-height:50vh;overflow:auto"><table class="edtbl" style="font-size:12.5px">'+
+          '<thead><tr><th>Gravada em</th><th class="r">Lançamentos</th><th>Período da produção</th><th class="r">Serviços</th><th></th></tr></thead><tbody>'+
+          gs.map(function(g,i){
+            return '<tr><td>'+hora(g.quando)+'</td><td class="r mono">'+g.n+'</td><td>'+br(g.de)+' a '+br(g.ate)+'</td>'+
+              '<td class="r mono">'+g.servicos+'</td>'+
+              '<td><button class="btn" data-impdel="'+i+'" style="padding:3px 10px;color:var(--crit)">Apagar</button></td></tr>';
+          }).join('')+'</tbody></table></div>'
+        : '<div class="note">Nenhuma importação encontrada nesta obra. Lançamentos de antes de o app guardar a hora de gravação, ou feitos um a um, não aparecem aqui.</div>')+
+      '<div style="display:flex;justify-content:flex-end;margin-top:14px"><button class="btn" id="impFecha">Fechar</button></div></div>';
+    document.body.appendChild(back);
+    var fecha=function(){ back.remove(); };
+    back.addEventListener('pointerdown',function(e){ if(e.target===back)fecha(); });
+    back.querySelector('#impFecha').addEventListener('click',fecha);
+    back.querySelectorAll('[data-impdel]').forEach(function(b){
+      b.addEventListener('click',async function(){
+        var g=gs[+b.getAttribute('data-impdel')]; if(!g)return;
+        var NL=String.fromCharCode(10);
+        if(!confirm('Apagar a importação gravada em '+hora(g.quando)+'?'+NL+NL+
+          g.n+' lançamento(s) de produção, de '+br(g.de)+' a '+br(g.ate)+', saem do banco.'+NL+
+          'Isso não se desfaz — para ter os lançamentos de volta, importe a planilha de novo.'))return;
+        b.disabled=true; b.textContent='Apagando…';
+        try{
+          await sbProdApagarIds(g.ids);
+          var fora={}; g.ids.forEach(function(id){ fora[id]=1; });
+          window.PROD_LIST=(window.PROD_LIST||[]).filter(function(r){ return !fora[r.id]; });
+          fecha(); renderProd();
+          toast(g.n+' lançamento(s) da importação de '+hora(g.quando)+' apagado(s).');
+        }catch(e){
+          b.disabled=false; b.textContent='Apagar';
+          alert('O banco recusou: '+((e&&e.message)||e));
+        }
+      });
+    });
+  }
   async function importProdModeloWorkbook(wb){
     if(!selectedObra){ alert('Abra uma obra antes de importar.'); return; }
     if(isReadOnly()){ alert('Seu perfil é só de visualização.'); return; }
@@ -14407,7 +14487,9 @@
       var data=prodDataDe(row[cD]);
       var nomeS=String(row[cS]==null?'':row[cS]).trim();
       var nomeL=String(row[cL]==null?'':row[cL]).trim();
-      var qtd=pnum(row[cQ]);
+      /* numPlanilha, não pnum: pnum é o leitor de produtividade (inteiro, ponto de milhar) e
+       * arrancava o ponto decimal das células numéricas — 320,575 m³ entrava como 320.575. */
+      var qtd=numPlanilha(row[cQ])||0;
       var si=svcPorNome[chaveNomeServ(nomeS)];
       var li=lotPorNome[chaveNomeServ(nomeL)];
       var erro='';
@@ -14454,7 +14536,7 @@
           clima_manha:(dCm>=0?chave(RDO_CLIMA,row[dCm]):'')||null,
           clima_tarde:(dCt>=0?chave(RDO_CLIMA,row[dCt]):'')||null,
           condicao:(dCo>=0?chave(RDO_COND,row[dCo]):'')||null,
-          efetivo:(dEf>=0&&row[dEf]!=null&&row[dEf]!=='')?(pnum(row[dEf])||0):null,
+          efetivo:(dEf>=0&&row[dEf]!=null&&row[dEf]!=='')?(Math.round(numPlanilha(row[dEf]))||0):null,
           equipamentos:(dEq>=0?String(row[dEq]==null?'':row[dEq]).trim():'')||null,
           ocorrencias:(dOc>=0?String(row[dOc]==null?'':row[dOc]).trim():'')||null});
       });
@@ -14469,8 +14551,16 @@
     var oque=[];
     if(bons.length)oque.push(bons.length+' lançamento(s) de produção');
     if(dias2.length)oque.push('o cabeçalho de '+dias2.length+' dia(s)');
+    /* Três linhas como o app as LEU. O total sozinho não denuncia nada — um número mil vezes
+     * maior somado a outros também é só um número grande. Ver "320,575 m³" ao lado do que se
+     * digitou é que mostra, antes de gravar, se a leitura bateu. */
+    var fq=function(n){ return (+n||0).toLocaleString('pt-BR',{maximumFractionDigits:3}); };
+    var exemplos=bons.slice(0,3).map(function(b){
+      return '   '+b.data.split('-').reverse().join('/')+' · '+SERV[b.si].n+' · '+LOTS[b.li]+' · '+fq(b.qtd)+' '+(SERV[b.si].u||'');
+    });
     if(!confirm('Importar '+oque.join(' e ')+'?'+NL+NL+
-      (bons.length?(Object.keys(dias).length+' dia(s) com produção · '+total.toLocaleString('pt-BR')+' em quantidade somada.'+NL):'')+
+      (bons.length?(Object.keys(dias).length+' dia(s) com produção · '+fq(total)+' em quantidade somada.'+NL):'')+
+      (exemplos.length?('Confira como as primeiras linhas foram lidas:'+NL+exemplos.join(NL)+NL):'')+
       (ruins.length?(ruins.length+' linha(s) não entram: '+ruins.slice(0,3).map(function(p){ return 'linha '+p.linha+' ('+p.erro+')'; }).join('; ')+(ruins.length>3?' e mais '+(ruins.length-3):'')+'.'+NL):'')+
       NL+'A importação ACRESCENTA ao que já está lançado — ela não substitui nada.'))return;
     /* O cabeçalho do dia entra primeiro: ele é o RDO, e é o que a tela mostra no topo. */
@@ -14483,9 +14573,10 @@
         diasOk++;
       }catch(e2){ if(!diasErro)diasErro=(e2&&e2.message)||String(e2); }
     }
+    var carimbo=new Date().toISOString();
     var linhas=bons.map(function(b){
       var o={id:newUuid(),obra_id:selectedObra.id,data:b.data,servico_id:b.servId,lote_id:b.loteId,
-             quantidade:b.qtd,observacao:b.obs||null};
+             quantidade:b.qtd,observacao:b.obs||null,created_at:carimbo};
       if(!SEM_TAB_RDO){ o.estaca_ini=b.estIni||null; o.estaca_fim=b.estFim||null; }
       return o;
     });
@@ -14504,7 +14595,7 @@
     }
     linhas.forEach(function(o,i){
       window.PROD_LIST.unshift({id:o.id,data:o.data,servId:o.servico_id,loteId:o.lote_id,
-        qtd:+o.quantidade||0,estIni:bons[i].estIni||'',estFim:bons[i].estFim||'',obs:bons[i].obs||''});
+        qtd:+o.quantidade||0,estIni:bons[i].estIni||'',estFim:bons[i].estFim||'',obs:bons[i].obs||'',criado:carimbo});
     });
     renderProd();
     toast(bons.length+' lançamento(s) importado(s)'+
@@ -14529,6 +14620,7 @@
       '<div style="display:flex;gap:8px;flex-wrap:wrap">'+
         '<button class="btn" id="prodModeloBtn" title="Planilha do RDO: uma aba para o cabeçalho do dia (clima, condição, efetivo, ocorrências) e outra para os serviços, com serviço e lote em lista suspensa">↧ Modelo de RDO</button>'+
         '<button class="btn" id="prodModeloImp" title="Importa o RDO preenchido no modelo: cabeçalho do dia e os serviços lançados nele">↥ Importar RDO</button>'+
+        '<button class="btn" id="prodImportsBtn" title="Lista as importações feitas e permite apagar uma que entrou errada">🗂 Importações</button>'+
         '<button class="btn" id="estBancosBtn" title="Planilha de acompanhamento da obra: lê os bancos BD_CARGAS, BD_RACHÃO e B.D_BASE e grava a produção com data, lote e serviço">↥ Importar produção da planilha</button>'+
         '<button class="btn" id="estCargasBtn" title="Planilha semanal de cargas por km (corte, aterro, bota-fora): vira o realizado de corte e aterro, cargas vezes os m3 do caminhão">↥ Importar cargas</button>'+
         '<button class="btn" id="estRealBtnTop" title="Preenche o realizado das estacas que já têm data de término — é o que traz o retroativo do informe de produção pra cá">↻ Puxar realizado das estacas</button>'+
@@ -14596,6 +14688,11 @@
     if(bdTop)bdTop.addEventListener('click',importarBancosArquivo);
     var mdBtn=document.getElementById('prodModeloBtn');
     if(mdBtn)mdBtn.addEventListener('click',function(){ comCarga(prodModeloExcel); });
+    var impLst=document.getElementById('prodImportsBtn');
+    if(impLst)impLst.addEventListener('click',function(){
+      if(isReadOnly()){ alert('Seu perfil é só de visualização.'); return; }
+      prodImportacoesDialogo();
+    });
     var mdImp=document.getElementById('prodModeloImp');
     if(mdImp)mdImp.addEventListener('click',function(){
       pickExcelFile(function(file){
