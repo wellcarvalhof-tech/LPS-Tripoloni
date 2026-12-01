@@ -20,8 +20,10 @@
     --good-bg:#E4F3EC; --warn-bg:#F7EBD6; --crit-bg:#F8E2E3;
     --shadow:0 1px 2px rgba(20,30,40,.06),0 6px 20px rgba(20,30,40,.05);
     --radius:12px;
+    --tcm-sem:rgba(0,0,0,.13);
   }
   :root:not([data-theme="light"]){ @media (prefers-color-scheme: dark){
+    --tcm-sem:rgba(0,0,0,.45);
     --bg:#0D1115; --surface:#161B21; --elev:#1D242B; --line:#28313A; --line-2:#212932;
     --ink:#EAEEF2; --ink-2:#A6B3BE; --muted:#71808C;
     --nav-bg:#0A0E12; --nav-ink:#C7D2DC; --nav-ink-2:#7A8894; --nav-active:#5FA0D6; --nav-hover:#161D24;
@@ -33,6 +35,7 @@
     --shadow:0 1px 2px rgba(0,0,0,.3),0 10px 28px rgba(0,0,0,.32);
   }}
   :root[data-theme="dark"]{
+    --tcm-sem:rgba(0,0,0,.45);
     --bg:#0D1115; --surface:#161B21; --elev:#1D242B; --line:#28313A; --line-2:#212932;
     --ink:#EAEEF2; --ink-2:#A6B3BE; --muted:#71808C;
     --nav-bg:#0A0E12; --nav-ink:#C7D2DC; --nav-ink-2:#7A8894; --nav-active:#5FA0D6; --nav-hover:#161D24;
@@ -472,6 +475,19 @@
   .ofi-tinta .swatch{width:11px;height:11px;border-radius:3px;display:inline-block}
   .ofi-tinta.on{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent);background:var(--accent-soft)}
   .ofi.pincel td.cell{cursor:crosshair}
+  /* Pincel na mão: onde o serviço tem quantidade, e onde não tem. */
+  table.tcm thead th.lot .tcm-lotq{display:block;margin-top:1px;font-weight:500;font-size:9.5px;font-family:"IBM Plex Mono",monospace;color:var(--ink-2)}
+  table.tcm thead th.lot.tcm-livre{background:color-mix(in srgb,var(--accent) 26%,var(--surface));color:var(--ink);box-shadow:inset 0 -3px 0 var(--accent)}
+  table.tcm thead th.lot.tcm-feito{box-shadow:inset 0 -3px 0 var(--good)}
+  table.tcm thead th.lot.tcm-feito .tcm-lotq{color:var(--good)}
+  table.tcm thead th.lot.tcm-sem{color:var(--muted);font-weight:500;opacity:.55}
+  table.tcm td.cell.tcm-col-livre{background:color-mix(in srgb,var(--accent) 9%,transparent)}
+  table.tcm td.cell.tcm-col-sem{background:var(--tcm-sem)}
+  table.tcm td.cell.tcm-col-sem .tcm-seg{opacity:.45}
+  .ofi.pincel td.cell.tcm-col-sem{cursor:not-allowed}
+  .tcm-leg{display:inline-block;width:10px;height:10px;border-radius:2px;vertical-align:-1px;margin-right:4px}
+  .tcm-leg-livre{background:color-mix(in srgb,var(--accent) 45%,transparent);box-shadow:inset 0 -2px 0 var(--accent)}
+  .tcm-leg-sem{background:rgba(0,0,0,.45);border:1px solid var(--line-2)}
   .segmenu-panel label{display:block;font-size:12px;font-weight:600;color:var(--muted);margin-bottom:3px}
   .segmenu-panel .einp,.segmenu-panel .esel{width:100%;box-sizing:border-box}
   .apptoast.show{opacity:1;transform:translateX(-50%) translateY(0)}
@@ -4414,15 +4430,43 @@
     });
     enchEquipes(); previa();
   }
+  /** Com um serviço na mão, como cada lote fica pra ele: 'livre' (tem quantidade e ainda
+   *  não foi desenhado), 'feito' (já está todo no desenho) ou 'sem' (não tem quantidade
+   *  nenhuma deste serviço). Sem pincel, null — a matriz fica como sempre foi. */
+  function ofiMarcaLotes(segs,lotIdxs){
+    var si=ofiInit().pincel.si;
+    if(si==null||!SERV[si])return null;
+    var feito={};
+    (segs||[]).forEach(function(sg){ if(sg.si===si)feito[sg.li]=(feito[sg.li]||0)+(+sg.qty||0); });
+    var out={};
+    (lotIdxs||[]).forEach(function(li){
+      var q=(QTY[li]||[])[si]||0;
+      out[li]=!(q>0)?'sem':((feito[li]||0)>=q-0.5?'feito':'livre');
+    });
+    return out;
+  }
   function ofiMatrizHTML(segs,lotIdxs,totalWeeks,naMatriz){
     var cell={};
+    /* Escolher a tinta e sair procurando, coluna por coluna, onde aquele serviço existe era o
+     * trabalho todo de desenhar. Com o pincel na mão, a matriz já mostra: lote em destaque tem
+     * quantidade e espera desenho, lote escurecido não tem nada desse serviço. */
+    var marca=ofiMarcaLotes(segs,lotIdxs), svT=marca?SERV[ofiInit().pincel.si]:null;
     segs.forEach(function(sg){
       for(var i=0;i<sg.dur;i++){
         var k=(sg.start+i)+'::'+sg.li;
         (cell[k]||(cell[k]=[])).push({sg:sg,qty:sg.wq[i],isStart:i===0});
       }
     });
-    var th='<th>Segunda-feira</th><th>Semana</th>'+lotIdxs.map(function(li){return '<th class="lot">'+escAttr(LOTS[li])+'</th>';}).join('');
+    var th='<th>Segunda-feira</th><th>Semana</th>'+lotIdxs.map(function(li){
+      if(!marca)return '<th class="lot">'+escAttr(LOTS[li])+'</th>';
+      var m=marca[li], q=(QTY[li]||[])[ofiInit().pincel.si]||0;
+      var dica=m==='sem'?(svT.n+' não tem quantidade neste lote')
+        :(m==='feito'?(svT.n+' já está todo desenhado aqui — '+fmtBR(q)+' '+svT.u)
+                     :(svT.n+': '+fmtBR(q)+' '+svT.u+' por desenhar neste lote'));
+      return '<th class="lot tcm-'+m+'" title="'+escAttr(dica)+'">'+escAttr(LOTS[li])+
+        (m==='sem'?'':'<span class="tcm-lotq">'+(m==='feito'?'✓ ':'')+fmtBR(q)+'</span>')+'</th>';
+    }).join('');
+    var colCls=function(li){ return marca?(' tcm-col-'+marca[li]):''; };
     var periods=calRainPeriods(), cacheF={};
     var calRows=buildCalendarRows(totalWeeks), body='';
     for(var idx=calRows.length-1;idx>=0;idx--){
@@ -4443,8 +4487,9 @@
            * leva o risco e diz o que tem, senão a célula convida a desenhar por cima. */
           var escond={}, nEsc=0;
           todos.forEach(function(sc){ if(!escond[sc.sg.si]){ escond[sc.sg.si]=1; nEsc++; } });
-          tds+='<td class="cell'+(nEsc?' tcm-oculto':'')+'" data-ofinovo="'+li+'::'+w+'" title="'+
-            (nEsc?escAttr(Object.keys(escond).map(function(si){ return SERV[si]?SERV[si].n:'?'; }).join(', ')+' — escondido pelo filtro de serviços'):'Clique pra colocar um serviço aqui')+
+          tds+='<td class="cell'+(nEsc?' tcm-oculto':'')+colCls(li)+'" data-ofinovo="'+li+'::'+w+'" title="'+
+            (nEsc?escAttr(Object.keys(escond).map(function(si){ return SERV[si]?SERV[si].n:'?'; }).join(', ')+' — escondido pelo filtro de serviços')
+                 :((marca&&marca[li]==='sem')?escAttr(svT.n+' não tem quantidade em '+LOTS[li]):'Clique pra colocar um serviço aqui'))+
             '"></td>';
           continue;
         }
@@ -4453,7 +4498,7 @@
             (i>0?';border-left:1px dashed rgba(255,255,255,.6)':'')+'" title="'+escAttr(sc.sg.name)+' — '+escAttr(teamLabel(sc.sg.name,sc.sg.team))+' · clique pra mover ou remover">'+
             fmtBR(sc.qty)+(sc.isStart?'<span class="tcm-team">'+escAttr(teamLabel(sc.sg.name,sc.sg.team))+'</span>':'')+'</div>';
         }).join('');
-        tds+='<td class="cell" data-ofinovo="'+li+'::'+w+'"><div class="tcm-row">'+inner+'</div></td>';
+        tds+='<td class="cell'+colCls(li)+'" data-ofinovo="'+li+'::'+w+'"><div class="tcm-row">'+inner+'</div></td>';
       }
       var ehHoje=ehSemanaDeHoje(d);
       var cls=[(f<0.999?'tcm-rainrow':''),(ehHoje?'tcm-hoje':'')].filter(Boolean).join(' ');
@@ -5638,7 +5683,15 @@
        * quando se tem duvida. Aqui fica uma linha — tres linhas de texto empurravam a
        * matriz pra fora da tela toda vez. */
       '<div class="note" style="margin:-4px 0 10px">'+(sel
-        ? '<b>'+escAttr(sel.n)+'</b> está na mão — clique nas células e ele vai sendo desenhado, lote após lote. Pra mover ou remover um bloco pelo clique, solte o pincel antes; arrastar funciona sempre.'
+        ? '<b>'+escAttr(sel.n)+'</b> está na mão — clique nas células e ele vai sendo desenhado, lote após lote. '+
+          (function(){
+            var mk=ofiMarcaLotes(segs,viewLotIdxs())||{}, n={livre:0,feito:0,sem:0};
+            Object.keys(mk).forEach(function(k){ n[mk[k]]++; });
+            return '<span class="tcm-leg tcm-leg-livre"></span><b>'+n.livre+'</b> lote(s) com quantidade por desenhar'+
+              (n.feito?(' · <b>'+n.feito+'</b> já desenhado(s)'):'')+
+              (n.sem?(' · <span class="tcm-leg tcm-leg-sem"></span>'+n.sem+' sem quantidade (escurecidos)'):'')+'. ';
+          })()+
+          'Pra mover ou remover um bloco pelo clique, solte o pincel antes; arrastar funciona sempre.'
         : 'Escolha um serviço acima pra sair desenhando, ou clique numa célula pra escolher na hora. Clique num bloco pra mover ou remover, <b>botão direito</b> abre atalhos, <b>Ctrl+Z</b> desfaz.')+'</div>';
     var pend=ofiPendencias(segs);
     /* A lista de pendências saiu da tela a pedido: numa obra grande ela enche a página de
