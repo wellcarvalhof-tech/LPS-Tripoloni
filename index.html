@@ -9329,9 +9329,7 @@
     return erro+
       '<div class="card" style="margin-bottom:12px"><div class="eyebrow">Curva S — avanço físico acumulado (%)</div>'+
         '<svg class="chart" id="torrePainelCurva" viewBox="0 0 900 280" style="max-height:40vh"></svg>'+
-        '<div class="legend" style="margin-top:4px"><span><span class="swatch" style="background:var(--warn)"></span>Previsto</span>'+
-        '<span><span class="swatch" style="background:var(--accent)"></span>Realizado</span>'+
-        '<span><span class="swatch" style="background:var(--crit)"></span>Linha de base</span></div></div>'+
+        '<div class="legend" id="torrePainelCurvaLeg" style="margin-top:4px"></div></div>'+
       '<div class="grid g2" style="margin-bottom:12px">'+
         '<div class="card"><div class="eyebrow">IRR — restrições removidas no prazo'+carregando+'</div>'+
           (MP_LIDO?mpIrrSemanaHTML(MP):'<div class="note">Carregando…</div>')+'</div>'+
@@ -9341,18 +9339,68 @@
       '<div class="card"><div class="eyebrow">Produção por serviço — previsto × apontado</div>'+
         torreProdSVG(torreProdPorServico())+'</div>';
   }
+  /* O painel desenha a MESMA curva S da tela de Acompanhamento — mesmas séries, mesmo eixo,
+   * mesma emenda com a planilha importada. Antes ele montava as suas próprias, e quando a obra
+   * tinha curva contratual importada as duas telas mostravam coisas diferentes do mesmo plano:
+   * aqui só o cronograma do app (que mede o SALDO e por isso pode não chegar a 100%), lá o
+   * contrato inteiro. Duas respostas para a mesma pergunta é pior do que uma resposta ruim. */
   function torrePainelDraw(){
     var el=document.getElementById('torrePainelCurva'); if(!el)return;
     var d;
     try{ d=curvaSData(); }catch(e){ return; }
-    var ex=curveSeries(d.executivo,'total')||[], re=curveSeries(d.real,'total')||[], cl=curveSeries(d.cliente,'total');
-    var hw=Math.max(1,Math.min(d.hojeW||1,d.tw));
-    var series=[{values:ex.slice(1),color:cssHex('--warn'),label:'Previsto'},
-                // o realizado para em hoje: estender até o fim desenharia uma linha reta que
-                // ninguém apontou e que parece avanço.
-                {values:re.slice(1,hw+1),color:cssHex('--accent'),label:'Realizado',dots:hw<=60}];
-    if(cl)series.unshift({values:cl.slice(1),color:cssHex('--crit'),dashed:true,label:'Linha de base'});
-    lineChartSVG(el,series,{W:900,H:280,dateFn:mondayOf,ymax:100,fmt:function(v){return Math.round(v)+'%';}});
+    var E=curvaEixo(d.tw), eixo=E.eixo;
+    var S=curvaSeriesNoEixo(d,'total',eixo,E.pre);
+    var cor={contratual:'--crit',execPlan:'--c5',execAtual:'--warn',base:'--crit',realizado:'--good'};
+    var series=[];
+    var põe=function(id,rot,dash){
+      if(!S[id])return;
+      series.push({values:S[id],color:cssHex(cor[id]),dashed:!!dash,label:rot,
+                   dots:(id==='realizado'&&eixo.length<=60)});
+    };
+    /* O realizado para em hoje: acumulado desenhado até o fim do horizonte vira uma reta que
+     * ninguém apontou e que, de longe, parece avanço. */
+    if(S.realizado){
+      var corte=E.pre+Math.max(1,Math.min(d.hojeW||1,d.tw));
+      S.realizado=S.realizado.map(function(v,i){ return i<=corte?v:null; });
+    }
+    põe('contratual','Contratual');
+    põe('execPlan','Executiva da planilha',true);
+    põe('execAtual','Executiva atual',true);
+    if(S.base)põe('base','Linha de base',true);
+    põe('realizado','Realizado');
+    lineChartSVG(el,series,{W:900,H:280,datas:eixo,ymax:100,fmt:function(v){return Math.round(v)+'%';}});
+    var leg=document.getElementById('torrePainelCurvaLeg');
+    if(leg)leg.innerHTML=series.map(function(sr){
+      return '<span><span class="swatch" style="background:'+sr.color+'"></span>'+escAttr(sr.label)+'</span>';
+    }).join('')+torreCurvaAviso(d);
+  }
+  /** Por que o previsto não chega a 100%: o cronograma não desenhou toda a quantidade
+   *  cadastrada. Dizer isso é o que transforma uma curva estranha em tarefa. */
+  function torreCurvaAviso(d){
+    var ex=curveSeries(d.executivo,'total')||[];
+    var fim=ex.length?ex[ex.length-1]:0;
+    if(!(fim>0)||fim>=99)return '';
+    var lotIdxs=viewLotIdxs();
+    var desenhado={}, cadastrado={};
+    viewSegs(buildSchedule()).forEach(function(sg){
+      var t=0; (sg.wq||[]).forEach(function(v){ t+=v||0; });
+      desenhado[sg.si]=(desenhado[sg.si]||0)+t;
+    });
+    SERV.forEach(function(sv,si){
+      var q=0; lotIdxs.forEach(function(li){ q+=orcNum((QTY[li]||[])[si])||0; });
+      if(q>0)cadastrado[si]=q;
+    });
+    var fora=Object.keys(cadastrado).map(function(si){
+      return {nome:SERV[si].n,falta:cadastrado[si]-(desenhado[si]||0),q:cadastrado[si]};
+    }).filter(function(x){ return x.falta>x.q*0.01; })
+      .sort(function(a,b){ return b.falta-a.falta; });
+    if(!fora.length)return '';
+    return '<div class="note" style="margin-top:6px;border-left:3px solid var(--warn);padding-left:8px">'+
+      '<b>O previsto termina em '+Math.round(fim)+'%</b> porque o cronograma não desenha toda a quantidade cadastrada. '+
+      'Falta desenhar em: '+fora.slice(0,4).map(function(x){
+        return escAttr(x.nome)+' ('+Math.round(100*x.falta/x.q)+'%)';
+      }).join(', ')+(fora.length>4?(' e mais '+(fora.length-4)+' serviço(s)'):'')+'. '+
+      'Em geral é serviço sem produtividade ou sem equipe, lote fora do cronograma, ou ajuste fixado com quantidade antiga.</div>';
   }
   function setupTorre(){
     var repBtn=document.getElementById('torreExecRep');
@@ -16998,15 +17046,31 @@
     var W=opts.W||620,H=opts.H||220,pl=52,pr=10,pt=10,pb=22,iw=W-pl-pr,ih=H-pt-pb, w0=opts.weekStart||1, dateFn=opts.dateFn||calWeekDate;
     var n=1, ymax=opts.ymax||0;
     series.forEach(function(sr){ n=Math.max(n,sr.values.length); if(!opts.ymax)sr.values.forEach(function(v){ymax=Math.max(ymax,v||0);}); });
+    /* Quem chama pode mandar as datas do eixo prontas (a curva S tem semanas antes do plano). */
+    var rotX=opts.datas?function(i){ return rotSem(new Date(opts.datas[i]+'T00:00:00')); }
+                       :function(i){ return rotSem(dateFn(w0+i)); };
     if(ymax<=0)ymax=1;
     var xx=function(i){return pl+iw*i/Math.max(1,n-1);}, yy=function(v){return pt+ih-ih*v/ymax;};
-    function path(a){var d='';for(var j=0;j<a.length;j++){d+=(j?'L':'M')+xx(j).toFixed(1)+' '+yy(a[j]||0).toFixed(1)+' ';}return d;}
+    /* Ponto vazio é BURACO, não zero: uma curva que ainda não começou (ou que já acabou)
+     * desenhada no zero vira um mergulho que ninguém viveu. */
+    function path(a){
+      var d='', caneta=false;
+      for(var j=0;j<a.length;j++){
+        var v=a[j];
+        if(v==null||isNaN(v)){ caneta=false; continue; }
+        d+=(caneta?'L':'M')+xx(j).toFixed(1)+' '+yy(v).toFixed(1)+' ';
+        caneta=true;
+      }
+      return d;
+    }
     var s='';
     for(var g=0;g<=4;g++){ var v=ymax*g/4; s+='<line x1="'+pl+'" y1="'+yy(v)+'" x2="'+(W-pr)+'" y2="'+yy(v)+'" stroke="var(--line)"/><text class="axm" x="'+(pl-6)+'" y="'+(yy(v)+3)+'" text-anchor="end">'+(opts.fmt||fmtBR)(v)+'</text>'; }
     var step=Math.max(1,Math.ceil(n/8));
-    for(var i=0;i<n;i+=step){ s+='<text class="axm" x="'+xx(i)+'" y="'+(H-6)+'" text-anchor="middle">'+rotSem(dateFn(w0+i))+'</text>'; }
+    for(var i=0;i<n;i+=step){ s+='<text class="axm" x="'+xx(i)+'" y="'+(H-6)+'" text-anchor="middle">'+rotX(i)+'</text>'; }
     series.forEach(function(sr){ s+='<path d="'+path(sr.values)+'" fill="none" stroke="'+sr.color+'" stroke-width="2"'+(sr.dashed?' stroke-dasharray="6 4"':'')+'/>';
-      if(sr.dots)sr.values.forEach(function(v,j){ s+='<circle cx="'+xx(j).toFixed(1)+'" cy="'+yy(v||0).toFixed(1)+'" r="2.5" fill="'+sr.color+'"><title>'+rotSem(dateFn(w0+j))+' · '+(opts.fmt||fmtBR)(v||0)+'</title></circle>'; }); });
+      if(sr.dots)sr.values.forEach(function(v,j){
+        if(v==null||isNaN(v))return;
+        s+='<circle cx="'+xx(j).toFixed(1)+'" cy="'+yy(v).toFixed(1)+'" r="2.5" fill="'+sr.color+'"><title>'+rotX(j)+' · '+(opts.fmt||fmtBR)(v)+'</title></circle>'; }); });
     el.setAttribute('viewBox','0 0 '+W+' '+H); el.innerHTML=s;
   }
   /** Histograma comparativo entre cenários (aba Cenários): total de recursos mobilizados por
