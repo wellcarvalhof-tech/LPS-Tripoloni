@@ -3880,6 +3880,47 @@
     });
     return out;
   }
+  /** Quanto uma equipe produz entre duas posições (fração de semana conta), com a chuva. */
+  function ofiCapacidade(prod,de,ate,periods,cache,svcId){
+    if(!(ate>de+1e-9)||!(prod>0))return 0;
+    var tot=0, pos=de, guard=0;
+    while(pos<ate-1e-9&&guard++<20000){
+      var wk=Math.floor(pos+1e-9)+1, fim=Math.min(ate,wk);
+      tot+=(fim-pos)*weekFactor(wk,periods,cache,svcId)*prod;
+      pos=fim;
+    }
+    return tot;
+  }
+  /** Reparte a quantidade do lote entre as equipes pra TODAS terminarem na mesma semana,
+   *  contando de ONDE cada uma consegue entrar.
+   *
+   *  O rateio por produtividade sozinho só acerta quando todas começam juntas. Montando à mão
+   *  nunca é esse o caso: a segunda equipe entra depois, com a mesma fatia proporcional, e
+   *  termina depois — o lote passa a acabar na data dela. Era por isso que, a partir de certo
+   *  ponto, pôr mais equipe AUMENTAVA o prazo do lote, e por isso sobrava equipe parada
+   *  enquanto o lote seguia aberto: a fatia dela já tinha acabado.
+   *
+   *  Achando o instante T em que a soma do que todas produzem (cada uma a partir do seu
+   *  início) fecha a quantidade do lote, cada equipe leva exatamente o que faz até T. Equipe
+   *  que só entraria depois de T leva zero — e aí ela não atrasa nada, porque ajudar não dava
+   *  mesmo; a bancada avisa, em vez de arrastar o lote pra data dela. */
+  function ofiRateioIgualFim(tot,itens,periods,cache,svcId){
+    var out={};
+    if(!itens.length||!(tot>0))return out;
+    var lo=itens[0].pos;
+    itens.forEach(function(i){ lo=Math.min(lo,i.pos); });
+    var cap=function(T){
+      var sm=0; itens.forEach(function(i){ sm+=ofiCapacidade(i.prod,i.pos,T,periods,cache,svcId); });
+      return sm;
+    };
+    var hi=lo+1, g=0;
+    while(cap(hi)<tot&&g++<400)hi=lo+(hi-lo)*2;
+    for(var k=0;k<40;k++){ var mid=(lo+hi)/2; if(cap(mid)<tot)lo=mid; else hi=mid; }
+    var soma=0;
+    itens.forEach(function(i){ var q=ofiCapacidade(i.prod,i.pos,hi,periods,cache,svcId); out[i.key]=q; soma+=q; });
+    if(soma>0)Object.keys(out).forEach(function(k2){ out[k2]=out[k2]*tot/soma; });
+    return out;
+  }
   /** Parte de uma equipe específica, considerando quem mais está no lote. */
   function ofiQtdDaEquipe(li,si,times,team){
     return ofiRateio(li,si,times)[team];
@@ -3889,10 +3930,10 @@
    *  mas aqui a ordem é livre: quem colocou a semana 20 primeiro precisa poder voltar e
    *  preencher a 3. A duração é recalculada a cada tentativa porque ela depende de onde começa
    *  (semana de chuva rende menos). */
-  function ofiEncaixa(ocupados,pos,qty,prod,periods,cache,svcId,fixas){
+  function ofiEncaixa(ocupados,pos,qty,prod,periods,cache,svcId,fixas,tetoSem){
     var guard=0, pk;
     while(guard++<500){
-      pk=packSegment(pos,qty/prod,prod,qty,periods,cache,undefined,svcId,fixas);
+      pk=packSegment(pos,qty/prod,prod,qty,periods,cache,undefined,svcId,fixas,tetoSem);
       var bate=null;
       for(var i=0;i<ocupados.length;i++){
         if(pos<ocupados[i].b-1e-9&&pk.endPos>ocupados[i].a+1e-9){ bate=ocupados[i]; break; }
@@ -3904,16 +3945,25 @@
   }
   /** Produtividade da equipe: a específica dela, se cadastrada; senão a do serviço. */
   function ofiProd(s,team){
+    /* Em equipe compartilhada quem manda é o teto do conjunto (já escrito na produtividade do
+     * serviço); produtividade por equipe furaria ele, igual no motor automático. */
+    if(ecDe(s))return pnum(s.p);
     var tp=(s.cfg&&s.cfg.teamProductivities)||[];
     return (tp[team-1]>0)?Number(tp[team-1]):pnum(s.p);
   }
-  /** O plano vira segmentos do mesmo formato da matriz — duração calculada, nunca digitada. */
+  /* Equipes colocadas num lote que não receberam fatia nenhuma (entrariam depois de o lote
+   * acabar). Sai do cálculo e vira aviso na bancada — some do desenho, então precisa aparecer
+   * escrito em algum lugar. */
+  var OFI_SEM_FATIA=[];
+  /** O plano vira segmentos do mesmo formato da matriz — duração calculada, nunca digitada.
+   *
+   *  Duas passadas: a primeira descobre ONDE cada equipe consegue entrar (a agenda dela manda,
+   *  e isso não dá pra saber antes de colocar); a segunda reparte a quantidade do lote pra
+   *  todas terminarem juntas a partir desses inícios e desenha de verdade. */
   function ofiCalc(plano){
     var periods=calRainPeriods(), cache={};
     var lista=plano||ofiInit().plano;
     var times={}; lista.forEach(function(x){ var k=x.li+'::'+x.si; (times[k]||(times[k]=[])).push(x.team); });
-    var rateios={};
-    Object.keys(times).forEach(function(k){ var pr=k.split('::'); rateios[k]=ofiRateio(+pr[0],+pr[1],times[k]); });
     // A equipe começa onde ela própria parou, inclusive no MEIO de uma semana. Sem isso, cada
     // lote pequeno consumia uma semana inteira de capacidade: um CFT de 4.500/sem com lotes de
     // 1.000 fazia um lote por semana em vez de quatro e meio, e a produtividade virava enfeite.
@@ -3921,23 +3971,55 @@
     var ordem=lista.slice().sort(function(a,b){
       return (a.ini-b.ini)||((a.ord!=null?a.ord:a.id)-(b.ord!=null?b.ord:b.id));
     });
-    var posEquipe={};   // si::team -> intervalos [a,b) que a equipe já ocupa, em posição fracionária
-    return ordem.map(function(it){
-      var s=SERV[it.si]; if(!s)return null;
-      var k=it.li+'::'+it.si, ke=it.si+'::'+it.team;
-      var prod=ofiProd(s,it.team), qty=(rateios[k]||{})[it.team]||0;
-      if(!(prod>0)||!(qty>0))return null;
-      var ocup=posEquipe[ke]||(posEquipe[ke]=[]);
-      var r=ofiEncaixa(ocup,it.ini-1,qty,prod,periods,cache,s.id,it.fix);
-      ocup.push({a:r.pos,b:r.pk.endPos}); ocup.sort(function(x,y){ return x.a-y.a; });
-      return {id:it.id,li:it.li,si:it.si,team:it.team,qty:qty,pedida:it.ini,fix:it.fix||null,
-              startPos:r.pos,start:r.pk.start,dur:r.pk.duration,endPos:r.pk.endPos,wq:r.pk.wq,
-              /* Mesmo tom por equipe do automático: duas equipes do mesmo serviço lado a lado,
-               * todas na cor cheia, não dizem qual é qual — e é pela cor que se enxerga uma
-               * frente andando ao longo dos lotes. */
-              color:teamColor(svcColor(s),it.team,Math.max(1,s.eq||1)),
-              name:s.n,divididoEm:times[k].length};
-    }).filter(Boolean);
+    function coloca(rateios,guardaZero){
+      var posEquipe={}, out=[], zeros=[];
+      /* O saldo das equipes compartilhadas é desta passada: os blocos entram na ordem em que
+       * foram desenhados e cada um come da semana o que o anterior deixou. */
+      ecPoolZera();
+      ordem.forEach(function(it){
+        var s=SERV[it.si]; if(!s)return;
+        var k=it.li+'::'+it.si, ke=it.si+'::'+it.team;
+        var prod=ofiProd(s,it.team), qty=(rateios[k]||{})[it.team]||0;
+        if(!(prod>0)||!(qty>1e-6)){
+          if(guardaZero&&prod>0&&((QTY[it.li]||[])[it.si]||0)>0)zeros.push({li:it.li,si:it.si,team:it.team,id:it.id});
+          return;
+        }
+        var ocup=posEquipe[ke]||(posEquipe[ke]=[]);
+        var r=ofiEncaixa(ocup,it.ini-1,qty,prod,periods,cache,s.id,it.fix,ecTetoFn(s,periods,cache));
+        ecPoolUsa(s,r.pk.start,r.pk.wq);
+        /* A equipe só fica presa a partir de quando começa a produzir: esperar a semana liberar
+         * não é trabalho, e marcar como ocupado o que ela passou parada tirava dela lotes que
+         * cabiam ali. */
+        var iniR=(r.pk.iniPos!=null?Math.max(r.pos,r.pk.iniPos):r.pos);
+        ocup.push({a:iniR,b:r.pk.endPos}); ocup.sort(function(x,y){ return x.a-y.a; });
+        out.push({id:it.id,li:it.li,si:it.si,team:it.team,qty:qty,pedida:it.ini,fix:it.fix||null,
+                startPos:iniR,start:r.pk.start,dur:r.pk.duration,endPos:r.pk.endPos,wq:r.pk.wq,
+                /* Mesmo tom por equipe do automático: duas equipes do mesmo serviço lado a lado,
+                 * todas na cor cheia, não dizem qual é qual — e é pela cor que se enxerga uma
+                 * frente andando ao longo dos lotes. */
+                color:teamColor(svcColor(s),it.team,Math.max(1,s.eq||1)),
+                name:s.n,divididoEm:times[k].length});
+      });
+      if(guardaZero)OFI_SEM_FATIA=zeros;
+      return out;
+    }
+    /* 1ª passada: rateio proporcional só pra ter uma duração plausível e descobrir onde cada
+     * equipe cai depois de desviar da própria agenda. */
+    var r1={};
+    Object.keys(times).forEach(function(k){ var pr=k.split('::'); r1[k]=ofiRateio(+pr[0],+pr[1],times[k]); });
+    var posDe={};
+    coloca(r1,false).forEach(function(g){ posDe[g.id]=g.startPos; });
+    /* 2ª passada: com os inícios na mão, reparte pra todo mundo terminar junto. */
+    var r2={};
+    Object.keys(times).forEach(function(k){
+      var pr=k.split('::'), li=+pr[0], si=+pr[1], sv=SERV[si];
+      if(!sv){ r2[k]=r1[k]; return; }
+      var itens=lista.filter(function(x){ return x.li===li&&x.si===si; }).map(function(x){
+        return {key:x.team,prod:ofiProd(sv,x.team),pos:(posDe[x.id]!=null?posDe[x.id]:(x.ini-1))};
+      });
+      r2[k]=ofiRateioIgualFim((QTY[li]||[])[si]||0,itens,periods,cache,sv.id);
+    });
+    return coloca(r2,true);
   }
   /** Primeira semana >= desejada em que dá pra começar: predecessoras concluídas NESTE lote e a
    *  equipe livre. A posição do lote na lista não entra na conta — é exatamente a amarra que a
@@ -4027,6 +4109,13 @@
       if(porEqSem[k]>teto+0.5)
         out.push({id:0,txt:teamLabel(sv.n,team)+' de '+sv.n+' produziria '+fmtBR(porEqSem[k])+' '+sv.u+
           ' na '+rotSem(mondayOf(w))+', acima dos '+fmtBR(teto)+' que a equipe faz numa semana.'});
+    });
+    /* Equipe colocada que ficou sem fatia: ela entraria depois de as outras já terem fechado o
+     * lote. Não dá pra deixar isso só sumindo do desenho. */
+    (OFI_SEM_FATIA||[]).forEach(function(z){
+      var sv=SERV[z.si]; if(!sv)return;
+      out.push({id:z.id,txt:teamLabel(sv.n,z.team)+' não recebeu fatia em '+LOTS[z.li]+': do jeito que está, '+
+        'as outras equipes fecham o lote antes de ela entrar. Mova ela pra uma semana anterior ou tire do lote.'});
     });
     return out;
   }
@@ -6504,6 +6593,9 @@
   /* Produtividade é inteira no app (pnum faz parseInt e ainda tira ponto de milhar: 1166.67
    * viraria 116667). Arredonda pra BAIXO — o teto é teto, melhor sobrar do que estourar. */
   function ecProdPorEquipe(cota,eq){ return Math.floor((+cota||0)/Math.max(1,+eq||1)); }
+  /** O que o serviço faz numa semana quando a equipe está livre: o limite próprio dele, se
+   *  tiver um; senão o teto inteiro do conjunto — o que sobrar da semana é dele. */
+  function ecBaseSemanal(c){ return (+c.cota>0)?(+c.cota):(+c.lim||0); }
   /** Os grupos que existem hoje, montados a partir dos serviços membros. */
   function ecGrupos(){
     var por={}, out=[];
@@ -6531,7 +6623,7 @@
       var c=ecDe(sv);
       if(cota[si]!=null){
         sv.cfg=Object.assign({},sv.cfg||{},{eqComp:{g:g.g,nome:g.nome||'',un:g.un||sv.u||'un',lim:+g.lim||0,cota:cota[si]}});
-        sv.p=String(ecProdPorEquipe(cota[si],sv.eq));
+        sv.p=String(ecProdPorEquipe(ecBaseSemanal({cota:cota[si],lim:g.lim}),sv.eq));
         SVC_DIRTY[si]=true;
       } else if(c&&c.g===g.g){
         var cfg={}; for(var k in sv.cfg)if(k!=='eqComp')cfg[k]=sv.cfg[k];
@@ -6541,10 +6633,28 @@
     if(EC_DRAFT&&EC_DRAFT.g===g.g&&g.itens.length)EC_DRAFT=null;
     refreshTopSaveBtn();
   }
+  /* Quanto cada equipe compartilhada já gastou em cada semana, enquanto um cronograma está
+   * sendo montado. Zera a cada montagem: é estado de cálculo, não da obra. */
+  var EC_POOL={};
+  function ecPoolZera(){ EC_POOL={}; }
+  /** O teto da semana para este serviço: o do conjunto, menos o que os outros já usaram.
+   *  Devolve null quando o serviço não está em equipe compartilhada. */
+  function ecTetoFn(s,periods,cache){
+    var c=ecDe(s); if(!c||!(+c.lim>0))return null;
+    var g=c.g, lim=+c.lim;
+    return function(w){
+      return Math.max(0,lim*weekFactor(w,periods,cache,s.id)-(EC_POOL[g+'::'+w]||0));
+    };
+  }
+  /** Marca o que este trecho consumiu da equipe. */
+  function ecPoolUsa(s,start,wq){
+    var c=ecDe(s); if(!c)return;
+    (wq||[]).forEach(function(q,i){ var k=c.g+'::'+(start+i); EC_POOL[k]=(EC_POOL[k]||0)+(+q||0); });
+  }
   /** O serviço mudou de nº de equipes: a cota é a mesma, o que muda é quanto cabe a cada uma. */
   function ecReaplicaServico(si){
     var sv=SERV[si], c=ecDe(sv); if(!c)return;
-    sv.p=String(ecProdPorEquipe(c.cota,sv.eq));
+    sv.p=String(ecProdPorEquipe(ecBaseSemanal(c),sv.eq));
   }
   /** O que o cronograma realmente desenhou para o grupo, semana a semana. Pin, produtividade
    *  por lote e ajuste manual passam por fora da cota — então o teto tem de ser conferido no
@@ -6576,29 +6686,23 @@
   function ecAjustaCota(g,si,v){
     var lim=+g.lim||0;
     v=Math.max(0,Math.floor(pnum(v)||0));
-    var avisos=[];
-    if(lim>0&&v>lim){ v=lim; avisos.push('A cota não passa do teto de '+fmtBR(lim)+'.'); }
-    var outros=g.itens.filter(function(it){ return it.si!==si; });
-    var soma=0; outros.forEach(function(it){ soma+=it.cota; });
-    var resto=Math.max(0,lim-v);
-    if(lim>0&&soma>resto){
-      var f=soma>0?resto/soma:0;
-      outros.forEach(function(it){ it.cota=Math.floor(it.cota*f); });
-      avisos.push('As cotas dos outros serviços encolheram pra caber em '+fmtBR(lim)+' '+(g.un||'')+'/sem.');
-    }
+    /* Em branco (ou zero) é o normal: o serviço pega o que sobrar da semana. Um número aqui é
+     * um teto SÓ dele — "nesta equipe, no máximo tanto por semana deste serviço". Quem garante
+     * que a soma não passa do teto do conjunto é o saldo da semana, no cálculo, e não um
+     * rateio fixado aqui: repartir de véspera é o que obrigava a adivinhar, na hora do
+     * cadastro, a proporção que só o desenho do cronograma decide. */
+    if(lim>0&&v>lim){ v=lim; toast('O limite de um serviço não passa do teto de '+fmtBR(lim)+'.'); }
     var achou=false;
     g.itens.forEach(function(it){ if(it.si===si){ it.cota=v; achou=true; } });
     if(!achou)g.itens.push({si:si,sv:SERV[si],cota:v});
-    if(avisos.length)toast(avisos.join(' '));
   }
   /** Põe o serviço no grupo com uma cota que não quebra o teto: o que sobra, ou uma parte
    *  igual (e aí os outros encolhem). Mesma regra na tela de Equipes e na de Serviços. */
   function ecEntra(g,si){
     if(g.itens.some(function(it){ return it.si===si; }))return;
     if(!g.un||g.un==='un')g.un=SERV[si].u||g.un;
-    var usado=0; g.itens.forEach(function(it){ usado+=it.cota; });
-    var sobra=Math.floor((+g.lim||0)-usado);
-    ecAjustaCota(g,si,sobra>0?sobra:Math.floor((+g.lim||0)/(g.itens.length+1)));
+    /* Entra sem limite próprio: pega o que sobrar da semana. */
+    g.itens.push({si:si,sv:SERV[si],cota:0});
   }
   function ecSai(g,si){ g.itens=g.itens.filter(function(it){ return it.si!==si; }); }
   /** Equipe nova a partir de um serviço: o teto começa sendo o que ESTE serviço já fazia por
@@ -6629,25 +6733,23 @@
     var g=ecGrupo(c.g)||{itens:[],total:0,lim:c.lim,un:c.un,nome:c.nome};
     var eu=null; g.itens.forEach(function(it){ if(it.si===si)eu=it; });
     var outros=g.itens.filter(function(it){ return it.si!==si; });
-    var sobra=(+g.lim||0)-g.total;
     var chk=ecSemanal(g);
     return sel+
       '<div style="display:flex;gap:14px;flex-wrap:wrap;align-items:end;margin-top:8px">'+
         '<span class="ed-team"><em>Nome:</em><input class="einp" data-ecsvf="nome" data-si="'+si+'" value="'+escAttr(g.nome||'')+'" style="width:170px"></span>'+
         '<span class="ed-team"><em>Teto do conjunto ('+escAttr(g.un||'un')+'/sem):</em><input class="einp" type="number" min="0" step="1" data-ecsvf="lim" data-si="'+si+'" value="'+(g.lim||0)+'" style="width:96px"></span>'+
-        '<span class="ed-team"><em>Cota deste serviço:</em><input class="einp" type="number" min="0" step="1" data-ecsvf="cota" data-si="'+si+'" value="'+((eu&&eu.cota)||0)+'" style="width:96px"></span>'+
-        '<span class="mono" style="font-size:12px;color:var(--muted)">= '+fmtBR(ecProdPorEquipe((eu&&eu.cota)||0,s.eq))+' '+escAttr(s.u)+'/sem × '+Math.max(1,s.eq||1)+' equipe(s)</span>'+
+        '<span class="ed-team"><em>Limite próprio (opcional):</em><input class="einp" type="number" min="0" step="1" data-ecsvf="cota" data-si="'+si+'" value="'+((eu&&eu.cota>0)?eu.cota:'')+'" placeholder="saldo da semana" style="width:120px"></span>'+
+        '<span class="mono" style="font-size:12px;color:var(--muted)">= '+fmtBR(ecProdPorEquipe(ecBaseSemanal({cota:(eu&&eu.cota)||0,lim:g.lim}),s.eq))+' '+escAttr(s.u)+'/sem × '+Math.max(1,s.eq||1)+' equipe(s) com a equipe livre</span>'+
       '</div>'+
       '<div class="note" style="margin-top:8px">'+
         (outros.length
           ? 'Dividem esta equipe: '+outros.map(function(it){
-              return '<b>'+escAttr(it.sv.n)+'</b> ('+fmtBR(it.cota)+')';
+              return '<b>'+escAttr(it.sv.n)+'</b>'+(it.cota>0?(' (limite próprio '+fmtBR(it.cota)+')'):'');
             }).join(', ')+'. '
           : 'Por enquanto só este serviço está na equipe — o teto só começa a valer de verdade quando o segundo entrar. ')+
-        'Alocado <b>'+fmtBR(g.total)+'</b> de '+fmtBR(g.lim||0)+' '+escAttr(g.un||'')+'/sem'+
-        (sobra===0?'' : (sobra<0?(' — <b style="color:var(--crit)">passa em '+fmtBR(-sobra)+'</b>')
-                               :(' — <b style="color:var(--warn)">sobra '+fmtBR(sobra)+'</b>')))+'. '+
-        'Aumentar a cota de um serviço encolhe a dos outros pra caber. '+
+        'O teto de <b>'+fmtBR(g.lim||0)+' '+escAttr(g.un||'')+'/sem</b> é da equipe inteira, semana a semana: '+
+        'quem entra primeiro na semana usa a capacidade, e o seguinte pega o <b>saldo</b>. '+
+        'Deixe o limite próprio em branco pra este serviço usar o que sobrar. '+
         'Produtividade por equipe e aumentos por lote não valem enquanto o serviço está aqui: furariam o teto.</div>'+
       ((chk&&chk.acima.length)
         ? '<div class="note" style="margin-top:6px;border-left:3px solid var(--crit);padding-left:8px">'+
@@ -6675,11 +6777,11 @@
         if(campo==='nome')g.nome=inp.value.trim()||g.nome;
         else if(campo==='lim'){
           g.lim=Math.max(0,pnum(inp.value)||0);
-          if(g.lim>0&&g.total>g.lim&&g.total>0){
-            var f=g.lim/g.total;
-            g.itens.forEach(function(it){ it.cota=Math.floor(it.cota*f); });
-            toast('Cotas reduzidas proporcionalmente para caber em '+fmtBR(g.lim)+'.');
-          }
+          /* Limite próprio maior que o teto novo não quer dizer nada: ninguém faz mais que a
+           * equipe inteira. Corta só quem passou, sem mexer em quem já cabia. */
+          var cortou=0;
+          g.itens.forEach(function(it){ if(g.lim>0&&it.cota>g.lim){ it.cota=g.lim; cortou++; } });
+          if(cortou)toast(cortou+' limite(s) próprio(s) cortado(s) no teto de '+fmtBR(g.lim)+'.');
         }
         else if(campo==='cota')ecAjustaCota(g,si,inp.value);
         ecGrava(g); go('cad-serv');
@@ -6703,11 +6805,11 @@
           g.lim=Math.max(0,pnum(inp.value)||0);
           /* Teto menor do que o já repartido: encolhe as cotas na mesma proporção, senão a
            * tela mostraria um limite que o cronograma não cumpre. */
-          if(g.lim>0&&g.total>g.lim&&g.total>0){
-            var f=g.lim/g.total;
-            g.itens.forEach(function(it){ it.cota=Math.floor(it.cota*f); });
-            toast('Cotas reduzidas proporcionalmente para caber em '+fmtBR(g.lim)+'.');
-          }
+          /* Limite próprio maior que o teto novo não quer dizer nada: ninguém faz mais que a
+           * equipe inteira. Corta só quem passou, sem mexer em quem já cabia. */
+          var cortou=0;
+          g.itens.forEach(function(it){ if(g.lim>0&&it.cota>g.lim){ it.cota=g.lim; cortou++; } });
+          if(cortou)toast(cortou+' limite(s) próprio(s) cortado(s) no teto de '+fmtBR(g.lim)+'.');
         }
         if(EC_DRAFT&&EC_DRAFT.g===g.g){ EC_DRAFT.nome=g.nome; EC_DRAFT.un=g.un; EC_DRAFT.lim=g.lim; }
         ecGrava(g); go('cad-equipes');
@@ -6743,9 +6845,7 @@
     document.querySelectorAll('[data-ecsobra]').forEach(function(b){
       b.addEventListener('click',function(){
         var g=ecGrupo(b.getAttribute('data-ecsobra')); if(!g||!g.itens.length)return;
-        var sobra=Math.floor((+g.lim||0)-g.total);
-        if(sobra<=0){ toast('O teto já está todo repartido.'); return; }
-        g.itens[0].cota=g.itens[0].cota+sobra;
+        g.itens.forEach(function(it){ it.cota=0; });
         ecGrava(g); go('cad-equipes');
       });
     });
@@ -6765,24 +6865,22 @@
     var un=g.un||'un';
     var linhas=SERV.map(function(sv,si){
       var it=mem[si], outro=ecDe(sv), noOutro=!!(outro&&outro.g!==g.g);
-      var porEq=it?ecProdPorEquipe(it.cota,sv.eq):0;
+      var base=it?ecBaseSemanal({cota:it.cota,lim:g.lim}):0;
+      var porEq=it?ecProdPorEquipe(base,sv.eq):0;
       return '<tr'+(noOutro?' style="opacity:.45"':'')+'>'+
         '<td style="width:30px"><input type="checkbox" data-ecsvc="'+escAttr(g.g)+'" data-si="'+si+'"'+(it?' checked':'')+(noOutro?' disabled':'')+'></td>'+
         '<td><span class="swatch" style="background:'+svcColor(sv)+'"></span>'+escAttr(sv.n)+
           (noOutro?' <span class="note">— já está em "'+escAttr(outro.nome)+'"</span>':'')+
-          /* Cota zero é produtividade zero, e serviço com produtividade zero não entra no
-           * cronograma. Some da matriz inteira sem dizer por quê — então a tela diz. */
-          ((it&&it.cota<=0)?' <b style="color:var(--crit);font-size:11.5px">— sem cota: fica fora do cronograma</b>':'')+'</td>'+
+          '</td>'+
         '<td class="r mono">'+escAttr(sv.u)+'</td>'+
         '<td class="r mono">'+(sv.eq||1)+'</td>'+
         '<td class="r">'+(it
-          ? '<input class="einp" type="number" min="0" step="1" data-eccota="'+escAttr(g.g)+'" data-si="'+si+'" value="'+(it.cota||0)+'" style="width:96px;text-align:right">'
+          ? '<input class="einp" type="number" min="0" step="1" data-eccota="'+escAttr(g.g)+'" data-si="'+si+'" value="'+(it.cota>0?it.cota:'')+'" placeholder="saldo" style="width:96px;text-align:right">'
           : '<span class="note">—</span>')+'</td>'+
         '<td class="r mono">'+(it?(fmtBR(porEq)+' × '+(sv.eq||1)):'')+'</td>'+
       '</tr>';
     }).join('');
-    var sobra=(+g.lim||0)-g.total;
-    var corSobra=(sobra===0)?'var(--good)':(sobra<0?'var(--crit)':'var(--warn)');
+    var comLimite=0; g.itens.forEach(function(it){ if(it.cota>0)comLimite++; });
     var chk=g.itens.length?ecSemanal(g):null;
     var aviso='';
     if(chk&&g.lim>0){
@@ -6810,13 +6908,14 @@
       '</div>'+
       '<div class="tbl-wrap" style="margin-top:10px"><table class="edtbl" style="font-size:12.5px">'+
         '<thead><tr><th></th><th>Serviço</th><th class="r">Unid.</th><th class="r">Equipes</th>'+
-        '<th class="r">Cota semanal</th><th class="r" title="O que cada equipe do serviço faz por semana">Por equipe</th></tr></thead>'+
+        '<th class="r" title="Em branco: o serviço usa o que sobrar da semana. Com número: no máximo isso por semana, deste serviço.">Limite próprio</th>'+
+        '<th class="r" title="O que cada equipe do serviço faz por semana quando a equipe está livre">Por equipe</th></tr></thead>'+
         '<tbody>'+linhas+'</tbody></table></div>'+
       '<div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-top:8px">'+
-        '<span class="mono" style="font-size:12.5px">Alocado <b>'+fmtBR(g.total)+'</b> de '+fmtBR(g.lim||0)+' '+escAttr(un)+'/sem'+
-        ' — <b style="color:'+corSobra+'">'+(sobra<0?'passa em '+fmtBR(-sobra):'sobra '+fmtBR(sobra))+'</b></span>'+
-        '<button class="btn" style="padding:4px 10px" data-ecdist="'+escAttr(g.g)+'">Dividir o teto igualmente</button>'+
-        '<button class="btn" style="padding:4px 10px" data-ecsobra="'+escAttr(g.g)+'" title="Joga o que sobra do teto no primeiro serviço marcado">Usar a sobra</button>'+
+        '<span class="mono" style="font-size:12.5px">Teto da equipe: <b>'+fmtBR(g.lim||0)+' '+escAttr(un)+'/sem</b>'+
+        (comLimite?(' · '+comLimite+' serviço(s) com limite próprio'):' · todos pegam o saldo da semana')+'</span>'+
+        '<button class="btn" style="padding:4px 10px" data-ecdist="'+escAttr(g.g)+'" title="Escreve um limite próprio igual pra cada serviço">Dividir o teto igualmente</button>'+
+        (comLimite?'<button class="btn" style="padding:4px 10px" data-ecsobra="'+escAttr(g.g)+'" title="Volta todo mundo a pegar o que sobrar da semana">Tirar os limites</button>':'')+
       '</div>'+
       ((+g.lim>0)?'':'<div class="note" style="margin-top:8px;border-left:3px solid var(--crit);padding-left:8px">'+
         'Sem <b>limite semanal</b> não há o que repartir, e os serviços ficam com cota zero — fora do cronograma. '+
@@ -6835,10 +6934,12 @@
         '<h3 style="margin:2px 0 0">Um time, vários serviços, um teto semanal</h3></div>'+
         '<button class="btn primary" id="ecNovo">+ Nova equipe compartilhada</button></div>'+
       corpo+
-      '<div class="note" style="margin-top:10px">A <b>cota</b> de cada serviço vira a produtividade dele no cronograma '+
-      '(cota ÷ nº de equipes do serviço), então a soma do conjunto nunca passa do teto no cálculo automático. '+
-      'A soma das cotas é travada no limite: ao aumentar a de um serviço, a dos outros encolhe pra caber. '+
-      'A cota <b>não</b> se remaneja sozinha — se um dos serviços termina, a folga é sua para redistribuir aqui. '+
+      '<div class="note" style="margin-top:10px">O <b>teto</b> é da equipe, e vale semana a semana: cada serviço pega '+
+      'o que ainda sobra da semana, na ordem em que o cronograma é montado (no desenho à mão, a ordem em que você desenha). '+
+      'Se só um serviço está rodando numa semana, ele usa a equipe inteira; entrando o segundo, ele pega o saldo. '+
+      'Não há proporção a definir de véspera — repartir no cadastro era adivinhar o que só o cronograma decide. '+
+      'O <b>limite próprio</b> é opcional: um número ali é um teto só daquele serviço (<i>no máximo tanto por semana</i>); '+
+      'em branco, ele usa o saldo. '+
       'Dá para fazer tudo isto também de dentro do serviço, em <b>Cadastros → Serviços → ▸</b>. '+
       'Enquanto um serviço está numa equipe compartilhada, a produtividade dele em <b>Serviços</b> fica travada, '+
       'e produtividade por equipe e aumentos por lote não valem para ele (furariam o teto).</div></div>';
@@ -17912,7 +18013,10 @@
    *  automático: só as semanas presentes aqui saem dele (consomem exatamente o que foi
    *  digitado e a semana inteira), e o que sobra se distribui pelas outras como sempre.
    *  Semana lançada com 0 é parada de propósito — o bloco atravessa ela sem produzir. */
-  function packSegment(startPos,weeksNeeded,prod,qty,periods,cache,fixedDuration,svcId,fixas){
+  /** tetoSem (opcional) = function(semana) devolvendo QUANTO ainda cabe naquela semana. É por
+   *  ele que a equipe compartilhada funciona: a equipe é a mesma, então o que um serviço já
+   *  gastou na semana não está mais lá para o outro. Semana cheia empurra para a seguinte. */
+  function packSegment(startPos,weeksNeeded,prod,qty,periods,cache,fixedDuration,svcId,fixas,tetoSem){
     if(fixedDuration>0){
       var endPos0=startPos+fixedDuration;
       var start0=Math.floor(startPos+1e-9)+1, end0=Math.max(start0,Math.ceil(endPos0-1e-9));
@@ -17947,11 +18051,17 @@
       var wqF=[]; for(var wwF=iniF;wwF<=fimF;wwF++)wqF.push(perF[wwF]||0);
       return {start:iniF,end:fimF,duration:fimF-iniF+1,endPos:posF,wq:wqF};
     }
-    var pos=startPos, remaining=weeksNeeded, perWeek={}, guard=0;
+    var pos=startPos, remaining=weeksNeeded, perWeek={}, guard=0, iniPos=null;
     while(remaining>1e-9&&guard++<20000){
       var wk=Math.floor(pos+1e-9)+1, avail=wk-pos, f=weekFactor(wk,periods,cache,svcId);
       if(f<=0){ pos=wk; continue; }
       var capacity=avail*f;
+      if(tetoSem){
+        var sobraSem=tetoSem(wk);
+        if(!(sobraSem>1e-9)){ pos=wk; continue; }          // a semana já foi toda consumida
+        if(sobraSem<capacity*prod-1e-9)capacity=sobraSem/prod;
+      }
+      if(iniPos==null&&capacity>1e-9)iniPos=pos;
       if(capacity>=remaining-1e-9){
         perWeek[wk]=(perWeek[wk]||0)+remaining*prod;
         pos+=remaining/f; remaining=0;
@@ -17962,7 +18072,14 @@
     }
     var endPos=pos, start=Math.floor(startPos+1e-9)+1, end=Math.max(start,Math.ceil(endPos-1e-9));
     var wq=[]; for(var w=start;w<=end;w++)wq.push(perWeek[w]||0);
-    return {start:start,end:end,duration:end-start+1,endPos:endPos,wq:wq};
+    /* Semana em que a frente não produziu nada — chuva que parou tudo, ou equipe compartilhada
+     * já tomada pelo outro serviço — não é começo de bloco. Desenhar o bloco a partir dela
+     * mostra a frente ocupando semanas em que ela não fez nada, e a equipe aparece presa onde
+     * estava livre. */
+    while(wq.length>1&&!(wq[0]>1e-9)){ wq.shift(); start++; }
+    end=start+wq.length-1;
+    return {start:start,end:end,duration:wq.length,endPos:endPos,
+            iniPos:(iniPos!=null?iniPos:startPos),wq:wq};
   }
   /* ================= Cronograma de REFERÊNCIA =================
    * Uma vez congelada, a linha de base é o previsto do app inteiro: matriz, Curva S, histograma,
@@ -18091,6 +18208,7 @@
   }
   function buildScheduleCalc(){
     var segs=[], startByKey={}, endByKey={};
+    ecPoolZera();   // o saldo das equipes compartilhadas é desta montagem, não da anterior
     // No modo manual o cronograma é SÓ o que foi desenhado: lote sem colocação não entra na
     // fila automática, senão o app voltaria a preencher sozinho o que o usuário deixou de fora.
     var MANUAL=tcManual();
@@ -18129,6 +18247,10 @@
     order.forEach(function(si){
       var s=SERV[si], teams=s.eq, prod=pnum(s.p), hex=svcColor(s);
       if(teams<=0||prod<=0)return;
+      /* Equipe compartilhada: o que este serviço pode fazer numa semana é o que sobrou dela
+       * naquela semana. Os serviços entram na ordem do cadastro, e quem vem depois pega o
+       * saldo — é a mesma equipe, não dá pra os dois usarem a semana inteira. */
+      var tetoW=ecTetoFn(s,periods,wfCache);
       var noInt=!!(s.cfg&&s.cfg.noInterruption);
       // Sequência manual: a ordem definida em "Lotes e sequência de execução por equipe" manda.
       // Sem isso, com "sem paralisações" (ou fila dinâmica) o app reordena sozinho os lotes pra
@@ -18161,7 +18283,7 @@
           var startPos=Math.max(c.ready,teamPos);
           var fixedDur=(o&&o.duration>0)?o.duration:undefined;
           var qty=c.qtyOverride!=null?c.qtyOverride:QTY[c.li][si];
-          var packed=packSegment(startPos,qty/effProd,effProd,qty,periods,wfCache,fixedDur,s.id);
+          var packed=packSegment(startPos,qty/effProd,effProd,qty,periods,wfCache,fixedDur,s.id,undefined,tetoW);
           var dist=lastLi==null?0:Math.abs(c.li-lastLi);
           if(!best||packed.endPos<best.endPos-1e-9||(Math.abs(packed.endPos-best.endPos)<1e-9&&(dist<best.dist-1e-9||(Math.abs(dist-best.dist)<1e-9&&c.seq<best.seq)))){
             best={idx:i,packed:packed,dist:dist,li:c.li,qty:qty,endPos:packed.endPos};
@@ -18231,7 +18353,7 @@
           var startPos=Math.max(p.startWeek-1,tPos,pisoNaoAntes(s,p.li)-1);
           // o aumento vale por lote, entao a produtividade e calculada aqui dentro
           var effProd=prodDaEquipe(s,teamProds,prod,t2,p.li);
-          var packed=packSegment(startPos,p.qty/effProd,effProd,p.qty,periods,wfCache,undefined,s.id,p.fix);
+          var packed=packSegment(startPos,p.qty/effProd,effProd,p.qty,periods,wfCache,undefined,s.id,p.fix,tetoW);
           segs.push({li:p.li,si:si,team:t2,teams:teams,start:packed.start,dur:packed.duration,qty:p.qty,wq:packed.wq,
             color:teamColor(hex,t2,Math.max(1,teams)),name:s.n,adjusted:true,pinned:true});
           if(!loteRange[p.li])loteRange[p.li]={min:Infinity,max:-Infinity};
@@ -18344,7 +18466,7 @@
               var effProd=(o&&o.productivity>0)?o.productivity:prodDaEquipe(s,teamProds,prod,team,li);
               var startPos=Math.max(item.ready,tPos);
               var fixedDur=(o&&o.duration>0)?o.duration:undefined;
-              var packed=packSegment(startPos,qty/effProd,effProd,qty,periods,wfCache,fixedDur,s.id);
+              var packed=packSegment(startPos,qty/effProd,effProd,qty,periods,wfCache,fixedDur,s.id,undefined,tetoW);
               segs.push({li:li,si:si,team:team,teams:teams,start:packed.start,dur:packed.duration,qty:qty,wq:packed.wq,
                 color:teamColor(hex,team,Math.max(1,teams)),name:s.n,adjusted:!!(ovrKey(li,si)&&ADJ_PENDING[ovrKey(li,si)])});
               tPos=packed.endPos;
@@ -18352,6 +18474,9 @@
           }
         });
       }
+      /* O que este serviço gastou da equipe compartilhada sai do saldo das semanas — é isso
+       * que faz o próximo serviço da mesma equipe pegar só o que sobrou. */
+      if(tetoW)segs.forEach(function(sg){ if(sg.si===si)ecPoolUsa(s,sg.start,sg.wq); });
       // Reconcilia início/fim do lote (pra predecessoras) considerando TODAS as equipes que
       // trabalharam nele, no caso de lote dividido entre mais de uma equipe.
       LOTS.forEach(function(l,li){
