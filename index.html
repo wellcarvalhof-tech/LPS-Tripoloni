@@ -3285,7 +3285,13 @@
     var mc=cap.chave&&macroAtivo(cap.chave)?macroCfg(cap.chave):null;
     var porEquipe=1, alvo='';
     var crew=[];
-    if(mc){ alvo=cap.nome; crew=(mc.crew||[]).map(function(c){ return {id:c.resourceId,q:+c.qty||0,tot:+c.qty||0}; }); }
+    if(mc){
+      alvo=cap.nome;
+      if(macroPorEquipe(cap.chave)){
+        try{ porEquipe=Math.max(1,(computeHistogramVivo().picoEquipesMacro||{})[cap.chave]||1); }catch(e){ porEquipe=1; }
+      }
+      crew=(mc.crew||[]).map(function(c){ return {id:c.resourceId,q:+c.qty||0,tot:(+c.qty||0)*porEquipe}; });
+    }
     else if(saldos.length){
       var s=SERV[saldos[0].si]; alvo=s.n; porEquipe=+s.eq||1;
       crew=((s.cfg&&s.cfg.crew)||[]).map(function(c){ return {id:c.resourceId,q:+c.qtyPerTeam||0,tot:(+c.qtyPerTeam||0)*porEquipe}; });
@@ -3323,7 +3329,8 @@
       'Monte a equipe típica em Histograma → Equipe típica para este capítulo entrar na apresentação.',
       {sz:1300,cor:PXC.fraca});
     corpo+=pxTexto(id++,PXG.esqX,PX_H-pxCm(1.5),pxCm(31.19),pxCm(0.7),
-      mc?'Equipe dimensionada por macrofluxo: fica mobilizada do começo do primeiro serviço ao fim do último.'
+      mc?(macroPorEquipe(cap.chave)?'Equipe dimensionada por macrofluxo: composição de uma equipe × equipes ativas no Tempo-Caminho (total no pico).'
+          :'Equipe dimensionada por macrofluxo: fica mobilizada do começo do primeiro serviço ao fim do último.')
         :'Equipe típica do serviço de maior saldo, multiplicada pelo número de equipes do cronograma.',
       {sz:950,cor:PXC.cinza});
     d.add(corpo,[]);
@@ -7534,6 +7541,14 @@
     return c;
   }
   function macroAtivo(m){ var c=EQUIPE_MACRO[m]; return !!(c&&c.ativo&&Array.isArray(c.crew)); }
+  /** A quantidade da equipe do macro é POR EQUIPE ATIVA (multiplica pelas equipes trabalhando
+   *  no Tempo-Caminho, semana a semana) ou FIXA no período? Macrofluxo nasce por equipe;
+   *  macro-grupo continua fixo, como sempre foi — a escolha fica gravada e dá pra trocar. */
+  function macroPorEquipe(m){
+    var c=EQUIPE_MACRO[m];
+    if(c&&c.porEquipe!=null)return !!c.porEquipe;
+    return macroEhEap(m);
+  }
   /** O serviço está sob um macro-grupo ligado? Então a equipe típica dele não conta. */
   /** O macro LIGADO que responde por este serviço (macro-grupo primeiro, macrofluxo depois),
    *  ou ''. É ele que faz a equipe própria do serviço parar de contar. */
@@ -7567,6 +7582,7 @@
       if(c&&(c.ativo||(c.crew&&c.crew.length))){
         limpo[m]={ativo:!!c.ativo,crew:(c.crew||[]).slice()};
         if(c.eqPadrao)limpo[m].eqPadrao=c.eqPadrao;   // de qual equipe padrão veio
+        if(c.porEquipe!=null)limpo[m].porEquipe=!!c.porEquipe;
       }
     });
     try{
@@ -8335,10 +8351,12 @@
         macrosConflitantes(eqMacro,s).forEach(function(k){ if(conflitos.indexOf(k)<0)conflitos.push(k); });
       });
       var jan=(hist.janelaMacro||{})[eqMacro];
+      var mPorEq=macroPorEquipe(eqMacro), mPico=(hist.picoEquipesMacro||{})[eqMacro]||0;
       var mRows=mCrew.map(function(item){
         var r=RECURSOS.filter(function(x){return x.id===item.resourceId;})[0]; if(!r)return '';
         return '<tr><td>'+escAttr(r.n)+'</td><td class="note">'+(r.tipo==='funcao'?'Função':'Equipamento')+'</td>'+
-          '<td><input class="einp" type="number" step="0.5" min="0" data-mcrewres="'+escAttr(r.id)+'" value="'+(+item.qty||0)+'" style="width:80px"></td>'+
+          '<td><input class="einp" type="number" step="0.1" min="0" data-mcrewres="'+escAttr(r.id)+'" value="'+(+item.qty||0)+'" style="width:80px"></td>'+
+          (mPorEq?('<td class="r mono">'+fmtBR((+item.qty||0)*mPico)+'</td>'):'')+
           janelaTds('mcrewjan',r.id,item,twEq)+
           '<td><button class="iconbtn" data-mcrewdel="'+escAttr(r.id)+'">✕</button></td></tr>';
       }).join('');
@@ -8350,7 +8368,13 @@
         '<div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:10px">'+equipeSel+
           '<label class="lotchip'+(mc.ativo?' on':' other')+'" style="cursor:pointer">'+
             '<input type="checkbox" id="macroAtivo"'+(mc.ativo?' checked':'')+'>Dimensionar '+escAttr(macroRotulo(eqMacro))+' por '+macroTipoTxt(eqMacro)+'</label>'+
-          '<span class="note">'+svcsDoMacro.length+' serviço(s) no grupo · total mobilizado: <b style="color:var(--ink)">'+
+          '<select class="esel" id="macroPorEquipe" title="Como a quantidade abaixo entra no histograma">'+
+            '<option value="1"'+(mPorEq?' selected':'')+'>Quantidade por equipe × equipes ativas no Tempo-Caminho</option>'+
+            '<option value="0"'+(mPorEq?'':' selected')+'>Quantidade fixa no período todo</option>'+
+          '</select>'+
+          '<span class="note">'+svcsDoMacro.length+' serviço(s) no grupo'+
+            (mPorEq?(' · pico de equipes ativas: <b style="color:var(--ink)">'+fmtBR(mPico)+'</b>'):'')+
+            ' · total mobilizado'+(mPorEq?' no pico':'')+': <b style="color:var(--ink)">'+
             fmtBR((hist.totalByMacro||{})[eqMacro]||0)+'</b></span>'+
         '</div>'+
         (SEM_COL_EQMACRO?'<div class="banner" style="margin-bottom:8px;border-color:var(--crit)">A coluna <b>equipe_macro</b> ainda não existe no banco. Rode <b>sql/36_equipe_macro.sql</b> no Supabase pra poder salvar.</div>':'')+
@@ -8365,10 +8389,14 @@
           : (mc.ativo
             ? ('<div class="note" style="margin-bottom:8px">A equipe abaixo responde por <b>'+svcsDoMacro.map(function(s){return escAttr(s.n);}).join(', ')+'</b>'+
                (jan?(' e fica mobilizada de <b>'+rotSem(mondayOf(jan.ini))+'</b> a <b>'+rotSem(mondayOf(jan.fim))+'</b>'):'')+
+               (mPorEq?('. A quantidade é de <b>uma equipe</b> e entra no histograma multiplicada, semana a semana, pelas equipes trabalhando nesses serviços no Tempo-Caminho '+
+                 '(somando todos os serviços; equipe compartilhada conta uma vez; semana de vão entre serviços mantém o número da semana anterior)'):'')+
                '. A equipe típica desses serviços <b>deixou de contar</b> — o que estiver cadastrada lá continua guardado, só não entra no histograma enquanto isto estiver ligado.</div>')
             : ('<div class="note" style="margin-bottom:8px">Ligue a chave acima pra esta equipe entrar no histograma. Enquanto estiver desligada, cada serviço d'+(macroEhEap(eqMacro)?'o macrofluxo':'o grupo')+' continua contando a equipe típica dele.</div>')))+
         (!mCrew.length?'<div class="note">Nenhum recurso nesta equipe de macro-grupo ainda. Busque abaixo pra adicionar.</div>':
-          '<div class="tbl-wrap"><table class="edtbl"><thead><tr><th>Recurso</th><th>Tipo</th><th>Quantidade</th>'+JANELA_TH+'<th></th></tr></thead><tbody>'+mRows+'</tbody></table></div>')+
+          '<div class="tbl-wrap"><table class="edtbl"><thead><tr><th>Recurso</th><th>Tipo</th><th>'+(mPorEq?'Qtd. por equipe':'Quantidade')+'</th>'+
+            (mPorEq?('<th class="r" title="Quantidade por equipe × maior número de equipes ativas numa semana">No pico ('+fmtBR(mPico)+' equipe'+(mPico===1?'':'s')+')</th>'):'')+
+            JANELA_TH+'<th></th></tr></thead><tbody>'+mRows+'</tbody></table></div>')+
         (RECURSOS.length?(
           '<div style="display:flex;gap:20px;flex-wrap:wrap;margin-top:10px;padding-top:10px;border-top:1px dashed var(--line)">'+
             '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">'+
@@ -16140,6 +16168,12 @@
         macroCfg(HIST_MACRO).ativo=mAtivo.checked;
         macroDirty(); go('cr-hist');
       });
+      var mPorEqSel=document.getElementById('macroPorEquipe');
+      if(mPorEqSel)mPorEqSel.addEventListener('change',function(){
+        if(!HIST_MACRO)return;
+        macroCfg(HIST_MACRO).porEquipe=(mPorEqSel.value==='1');
+        macroDirty(); go('cr-hist');
+      });
       document.querySelectorAll('[data-mcrewres]').forEach(function(inp){
         inp.addEventListener('change',function(){
           saveMacroCrewQty(HIST_MACRO,inp.getAttribute('data-mcrewres'),Math.max(0,parseFloat(inp.value)||0));
@@ -20155,10 +20189,11 @@
     segs.forEach(function(sg){
       if(!sg.dur)return;
       var k=sg.si+'::'+sg.team;
-      var cur=ocupaByTeam[k]||(ocupaByTeam[k]={si:sg.si,w:{}});
+      var cur=ocupaByTeam[k]||(ocupaByTeam[k]={si:sg.si,team:sg.team,w:{}});
       for(var w=sg.start;w<=sg.start+sg.dur-1;w++)cur.w[w]=true;
     });
     var continuo=(modo||HIST_MODO)==='continuo';
+    var porEquipe=[];   // [{si,team,sem:[semanas de calendário em que a equipe está mobilizada]}]
     Object.keys(ocupaByTeam).forEach(function(k){
       var eq=ocupaByTeam[k], marcas=[];
       Object.keys(eq.w).forEach(function(w){ var c=calIdx[+w]; if(c)marcas.push(c); });
@@ -20177,8 +20212,9 @@
         if(preenche)for(var c3=a+1;c3<b;c3++)ativo[c3]=true;
       }
       Object.keys(ativo).forEach(function(c){ if(out[eq.si])out[eq.si][+c-1]+=1; });
+      porEquipe.push({si:eq.si,team:eq.team,sem:Object.keys(ativo).map(Number)});
     });
-    return {teamsByService:out,tw:twCal,isHoliday:isHoliday};
+    return {teamsByService:out,tw:twCal,isHoliday:isHoliday,porEquipe:porEquipe};
   }
   /** Demanda de recursos por semana = equipes ativas do serviço × qtd/equipe cadastrada (direto)
    * + composição de Apoio Administrativo, constante em todas as semanas do cronograma já que
@@ -20216,7 +20252,7 @@
     /* Macro-grupo: permanência do início do PRIMEIRO serviço do grupo ao término do ÚLTIMO.
      * Não é semana a semana — um vão entre dois serviços do grupo não desmobiliza a equipe,
      * que é justamente o motivo de dimensionar por grupo em vez de por serviço. */
-    var totalByMacro={}, totalByMacroResource={}, janelaMacro={};
+    var totalByMacro={}, totalByMacroResource={}, janelaMacro={}, equipesMacro={}, picoEquipesMacro={};
     macrosEmUso().forEach(function(m){
       if(!macroAtivo(m))return;
       var ini=-1, fim=-1;
@@ -20231,16 +20267,38 @@
       });
       janelaMacro[m]=(ini<0)?null:{ini:ini+1,fim:fim+1};
       if(ini<0)return;   // nenhum serviço do grupo no cronograma: não há período pra ocupar
+      /* Por equipe ativa: a equipe típica do macro vale para UMA equipe, e entra multiplicada
+       * pelas equipes que estão trabalhando no Tempo-Caminho naquela semana, somando todos os
+       * serviços do macro. Equipe compartilhada é uma equipe física só: a equipe 2 do conjunto
+       * fazendo dois serviços na mesma semana conta uma vez. Semana de vão dentro do período
+       * (entre o fim de um serviço e o começo do outro) segura o número da semana anterior —
+       * a equipe não desmobiliza no vão, que é o motivo de dimensionar pelo macro. */
+      var mult=[], pico=1, porEq=macroPorEquipe(m);
+      if(porEq){
+        var vistos=[]; for(var w0=0;w0<tw;w0++)vistos.push({});
+        (atbw.porEquipe||[]).forEach(function(eq){
+          var sv=SERV[eq.si]; if(!macroTem(m,sv))return;
+          var ec=ecDe(sv), chave=ec?('g:'+ec.g+'::'+eq.team):(eq.si+'::'+eq.team);
+          eq.sem.forEach(function(c){ if(c>=1&&c<=tw)vistos[c-1][chave]=true; });
+        });
+        var ult=0; pico=0;
+        for(var w1=0;w1<tw;w1++){
+          var n=Object.keys(vistos[w1]).length;
+          if(w1>=ini&&w1<=fim){ if(n>0)ult=n; else n=ult; } else n=0;
+          mult.push(n); if(n>pico)pico=n;
+        }
+      }
+      equipesMacro[m]=porEq?mult:null; picoEquipesMacro[m]=porEq?pico:1;
       var cfg=macroCfg(m), mTotal=0, perRes={};
       cfg.crew.forEach(function(item){
         if(!byResource[item.resourceId])return;
-        var qty=+item.qty||0;                    // total do grupo, não por equipe
-        perRes[item.resourceId]=(perRes[item.resourceId]||0)+qty;
-        mTotal+=qty;
+        var qty=+item.qty||0;                    // fixa: total do grupo · por equipe: de UMA equipe
+        perRes[item.resourceId]=(perRes[item.resourceId]||0)+qty*pico;
+        mTotal+=qty*pico;
         var j=janelaItem(item,tw);
         var de=Math.max(ini+1,j.ini), ate=Math.min(fim+1,j.fim);
         var arr=byResource[item.resourceId], arrD=byResourceDireto[item.resourceId];
-        for(var i=de;i<=ate&&i<=arr.length;i++){ arr[i-1]+=qty; arrD[i-1]+=qty; }
+        for(var i=de;i<=ate&&i<=arr.length;i++){ var v=porEq?qty*(mult[i-1]||0):qty; arr[i-1]+=v; arrD[i-1]+=v; }
       });
       totalByMacroResource[m]=perRes; totalByMacro[m]=mTotal; grandTotal+=mTotal;
     });
@@ -20286,6 +20344,7 @@
       totalByService:totalByService,totalByServiceResource:totalByServiceResource,
       totalByApoio:totalByApoio,totalByApoioResource:totalByApoioResource,janelaApoio:janelaApoio,
       totalByMacro:totalByMacro,totalByMacroResource:totalByMacroResource,janelaMacro:janelaMacro,
+      equipesMacro:equipesMacro,picoEquipesMacro:picoEquipesMacro,
       peakByResource:peakByResource,grandTotal:grandTotal+grandTotalIndireto,grandTotalDireto:grandTotal,grandTotalIndireto:grandTotalIndireto,tw:tw};
   }
   function saveRecursoField(ri,inp){
@@ -27604,8 +27663,8 @@
       /* No macro a equipe é UMA só para o grupo inteiro, e a quantidade é o total mobilizado —
        * não "por equipe". Por isso a composição do catálogo entra multiplicada pelo número de
        * equipes do padrão: é a mesma gente, contada do jeito que esse cadastro conta. */
-      var c=macroCfg(alvo.chave);
-      c.crew=achados.map(function(x){ return {resourceId:x.id,qty:x.qtd*eqs}; });
+      var c=macroCfg(alvo.chave), fator=macroPorEquipe(alvo.chave)?1:eqs;   // por equipe: o Tempo-Caminho multiplica
+      c.crew=achados.map(function(x){ return {resourceId:x.id,qty:x.qtd*fator}; });
       c.ativo=true; c.eqPadrao=e[0];
       macroDirty();
       return {ok:true,itens:c.crew.length,faltaram:faltaram,equipes:0,macro:macroRotulo(alvo.chave)};
@@ -27700,7 +27759,7 @@
       '<th>Equipe padrão</th><th class="r">Recursos</th><th class="r" title="Quantas equipes a construtora costuma pôr nessa frente">Equipes</th>'+
       '<th>Onde mora nesta obra</th><th>Situação</th><th></th></tr></thead><tbody>'+linhas+'</tbody></table></div>'+
       '<div class="note" style="margin-top:8px">Montar substitui a composição que estiver no alvo. Em serviço, a quantidade é <b>por equipe</b> e o número de equipes do padrão só entra onde o serviço ainda está com 1. '+
-      'Em macrofluxo, a equipe é <b>uma só para o grupo inteiro</b>: a quantidade entra multiplicada pelo número de equipes do padrão, e o macrofluxo é ligado na hora — os serviços dele param de contar equipe própria. '+
+      'Em macrofluxo, a quantidade é <b>de uma equipe</b> e o histograma multiplica pelas equipes ativas no Tempo-Caminho (em macro-grupo de quantidade fixa, entra multiplicada pelo número de equipes do padrão). O macro é ligado na hora — os serviços dele param de contar equipe própria. '+
       'Depois é preciso <b>💾 Salvar alterações</b>.</div>';
   }
   function catEqWire(){
