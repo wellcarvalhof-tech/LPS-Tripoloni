@@ -3805,7 +3805,7 @@
         o.pins.forEach(function(pin){
           if(!(pin.team>0&&pin.startWeek>0))return;
           plano.push({id:id++,li:li,si:si,team:pin.team,ini:pin.startWeek,
-            ord:(pin.ordem!=null?pin.ordem:1e9),fix:pin.fix||null});
+            ord:(pin.ordem!=null?pin.ordem:1e9),fix:pin.fix||null,forca:!!pin.forca});
         });
       });
     });
@@ -3854,6 +3854,7 @@
         if(g)p.pos=g.startPos;     // onde ela começa de fato (sem arredondar: um fio a mais vira uma semana a mais)
         else p.semFatia=true;                               // colocada, mas sem nada a fazer
         if(x.fix&&Object.keys(x.fix).length)p.fix=x.fix;   // semanas lançadas à mão
+        if(x.forca)p.forca=true;                            // posição forçada: não desliza
         return p;
       });
     });
@@ -4123,6 +4124,9 @@
       });
       var cand=itens.map(function(it){
         var prod=ofiProd(s,it.team);
+        /* Forçada: começa onde foi mandada, mesmo com a equipe ocupada — é o "puxar pra semana
+         * anterior". A agenda da equipe não empurra; o excesso aparece como ⚠ na matriz. */
+        if(it.forca)return {it:it,prod:prod,pos:it.ini-1,ate:Infinity,key:it.id,fix:it.fix||null,forca:true};
         var f=folga(posEquipe[it.si+'::'+it.team]||[],it.ini-1);
         return {it:it,prod:prod,pos:f.pos,ate:f.ate,key:it.id,fix:it.fix||null};
       }).filter(function(c){ return c.prod>0; });
@@ -4158,11 +4162,12 @@
         if(!(qty>1e-6)){ zeros.push({li:c.it.li,si:c.it.si,team:c.it.team,id:c.it.id}); return; }
         /* Começa onde a folga da equipe começa — é dali que a fatia foi calculada. */
         var ke=c.it.si+'::'+c.it.team, ocup=posEquipe[ke]||(posEquipe[ke]=[]);
-        var r=ofiEncaixa(ocup,c.pos,qty,c.prod,periods,cache,s.id,c.it.fix,ecTetoFn(s,periods,cache));
+        var r=c.forca?{pos:c.pos,pk:packSegment(c.pos,qty/c.prod,c.prod,qty,periods,cache,undefined,s.id,c.it.fix)}
+                     :ofiEncaixa(ocup,c.pos,qty,c.prod,periods,cache,s.id,c.it.fix,ecTetoFn(s,periods,cache));
         ecPoolUsa(s,r.pk.start,r.pk.wq);
         var iniR=(r.pk.iniPos!=null?Math.max(r.pos,r.pk.iniPos):r.pos);
         ocup.push({a:iniR,b:r.pk.endPos}); ocup.sort(function(x,y){ return x.a-y.a; });
-        out.push({id:c.it.id,li:c.it.li,si:c.it.si,team:c.it.team,qty:qty,pedida:c.it.ini,fix:c.it.fix||null,
+        out.push({id:c.it.id,li:c.it.li,si:c.it.si,team:c.it.team,qty:qty,pedida:c.it.ini,fix:c.it.fix||null,forca:!!c.it.forca,
                 startPos:iniR,start:r.pk.start,dur:r.pk.duration,endPos:r.pk.endPos,wq:r.pk.wq,
                 color:teamColor(svcColor(s),c.it.team,Math.max(1,s.eq||1)),
                 name:s.n,divididoEm:grupos[k].length});
@@ -4279,6 +4284,7 @@
       var ids={}; pend.forEach(function(x){ ids[x.id]=1; });
       OFI.plano.slice().sort(function(a,b){ return a.ini-b.ini; }).forEach(function(it){
         if(!ids[it.id])return;
+        if(it.forca)return;   // forçada à mão: arrumar seria desfazer a decisão de quem montou
         var r=ofiPrimeiraValida(it.li,it.si,it.team,1,it.id);
         if(r.impossivel)return;
         if(r.semana!==it.ini){ it.ini=r.semana; mexeu=true; }
@@ -4340,6 +4346,8 @@
     var outras=ofiEquipesNoLote(liNovo,it.si,id);
     if(liNovo!==it.li&&outras.indexOf(it.team)>=0)
       return {ok:false,msg:teamLabel(sv.n,it.team)+' de '+sv.n+' já está em '+LOTS[liNovo]};
+    /* Bloco forçado vai pra onde foi levado, sem deslizar — continua forçado. */
+    if(it.forca){ it.li=liNovo; it.ini=Math.max(1,semana); return {ok:true}; }
     var q=ofiQtdDaEquipe(liNovo,it.si,outras.concat([it.team]),it.team);
     var r=ofiPrimeiraValida(liNovo,it.si,it.team,semana,id,q);
     if(r.impossivel)return {ok:false,msg:'Não dá pra calcular '+sv.n+' em '+LOTS[liNovo]};
@@ -4577,6 +4585,10 @@
     /* Semanas com produção digitada à mão. A regra continua sendo o rateio automático: só as
      * semanas que estiverem aqui saem dele, e o que sobra se redistribui pelas outras. */
     var fix=Object.assign({},(atual&&atual.fix)||{});
+    /* Forçar: começa na semana escolhida mesmo com a equipe ocupada ou a predecessora sem
+     * terminar. "antes" = quantas semanas ANTES do bloco a lista mostra pra lançar — lançar
+     * numa delas puxa o começo pra lá (e força). */
+    var forca=!!(atual&&atual.forca), antes=0;
     var abreFix=Object.keys(fix).length>0;
 
     var back=document.createElement('div'); back.className='segmenu-backdrop';
@@ -4590,6 +4602,8 @@
         '<label>Serviço<select class="esel" id="ofiSvc">'+svcOpts+'</select></label>'+
         '<label>Equipe<select class="esel" id="ofiTeam"></select></label>'+
         '<div class="note" id="ofiPrev" style="min-height:3.2em"></div>'+
+        '<label style="display:flex;gap:7px;align-items:flex-start;font-size:12.5px;cursor:pointer"><input type="checkbox" id="ofiForca"'+(forca?' checked':'')+' style="margin-top:2px">'+
+          '<span>Forçar na semana escolhida <span class="note" style="margin:0">— não desliza por equipe ocupada nem por predecessora. Aparece ⚠ no bloco da matriz.</span></span></label>'+
         '<div><button type="button" class="btn" id="ofiFixTgl" style="padding:4px 10px;font-size:12px">'+
           (abreFix?'▾':'▸')+' Lançar a produção de semanas específicas</button></div>'+
         '<div id="ofiFixBox"'+(abreFix?'':' style="display:none"')+'></div>'+
@@ -4625,12 +4639,24 @@
       var r=ofiPrimeiraValida(li,si,team,semana,editId,qty);
       if(r.impossivel){ prev.innerHTML='<span style="color:var(--crit)">Sem quantidade neste lote ou sem produtividade cadastrada — não dá pra calcular a duração.</span>'; desenhaFix(null,0,''); return r; }
       var sv=SERV[si], prod=ofiProd(sv,team);
+      /* Semana lançada antes de onde o bloco cairia puxa o começo pra ela; marcar "forçar"
+       * prende o começo na semana escolhida. Nos dois casos a agenda da equipe não empurra. */
+      var semValida=r.semana;
+      var fixWs=Object.keys(fix).map(Number).filter(function(w){ return fix[w]!=null&&fix[w]!==''; });
+      var minFix=fixWs.length?Math.min.apply(null,fixWs):Infinity;
+      r.forcado=forca||minFix<semValida;
+      if(r.forcado)r.semana=Math.max(1,Math.min(forca?semana:semValida,minFix));
       var pk=packSegment(r.semana-1,qty/prod,prod,qty,calRainPeriods(),{},undefined,sv.id,fix);
       var fim=pk.start+pk.duration-1;
       var txt='<b>'+rotSem(mondayOf(pk.start))+'</b> até <b>'+rotSem(mondayOf(fim))+'</b> — '+pk.duration+' semana(s), '+fmtBR(qty)+' '+escAttr(sv.u)+
         (nEq>1?(' <span style="color:var(--warn)">(de '+fmtBR((QTY[li]||[])[si]||0)+' — rateado entre '+nEq+' equipes pela produtividade de cada uma)</span>'):'')+'.';
       var motivos=[];
-      if(r.semana>semana){
+      if(r.forcado&&r.semana<semValida){
+        txt+='<br><span style="color:var(--warn)">⚠ Forçado na '+rotSem(mondayOf(r.semana))+' — o app colocaria na '+rotSem(mondayOf(semValida))+
+          ' (equipe ocupada ou predecessora). A matriz marca o bloco.</span>';
+      } else if(r.forcado){
+        txt+='<br><span class="note" style="margin:0">⚠ Forçado: fica nesta semana mesmo se a equipe ou a predecessora mudarem.</span>';
+      } else if(r.semana>semana){
         if(r.predNomes.length)motivos.push('depende de '+r.predNomes.join(', ')+' neste lote');
         if(r.porEquipe)motivos.push(escAttr(teamLabel(sv.n,team))+' já está ocupada antes');
         txt+='<br><span style="color:var(--warn)">Deslizou da '+rotSem(mondayOf(semana))+' para a '+rotSem(mondayOf(r.semana))+
@@ -4645,21 +4671,23 @@
      *  não fechar, então isso é avisado em vez de impedido. */
     function desenhaFix(pk,qty,un){
       if(!pk){ fixBox.innerHTML='<div class="note">Escolha um serviço com quantidade pra poder lançar semana a semana.</div>'; return; }
-      var linhas='', somaFix=0, nFix=0;
-      for(var i=0;i<pk.duration;i++){
+      var linhas='<div style="margin-bottom:6px"><button type="button" class="btn" id="ofiFixAntes" style="padding:2px 9px;font-size:11.5px" '+
+        'title="Mostra a semana anterior ao bloco pra lançar produção nela — o bloco passa a começar ali (forçado)">＋ semana anterior</button></div>', somaFix=0, nFix=0;
+      for(var i=-antes;i<pk.duration;i++){
+        if(pk.start+i<1)continue;
         var w=pk.start+i, v=fix[w], temV=(v!=null&&v!=='');
         if(temV){ somaFix+=(+v||0); nFix++; }
         linhas+='<div style="display:flex;align-items:center;gap:8px;margin-bottom:4px">'+
           '<span class="mono" style="width:68px;color:var(--muted);font-size:11.5px">'+rotSem(mondayOf(w))+'</span>'+
           '<input class="einp" type="number" min="0" step="any" data-fixw="'+w+'" style="width:96px;text-align:right" '+
-            'value="'+(temV?escAttr(String(v)):'')+'" placeholder="'+fmtBR(Math.round((pk.wq[i]||0)*100)/100)+'">'+
+            'value="'+(temV?escAttr(String(v)):'')+'" placeholder="'+(i<0?'0':fmtBR(Math.round((pk.wq[i]||0)*100)/100))+'">'+
           '<span class="note" style="margin:0;font-size:11px">'+escAttr(un||'')+(temV?'':' · automático')+'</span>'+
           (temV?'<button type="button" class="iconbtn" data-fixdel="'+w+'" title="Voltar esta semana pro automático">✕</button>':'')+
         '</div>';
       }
       /* Semana fixada que o bloco não alcança mais (ele encurtou, ou deslizou). Some da lista
        * acima, então precisa aparecer em algum lugar — senão vira ajuste fantasma. */
-      var fora=Object.keys(fix).filter(function(w){ return +w<pk.start||+w>pk.start+pk.duration-1; });
+      var fora=Object.keys(fix).filter(function(w){ return +w<pk.start-antes||+w>pk.start+pk.duration-1; });
       var sobra=qty-somaFix;
       fixBox.innerHTML=
         '<div class="note" style="margin:0 0 8px">Deixe em branco pra manter o automático. O que você digitar sai do rateio; '+
@@ -4667,7 +4695,7 @@
         linhas+
         (nFix?('<div class="note" style="margin:6px 0 0">Lançado à mão: <b>'+fmtBR(somaFix)+' '+escAttr(un||'')+'</b> em '+nFix+' semana(s). '+
           (sobra>1e-9?('Sobram '+fmtBR(sobra)+' pro automático.')
-           :(sobra<-1e-9?'<span style="color:var(--crit)">Passa '+fmtBR(-sobra)+' do total do bloco — o excedente é cortado na última semana lançada.</span>'
+           :(sobra<-1e-9?'<span style="color:var(--crit)">Passa '+fmtBR(-sobra)+' do total do bloco: esta equipe só tem '+fmtBR(qty)+' '+escAttr(un||'')+' a fazer neste lote, e o excedente é cortado na última semana lançada. Pra produzir acima do limite da equipe, lance até o total do lote — o ⚠ aparece quando a semana passa da produtividade.</span>'
                         :'Fecha o total do bloco.'))+'</div>'):'')+
         (fora.length?('<div class="note" style="margin:6px 0 0;color:var(--warn)">'+fora.length+' semana(s) lançada(s) fora do bloco ('+
           fora.map(function(w){return rotSem(mondayOf(+w));}).join(', ')+') — não valem mais. '+
@@ -4684,6 +4712,8 @@
       });
       var bf=fixBox.querySelector('#ofiFixFora');
       if(bf)bf.addEventListener('click',function(){ fora.forEach(function(w){ delete fix[w]; }); previa(); });
+      var ba=fixBox.querySelector('#ofiFixAntes');
+      if(ba)ba.addEventListener('click',function(){ antes++; previa(); });
     }
     fixTgl.addEventListener('click',function(){
       var aberto=fixBox.style.display!=='none';
@@ -4692,6 +4722,8 @@
     });
     /* Trocar de serviço ou de equipe muda a quantidade e as semanas: o que foi lançado pra
      * outra combinação não vale mais, e manter seria pior do que perder. */
+    var cbForca=back.querySelector('#ofiForca');
+    if(cbForca)cbForca.addEventListener('change',function(){ forca=cbForca.checked; previa(); });
     selSvc.addEventListener('change',function(){ limpaFix(); enchEquipes(); previa(); });
     selTeam.addEventListener('change',function(){ limpaFix(); previa(); });
     back.querySelector('#ofiCancel').addEventListener('click',fecha);
@@ -4708,9 +4740,9 @@
       var fixLimpo=null;
       Object.keys(fix).forEach(function(w){ (fixLimpo||(fixLimpo={}))[w]=fix[w]; });
       if(editId){
-        OFI.plano.forEach(function(x){ if(x.id===editId){ x.si=si; x.team=team; x.ini=r.semana; x.fix=fixLimpo; } });
+        OFI.plano.forEach(function(x){ if(x.id===editId){ x.si=si; x.team=team; x.ini=r.semana; x.fix=fixLimpo; x.forca=!!r.forcado; } });
       } else {
-        OFI.plano.push({id:OFI.prox++,li:li,si:si,team:team,ini:r.semana,ord:OFI.plano.length,fix:fixLimpo});
+        OFI.plano.push({id:OFI.prox++,li:li,si:si,team:team,ini:r.semana,ord:OFI.plano.length,fix:fixLimpo,forca:!!r.forcado});
       }
       fecha(); ofiRedesenha();
     });
@@ -4797,6 +4829,7 @@
           var ex=EXC[sc.sg.si+'::'+sc.sg.team+'::'+w];
           var dicaEx=ex?(' · ⚠ PRODUÇÃO ACIMA DO LIMITE: '+teamLabel(sc.sg.name,sc.sg.team)+' faz '+fmtBR(ex.tot)+' '+((SERV[sc.sg.si]||{}).u||'')+
             ' nesta semana, e o limite cadastrado é '+fmtBR(ex.teto)+' (produtividade × praticabilidade)'):'';
+          if(sc.sg.forca){ dicaEx+=' · ⚠ POSIÇÃO FORÇADA à mão (não desliza por equipe ocupada nem predecessora)'; if(!ex)ex=(sc.isStart?{}:null); }
           return '<div class="tcm-seg'+(ex?' tcm-excede':'')+'" data-ofiedit="'+sc.sg.id+'" style="flex:'+Math.max(sc.qty,1)+' 1 0;background:'+sc.sg.color+';color:'+pickFont(sc.sg.color)+
             (i>0?';border-left:1px dashed rgba(255,255,255,.6)':'')+'" title="'+escAttr(sc.sg.name)+' — '+escAttr(teamLabel(sc.sg.name,sc.sg.team))+escAttr(dicaEx)+' · clique pra mover ou remover">'+
             (ex?'<span class="tcm-alerta so-tela">⚠</span>':'')+
@@ -18971,7 +19004,7 @@
         if(!pins.length)return;
         pinnedLis[li]=true;
         var qtyEachFallback=QTY[li][si]/pins.length;
-        pins.forEach(function(p){ allPins.push({li:li,team:p.team,startWeek:p.startWeek,qty:p.qty>0?p.qty:qtyEachFallback,ordem:(p.ordem!=null?p.ordem:1e9),fix:p.fix||null,
+        pins.forEach(function(p){ allPins.push({li:li,team:p.team,startWeek:p.startWeek,qty:p.qty>0?p.qty:qtyEachFallback,ordem:(p.ordem!=null?p.ordem:1e9),fix:p.fix||null,forca:!!p.forca,
           pos:(p.pos!=null&&isFinite(+p.pos))?+p.pos:null}); });
       });
       // Agrupa por equipe, ordena por semana de início e processa em sequência (posição
@@ -19001,7 +19034,9 @@
         var tPos=0;
         list.forEach(function(p){
           // o piso vale aqui também: é a diferença entre "predecessora" e "não pode acontecer antes de"
-          var startPos=Math.max(posDe(p),tPos,pisoNaoAntes(s,p.li)-1);
+          /* Pino forçado (montagem manual, "forçar na semana") começa onde foi mandado mesmo com a
+           * equipe ocupada — é o mesmo desenho da tela. O "não pode antes de" continua valendo. */
+          var startPos=p.forca?Math.max(posDe(p),pisoNaoAntes(s,p.li)-1):Math.max(posDe(p),tPos,pisoNaoAntes(s,p.li)-1);
           // o aumento vale por lote, entao a produtividade e calculada aqui dentro
           var effProd=prodDaEquipe(s,teamProds,prod,t2,p.li);
           var packed=packSegment(startPos,p.qty/effProd,effProd,p.qty,periods,wfCache,undefined,s.id,p.fix,tetoW);
@@ -19010,7 +19045,7 @@
           if(!loteRange[p.li])loteRange[p.li]={min:Infinity,max:-Infinity};
           loteRange[p.li].min=Math.min(loteRange[p.li].min,packed.start);
           loteRange[p.li].max=Math.max(loteRange[p.li].max,packed.start+packed.duration-1);
-          tPos=packed.endPos;
+          tPos=Math.max(tPos,packed.endPos);
         });
         ocupadoPorPino[t2]=tPos;
       });
