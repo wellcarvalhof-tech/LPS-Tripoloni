@@ -1227,8 +1227,18 @@
     if(r.error)throw r.error;
   }
   var SEM_COL_CRIADOPOR=false;  // true enquanto a migração 37 não rodar
+  /** Carimba no retrato quando e por quem ele foi gravado. Vai dentro do próprio JSON, então
+   *  não depende de migração nem da auditoria: toda gravação de cenário passa por aqui. */
+  function cnCarimba(patch){
+    if(patch&&patch.ajustes_manuais&&typeof patch.ajustes_manuais==='object'){
+      patch.ajustes_manuais.salvoEm=new Date().toISOString();
+      patch.ajustes_manuais.salvoPor=window._MEU_EMAIL||'';
+    }
+    return patch;
+  }
   async function sbCreateCenario(obraId,patch){
     await sbRequireSession();
+    cnCarimba(patch);
     var id=patch.id||newUuid();
     var base=Object.assign({},patch,{id:id,obra_id:obraId});
     /* Quem criou fica gravado na linha: é o que permite depois dizer que a linha de base só
@@ -1247,7 +1257,7 @@
     if(r.error)throw r.error;
     return id;
   }
-  async function sbUpdateCenario(id,patch){ await sbUpdateVerificado('cenarios',id,patch,'o cenário'); }
+  async function sbUpdateCenario(id,patch){ cnCarimba(patch); await sbUpdateVerificado('cenarios',id,patch,'o cenário'); }
   async function sbDeleteCenario(id){
     await sbRequireSession();
     var r=await SB.from('cenarios').delete().eq('id',id);
@@ -8519,10 +8529,54 @@
     }
     return {tw:tw,peak:peak};
   }
+  /* ---- Último salvamento de cada cenário ----
+   * Sem isso não havia como saber qual cenário tinha o trabalho mais recente: alguém salvava,
+   * outro abria um cenário de nome parecido e achava que o trabalho tinha voltado no tempo.
+   * Duas fontes: o carimbo dentro do retrato (gravações a partir de agora) e a auditoria do
+   * banco (vale também pro que foi salvo antes, e pro cronograma da obra). Vale a mais nova. */
+  var CN_SALVO={obra:null,mapa:{},lido:false,carregando:false};
+  function cnSalvoTexto(iso,quem){
+    if(!iso)return '<span class="note">—</span>';
+    var q=String(quem||'').split('@')[0];
+    return '<span class="mono" title="'+escAttr(new Date(iso).toLocaleString('pt-BR')+(quem?(' · '+quem):''))+'">'+escAttr(logQuando(iso))+'</span>'+
+      (q?('<span class="note" style="margin:0 0 0 6px">'+escAttr(q)+'</span>'):'');
+  }
+  function cnSalvoDe(id){
+    var a=CN_SALVO.mapa[id]||null, c=null;
+    if(id!=='__obra'){
+      var cc=CENARIOS.filter(function(x){ return x.id===id; })[0];
+      if(cc&&cc.snap&&cc.snap.salvoEm)c={em:cc.snap.salvoEm,quem:cc.snap.salvoPor};
+    }
+    if(a&&c)return (c.em>a.em)?c:a;
+    return a||c;
+  }
+  function cnSalvoCelula(id){ var x=cnSalvoDe(id); return '<td data-cnsalvo="'+escAttr(id)+'" style="white-space:nowrap">'+cnSalvoTexto(x&&x.em,x&&x.quem)+'</td>'; }
+  async function cnSalvoCarrega(){
+    if(!selectedObra||!SB||CN_SALVO.carregando)return;
+    if(CN_SALVO.obra!==selectedObra.id)CN_SALVO={obra:selectedObra.id,mapa:{},lido:false,carregando:false};
+    CN_SALVO.carregando=true;
+    try{
+      var ids=CENARIOS.map(function(c){ return c.id; });
+      if(ids.length){
+        var r=await SB.from('auditoria').select('registro_id,em,email').eq('obra_id',selectedObra.id)
+          .eq('tabela','cenarios').in('registro_id',ids).order('em',{ascending:false}).limit(400);
+        if(!r.error)(r.data||[]).forEach(function(x){ if(!CN_SALVO.mapa[x.registro_id])CN_SALVO.mapa[x.registro_id]={em:x.em,quem:x.email}; });
+      }
+      var r2=await SB.from('auditoria').select('em,email').eq('obra_id',selectedObra.id)
+        .in('tabela',['obras','servicos','lote_servico','lotes']).order('em',{ascending:false}).limit(1);
+      if(!r2.error&&r2.data&&r2.data[0])CN_SALVO.mapa.__obra={em:r2.data[0].em,quem:r2.data[0].email};
+    }catch(e){}
+    CN_SALVO.lido=true; CN_SALVO.carregando=false;
+    document.querySelectorAll('[data-cnsalvo]').forEach(function(td){
+      var x=cnSalvoDe(td.getAttribute('data-cnsalvo'));
+      td.innerHTML=cnSalvoTexto(x&&x.em,x&&x.quem);
+    });
+  }
   VIEWS['cr-cenarios']=function(){
     var liveStats=scenarioStats(null);
     var editingLive=!ACTIVE_CENARIO;
     var liveRow='<tr style="background:var(--elev)'+(editingLive?';outline:2px solid var(--accent);outline-offset:-2px':'')+'"><td><b>Cronograma atual (ao vivo)</b></td><td><span class="pill '+(editingLive?'warn':'mut')+'">'+(editingLive?'✏ editando agora':'salvo')+'</span></td>'+
+      cnSalvoCelula('__obra')+
       '<td class="r mono">'+liveStats.tw+' sem</td><td class="r mono">'+liveStats.peak+' equipes</td>'+
       '<td style="display:flex;gap:6px;flex-wrap:wrap">'+(ACTIVE_CENARIO?'<button class="btn" id="cnBackLive">↩ Voltar a editar aqui</button>':'<button class="btn primary" id="cnLiveBase">❄ Gerar linha de base</button>')+'</td></tr>';
     var rows=CENARIOS.slice().sort(function(a,b){return (a.ordem||0)-(b.ordem||0);}).map(function(c){
@@ -8539,12 +8593,12 @@
         (podeApagarCenario(c)
           ?('<button class="iconbtn" data-cndel="'+c.id+'" title="Apagar '+(c.tipo==='baseline'?('a linha de base '+escAttr(c.revisao||'')):'este cenário')+'">✕</button>')
           :('<button class="iconbtn" disabled title="'+escAttr(motivoNaoApaga(c))+'" style="opacity:.4;cursor:not-allowed">✕</button>'));
-      return '<tr'+(isActive?' style="outline:2px solid var(--accent);outline-offset:-2px"':'')+'><td><b>'+c.nome+'</b></td><td>'+estado+'</td><td class="r mono">'+st.tw+' sem</td><td class="r mono">'+st.peak+' equipes</td><td style="display:flex;gap:6px;flex-wrap:wrap">'+acoes+'</td></tr>';
+      return '<tr'+(isActive?' style="outline:2px solid var(--accent);outline-offset:-2px"':'')+'><td><b>'+c.nome+'</b></td><td>'+estado+'</td>'+cnSalvoCelula(c.id)+'<td class="r mono">'+st.tw+' sem</td><td class="r mono">'+st.peak+' equipes</td><td style="display:flex;gap:6px;flex-wrap:wrap">'+acoes+'</td></tr>';
     }).join('');
     return head('Cenários','Salve alternativas completas (calendário, chuvas, produtividade, número de equipes e ajustes manuais), compare prazo e pico de recursos, e gere linhas de base (REV00, REV01...) ao longo da obra.',impBtn()+'<button class="btn primary" id="cnNovo">+ Cenário</button>')+
     (ACTIVE_CENARIO?('<div class="banner" style="margin-bottom:14px;background:var(--accent-soft);border-color:var(--accent)">Você está editando o cenário <b>"'+escAttr(ACTIVE_CENARIO.nome)+'"</b> — mexa no Calendário, nos Serviços ou no Tempo-Caminho à vontade, e volte aqui pra salvar ou trocar de cenário.'+
       botaoDuplicarAtualHTML()+'</div>'):'')+
-    '<div class="card" style="margin-bottom:14px"><div class="note" style="margin-bottom:8px">Um cenário guarda uma cópia completa: calendário/chuvas, produtividade e nº de equipes de cada serviço, e os ajustes manuais do Tempo-Caminho. "Carregar" abre o cenário pra edição (Calendário, Serviços, Tempo-Caminho). "Duplicar" cria uma cópia independente. A linha destacada mostra o que está aberto no editor agora.</div><div class="tbl-wrap"><table class="edtbl"><thead><tr><th>Cenário</th><th>Estado</th><th class="r">Prazo</th><th class="r">Pico simultâneo</th><th></th></tr></thead><tbody>'+
+    '<div class="card" style="margin-bottom:14px"><div class="note" style="margin-bottom:8px">Um cenário guarda uma cópia completa: calendário/chuvas, produtividade e nº de equipes de cada serviço, e os ajustes manuais do Tempo-Caminho. "Carregar" abre o cenário pra edição (Calendário, Serviços, Tempo-Caminho). "Duplicar" cria uma cópia independente. A linha destacada mostra o que está aberto no editor agora.</div><div class="tbl-wrap"><table class="edtbl"><thead><tr><th>Cenário</th><th>Estado</th><th title="Quando o cenário foi gravado pela última vez, e por quem. Na linha do cronograma ao vivo: a última alteração gravada na obra (ajustes, serviços, lotes ou quantidades).">Último salvamento</th><th class="r">Prazo</th><th class="r">Pico simultâneo</th><th></th></tr></thead><tbody>'+
       liveRow+rows+'</tbody></table></div>'+
       (CENARIOS.length?'':'<div class="note" style="margin-top:8px">Nenhum cenário salvo ainda. Clique em "+ Cenário" pra guardar um snapshot do cronograma atual, ou em "❄ Gerar linha de base" na linha acima pra criar a primeira revisão (REV00).</div>')+
     '</div>'+
@@ -15590,6 +15644,7 @@
     if(view==='cr-oficina'){undoInit('oficina'); ofiDraw();}
     if(view==='cr-matriz'){undoInit('tc'); setupCrono(); wireModoTC(); wireTrava();}
     if(view==='cr-cenarios'){
+      cnSalvoCarrega();
       cmpAll();
       // Marcar/desmarcar uma linha redesenha só os gráficos (sem recarregar a aba inteira, que
       // recalcularia todos os cenários de novo pra montar a tabela).
@@ -19482,7 +19537,8 @@
         quantidades:(raw.quantidades&&typeof raw.quantidades==='object')?raw.quantidades:null,
         // idem pro orçamento: null = o cenário usa o valor que a obra tem hoje
         orcamento:(raw.orcamento&&raw.orcamento.itens&&raw.orcamento.itens.length)?raw.orcamento:null,
-        motor:(+raw.motor>0)?+raw.motor:1
+        motor:(+raw.motor>0)?+raw.motor:1,
+        salvoEm:raw.salvoEm||null, salvoPor:raw.salvoPor||''
       };
     }
     return {ovr:raw,feriados:{holidayWeeks:[],rainPeriods:[]},servicos:null,quantidades:null,orcamento:null,motor:1};
