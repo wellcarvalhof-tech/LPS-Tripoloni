@@ -455,6 +455,11 @@
   .ofi .tcm-seg:active{cursor:grabbing}
   .ofi .tcm-seg.ofi-indo{opacity:.3}
   .ofi td.cell.ofi-alvo{outline:2px solid var(--accent);outline-offset:-2px;background:var(--accent-soft)}
+  /* Produção forçada acima do limite da equipe: borda tracejada vermelha e ⚠. Só na tela. */
+  /* Amarelo sobre preto: o bloco pode ser de qualquer cor de serviço (o Corte é vermelho), e o
+   * alerta tem de aparecer em cima de todas. */
+  .ofi .tcm-seg.tcm-excede{outline:2px dashed #facc15;outline-offset:-2px;box-shadow:inset 0 0 0 4px rgba(0,0,0,.45)}
+  .tcm-alerta{display:inline-block;margin-right:3px;padding:0 3px;border-radius:3px;background:#111;color:#facc15;font-size:9px;line-height:13px;font-weight:700}
   .ofi .tcm-seg.ofi-sel{outline:2px solid var(--ink);outline-offset:-2px;box-shadow:inset 0 0 0 3px rgba(255,255,255,.75)}
   .ofi-selbar{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);z-index:240;display:flex;gap:6px;align-items:center;
     flex-wrap:wrap;background:var(--surface);border:1px solid var(--line);border-radius:10px;box-shadow:var(--shadow);
@@ -678,6 +683,8 @@
   .pp-menu button:disabled{opacity:.4;cursor:default}
   @media print{
     @page{size:landscape;margin:10mm}
+    .so-tela{display:none!important}
+    .tcm-excede{outline:none!important;box-shadow:none!important}
     @page lbFolha{size:auto;margin:10mm}
     body.printing-lb{page:lbFolha}
     *{-webkit-print-color-adjust:exact!important;print-color-adjust:exact!important;color-adjust:exact!important}
@@ -3977,12 +3984,17 @@
     return out;
   }
   /** Quanto uma equipe produz entre duas posições (fração de semana conta), com a chuva. */
-  function ofiCapacidade(prod,de,ate,periods,cache,svcId){
+  /** fixas (opcional): semanas com produção lançada à mão. Nelas vale o número lançado — mesmo
+   *  acima da produtividade, que é justamente o "forçar". Sem isso, com mais de uma equipe no
+   *  lote, o rateio dava à equipe forçada a fatia de quem produz o normal: ela só terminava
+   *  antes, e as outras continuavam levando o mesmo tanto. */
+  function ofiCapacidade(prod,de,ate,periods,cache,svcId,fixas){
     if(!(ate>de+1e-9)||!(prod>0))return 0;
     var tot=0, pos=de, guard=0;
     while(pos<ate-1e-9&&guard++<20000){
       var wk=Math.floor(pos+1e-9)+1, fim=Math.min(ate,wk);
-      tot+=(fim-pos)*weekFactor(wk,periods,cache,svcId)*prod;
+      if(fixas&&fixas[wk]!=null)tot+=(fim-pos)*Math.max(0,+fixas[wk]||0);
+      else tot+=(fim-pos)*weekFactor(wk,periods,cache,svcId)*prod;
       pos=fim;
     }
     return tot;
@@ -4009,14 +4021,14 @@
      * produz depois disso, então a conta dela para ali — e quem está livre leva o resto. */
     var ateDe=function(i,T){ return (i.ate!=null&&i.ate<T)?i.ate:T; };
     var cap=function(T){
-      var sm=0; itens.forEach(function(i){ sm+=ofiCapacidade(i.prod,i.pos,ateDe(i,T),periods,cache,svcId); });
+      var sm=0; itens.forEach(function(i){ sm+=ofiCapacidade(i.prod,i.pos,ateDe(i,T),periods,cache,svcId,i.fix); });
       return sm;
     };
     var hi=lo+1, g=0;
     while(cap(hi)<tot&&g++<400)hi=lo+(hi-lo)*2;
     for(var k=0;k<40;k++){ var mid=(lo+hi)/2; if(cap(mid)<tot)lo=mid; else hi=mid; }
     var soma=0;
-    itens.forEach(function(i){ var q=ofiCapacidade(i.prod,i.pos,ateDe(i,hi),periods,cache,svcId); out[i.key]=q; soma+=q; });
+    itens.forEach(function(i){ var q=ofiCapacidade(i.prod,i.pos,ateDe(i,hi),periods,cache,svcId,i.fix); out[i.key]=q; soma+=q; });
     if(soma>0)Object.keys(out).forEach(function(k2){ out[k2]=out[k2]*tot/soma; });
     return out;
   }
@@ -4112,7 +4124,7 @@
       var cand=itens.map(function(it){
         var prod=ofiProd(s,it.team);
         var f=folga(posEquipe[it.si+'::'+it.team]||[],it.ini-1);
-        return {it:it,prod:prod,pos:f.pos,ate:f.ate,key:it.id};
+        return {it:it,prod:prod,pos:f.pos,ate:f.ate,key:it.id,fix:it.fix||null};
       }).filter(function(c){ return c.prod>0; });
       if(!(tot>0)||!cand.length)return;
       var q;
@@ -4125,7 +4137,7 @@
          * fatia de quem começa cedo, desenhada depois do compromisso, e o lote acabava na data
          * dela com as outras paradas. */
         var capJanela=function(c){
-          return (c.ate===Infinity)?Infinity:ofiCapacidade(c.prod,c.pos,c.ate,periods,cache,s.id);
+          return (c.ate===Infinity)?Infinity:ofiCapacidade(c.prod,c.pos,c.ate,periods,cache,s.id,c.fix);
         };
         for(var gq=0;gq<60;gq++){
           var cabe=0; cand.forEach(function(c){ cabe+=capJanela(c); });
@@ -4743,6 +4755,19 @@
     }).join('');
     var colCls=function(li){ return marca?(' tcm-col-'+marca[li]):''; };
     var periods=calRainPeriods(), cacheF={};
+    /* Semana em que a equipe produz acima do que ela faz (produtividade × praticabilidade da
+     * semana) — quase sempre produção forçada à mão. É permitido, mas tem de saltar aos olhos:
+     * marca os blocos daquela equipe naquela semana. Só na tela — a impressão esconde
+     * (.so-tela e .tcm-excede no @media print), e as planilhas não leem a tela. */
+    var EXC={}, prodEq={};
+    segs.forEach(function(sg){
+      for(var i=0;i<sg.dur;i++){ var ke=sg.si+'::'+sg.team+'::'+(sg.start+i); prodEq[ke]=(prodEq[ke]||0)+(sg.wq[i]||0); }
+    });
+    Object.keys(prodEq).forEach(function(ke){
+      var pr=ke.split('::'), sv=SERV[+pr[0]]; if(!sv)return;
+      var teto=ofiProd(sv,+pr[1])*weekFactor(+pr[2],periods,cacheF,sv.id);
+      if(prodEq[ke]>teto+0.5)EXC[ke]={tot:prodEq[ke],teto:teto};
+    });
     var calRows=buildCalendarRows(totalWeeks), body='';
     for(var idx=calRows.length-1;idx>=0;idx--){
       var entry=calRows[idx], d=entry.date;
@@ -4769,8 +4794,12 @@
           continue;
         }
         var inner=subs.map(function(sc,i){
-          return '<div class="tcm-seg" data-ofiedit="'+sc.sg.id+'" style="flex:'+Math.max(sc.qty,1)+' 1 0;background:'+sc.sg.color+';color:'+pickFont(sc.sg.color)+
-            (i>0?';border-left:1px dashed rgba(255,255,255,.6)':'')+'" title="'+escAttr(sc.sg.name)+' — '+escAttr(teamLabel(sc.sg.name,sc.sg.team))+' · clique pra mover ou remover">'+
+          var ex=EXC[sc.sg.si+'::'+sc.sg.team+'::'+w];
+          var dicaEx=ex?(' · ⚠ PRODUÇÃO ACIMA DO LIMITE: '+teamLabel(sc.sg.name,sc.sg.team)+' faz '+fmtBR(ex.tot)+' '+((SERV[sc.sg.si]||{}).u||'')+
+            ' nesta semana, e o limite cadastrado é '+fmtBR(ex.teto)+' (produtividade × praticabilidade)'):'';
+          return '<div class="tcm-seg'+(ex?' tcm-excede':'')+'" data-ofiedit="'+sc.sg.id+'" style="flex:'+Math.max(sc.qty,1)+' 1 0;background:'+sc.sg.color+';color:'+pickFont(sc.sg.color)+
+            (i>0?';border-left:1px dashed rgba(255,255,255,.6)':'')+'" title="'+escAttr(sc.sg.name)+' — '+escAttr(teamLabel(sc.sg.name,sc.sg.team))+escAttr(dicaEx)+' · clique pra mover ou remover">'+
+            (ex?'<span class="tcm-alerta so-tela">⚠</span>':'')+
             fmtBR(sc.qty)+(sc.isStart?'<span class="tcm-team">'+escAttr(teamLabel(sc.sg.name,sc.sg.team))+'</span>':'')+'</div>';
         }).join('');
         tds+='<td class="cell'+colCls(li)+'" data-ofinovo="'+li+'::'+w+'"><div class="tcm-row">'+inner+'</div></td>';
