@@ -22557,16 +22557,23 @@
     novo._somaLida=somaLida;
     return novo;
   }
-  function orcLerWorkbook(wb,nomeArq){
+  /** modo: 'compor' = estrutura da Planilha de Preços do Compor (só esse formato);
+   *  'distribuicao' = o que já se importava (planilha de saldo com o CRONO CUSTO DIRETO, o
+   *  formato exportado pelo app e o físico-financeiro) — sem nunca ler como planilha de
+   *  preços. Sem modo, reconhece sozinho. */
+  function orcLerWorkbook(wb,nomeArq,modo){
     /* Dois formatos: a planilha de composições da obra (PLANILHA SALDO) e a que o PRÓPRIO
      * app exporta. A segunda nao era aceita — exportar e reimportar dava erro, que e o
      * minimo que um par exportar/importar tem que fazer. */
-    var doApp=orcLerExportado(wb,nomeArq);
-    if(doApp)return doApp;
-    /* O cronograma físico-financeiro: EAP de um lado, um bloco por mês do outro. */
-    var ff=orcLerFF(wb,nomeArq);
-    if(ff)return ff;
+    if(modo!=='compor'){
+      var doApp=orcLerExportado(wb,nomeArq);
+      if(doApp)return doApp;
+      /* O cronograma físico-financeiro: EAP de um lado, um bloco por mês do outro. */
+      var ff=orcLerFF(wb,nomeArq);
+      if(ff)return ff;
+    }
     var saldo=orcAbaPorNome(wb,/planilha\s*saldo/);
+    if(!saldo&&modo==='compor')throw new Error('Não é a planilha de estrutura do Compor: falta a aba "PLANILHA SALDOS", com as colunas Item, Comp, Descrição, Quantidade, Pr. Unitário e Pr. Total. Pra planilha com cronograma de custo, use "Importar distribuição".');
     if(!saldo)throw new Error('Não reconheci o arquivo. Ele precisa ter a aba "PLANILHA SALDO" (planilha de composições da obra) ou o formato que este app exporta em "↧ Exportar Excel" — com as colunas Item, Descrição e Custo total.');
     var novo=orcVazio();
     novo.cfg.arquivo=nomeArq||''; novo.cfg.importadoEm=new Date().toISOString();
@@ -22585,6 +22592,8 @@
       var cQt=achaH(/^quantidade/);
       if(cQt<0)continue;
       var cPu=achaH(/^pr(eco)? ?unit/), cPt=achaH(/^pr(eco)? ?total/), cFat=achaH(/fatur|venda/);
+      if(cPu>=0&&cPt>=0&&cFat<0&&modo==='distribuicao')
+        throw new Error('Esta é a planilha de preços do Compor (Pr. Unitário e Pr. Total, sem faturamento) — lida como distribuição, os valores sairiam trocados. Use "Importar estrutura (Compor)".');
       if(cPu>=0&&cPt>=0&&cFat<0){
         formatoPrecos=true;
         var cIt=achaH(/^item/), cCp=achaH(/^comp/), cDs=achaH(/^descri/), cUn=achaH(/^unid/);
@@ -22593,6 +22602,8 @@
       }
       break;
     }
+    if(modo==='compor'&&!formatoPrecos)
+      throw new Error('Não é a planilha de estrutura do Compor: não achei as colunas "Pr. Unitário" e "Pr. Total" no cabeçalho (ou a planilha tem faturamento). Pra planilha de saldo com cronograma de custo, use "Importar distribuição".');
     var pegaCol=function(lin,c){ return c>=0?lin[c]:null; };
     saldo.aoa.forEach(function(lin){
       if(!lin||!lin.length)return;
@@ -22786,12 +22797,12 @@
       alert('Falha ao salvar: '+((e&&e.message)||e)+'\n\nSe a mensagem fala em coluna "orcamento", rode sql/32_orcamento_ava.sql no Supabase.');
     }
   }
-  function orcImportar(){
+  function orcImportar(modo){
     if(isReadOnly()){ alert('Seu perfil é só de visualização.'); return; }
     pickExcelFile(function(file){
       readWorkbookFile(file).then(function(wb){
         var novo;
-        try{ novo=orcLerWorkbook(wb,file.name); }
+        try{ novo=orcLerWorkbook(wb,file.name,modo); novo._modoImport=modo||''; }
         catch(e){ alert('Não consegui ler a planilha: '+((e&&e.message)||e)); return; }
         /* Vinculo que veio pelo nome e nao existe mais: avisa antes, senao o item entra sem
          * vinculo e a AVA deixa de medir aquele avanco sem ninguem perceber. */
@@ -22821,7 +22832,15 @@
   }
   /** Mostra o que foi encontrado e deixa escolher o que entra, antes de mexer no orçamento. */
   function orcDialogoImport(novo){
+    /* Com orçamento por pacote na tela (Ano 3, Ano 4), "atualizar" é em cima DELE, não da
+     * versão marcada como em uso na lista. */
+    var vsTela=(typeof orcVersoesDaVista==='function')?orcVersoesDaVista():[];
+    if(vsTela.length===1&&vsTela[0].id!==ORC_ATIVO){ ORC_ATIVO=vsTela[0].id; ORC=vsTela[0].orc; }
     var antigo=ORC, nAnt=(antigo&&antigo.itens)?antigo.itens.length:0;
+    /* "Importar distribuição" em cima de um orçamento que já tem estrutura: o mais provável é
+     * querer só o cronograma de custo nele. Vem marcado assim — quem quiser trocar tudo marca
+     * a estrutura. */
+    var soDist=(novo._modoImport==='distribuicao')&&nAnt>0;
     var folhas=novo.itens.filter(function(i){ return i.folha; }).length;
     var tc=0,tv=0,tpm=0;
     novo.itens.forEach(function(i){ if(!i.folha)return; tc+=i.custo; tv+=i.venda; Object.keys(i.pm).forEach(function(m){ tpm+=i.pm[m]; }); });
@@ -22837,10 +22856,10 @@
     };
     var escolhasHTML='<div style="margin-top:14px"><div class="eyebrow" style="margin-bottom:6px">O que importar</div>'+
       '<div class="tc-svctoggle" style="gap:6px">'+
-        cx('estrutura','Estrutura da EAP','Itens, códigos, descrições e unidades. Desmarcado, o orçamento atual é mantido e só os valores dos itens que já existem são atualizados, casando pelo código.',true)+
-        cx('qtd','Quantidades','A coluna de quantidade de cada composição.',true)+
-        cx('custo','Custo','Custo unitário e custo total.',true)+
-        cx('venda','Faturamento','Faturamento unitário e total.',true)+
+        cx('estrutura','Estrutura da EAP','Itens, códigos, descrições e unidades. Desmarcado, o orçamento atual é mantido e só os valores dos itens que já existem são atualizados, casando pela seção e pelo código.',!soDist)+
+        cx('qtd','Quantidades','A coluna de quantidade de cada composição.',!soDist)+
+        cx('custo','Custo','Custo unitário e custo total.',!soDist)+
+        cx('venda','Faturamento','Faturamento unitário e total.',!soDist)+
         cx('crono','Cronograma de custo','A distribuição do custo por mês (a COTA).',true)+
         cx('svc','Vínculo com os serviços','A coluna "Serviço do app" da planilha.',true)+
         cx('avanco','Avanço mensal (%)','O avanço de cada item mês a mês, que a planilha traz em percentual. Entra como apontamento MANUAL: a atividade passa a tirar o avanço daqui, e não do cronograma do app.',true)+
@@ -22884,6 +22903,16 @@
       return o;
     };
     var velho={}; if(antigo&&antigo.itens)antigo.itens.forEach(function(i){ velho[i.id]=i; });
+    /* A chave S1, S2… é a POSIÇÃO da seção na planilha. A estrutura do Compor e a planilha de
+     * distribuição trazem as mesmas seções em ordem diferente (MARGINAIS primeiro numa,
+     * DUPLICAÇÃO na outra) — pela posição, nada casaria. Então também casa pelo nome da seção
+     * + código; ficam de fora só nomes que mudam de um arquivo pro outro. */
+    var nomeSecDe=function(O){ var m={}; ((O&&O.secoes)||[]).forEach(function(sc){ m[sc.k]=chaveNomeServ(sc.nome||sc.k); }); return m; };
+    var secNovo=nomeSecDe(novo), secVelho=nomeSecDe(antigo);
+    var chaveNome=function(i,mapa){ return (mapa[i.sec]||i.sec)+'|'+i.cod; };
+    var novoPorNome={}; novo.itens.forEach(function(i){ novoPorNome[chaveNome(i,secNovo)]=i; });
+    var velhoPorNome={}; if(antigo&&antigo.itens)antigo.itens.forEach(function(i){ velhoPorNome[chaveNome(i,secVelho)]=i; });
+    var achaNovo=function(it){ return novoPorNome[chaveNome(it,secVelho)]||null; };
     /* O aviso muda conforme a escolha, porque a operação muda: com estrutura é substituição,
      * sem estrutura é atualização em cima do que já existe — e aí importa dizer quantos itens
      * da planilha o orçamento atual reconhece pelo código. */
@@ -22899,7 +22928,7 @@
       }
       if(!nAnt){ el.innerHTML='<b style="color:var(--crit)">Não há orçamento nesta obra pra atualizar.</b> Sem a estrutura da planilha, não entra nada.'; return; }
       var casam=0;
-      novo.itens.forEach(function(i){ if(velho[i.id])casam++; });
+      novo.itens.forEach(function(i){ if(velhoPorNome[chaveNome(i,secNovo)])casam++; });
       el.innerHTML='O orçamento atual é mantido e só os valores marcados são atualizados: <b>'+casam+'</b> de '+novo.itens.length+
         ' itens da planilha batem com o código de um item daqui'+(casam<novo.itens.length?(' — os outros '+(novo.itens.length-casam)+' são ignorados'):'')+'.';
     };
@@ -22938,9 +22967,10 @@
         /* Atualização em cima do orçamento atual: a EAP daqui não é tocada, e item da planilha
          * que não existe aqui é ignorado — criar item solto faria uma EAP que ninguém montou. */
         alvo=JSON.parse(JSON.stringify(antigo));
-        var porId={}; novo.itens.forEach(function(i){ porId[i.id]=i; });
+        var nCasou=0;
         alvo.itens.forEach(function(it){
-          var n=porId[it.id]; if(!n)return;
+          var n=achaNovo(it); if(!n)return;
+          nCasou++;
           if(o.qtd)it.qtd=n.qtd;
           if(o.custo){ it.cu=n.cu; it.custo=n.custo; }
           if(o.venda){ it.vu=n.vu; it.venda=n.venda; }
@@ -22960,7 +22990,7 @@
       orcGuardaVersao(alvo,(novo.cfg.arquivo||'Orçamento').replace(/\.xlsx?$/i,''),!!o.estrutura);
       fecha(); go('cad-orc');
       toast(o.estrutura?(alvo.itens.length+' itens importados como um novo orçamento na lista. Salve pra gravar na obra.')
-                      :('Valores atualizados no orçamento em uso. Salve pra gravar na obra.'));
+                      :('Valores atualizados em '+nCasou+' item(ns) do orçamento em uso. Salve pra gravar na obra.'));
     });
   }
   function fmtMoeda(v){
@@ -23392,16 +23422,20 @@
   VIEWS['cad-orc']=function(){
     if(!selectedObra)return '<div class="card"><div class="note">Abra uma obra.</div></div>';
     var O=orcAtual();
-    var acoes='<button class="btn" id="orcImp">↥ Importar planilha de orçamento</button>'+
+    var acoes='<button class="btn" id="orcImpCompor" title="Planilha de Preços do Compor (aba PLANILHA SALDOS, com Pr. Unitário e Pr. Total): traz a EAP, as quantidades e os custos">↥ Importar estrutura (Compor)</button>'+
+      '<button class="btn" id="orcImp" title="Planilha de saldo com o CRONO CUSTO DIRETO (a distribuição do custo por mês), o arquivo exportado pelo app ou o físico-financeiro. Em cima de um orçamento que já existe, atualiza só a distribuição.">↥ Importar distribuição</button>'+
       '<button class="btn" id="orcModelo" title="Baixa uma planilha de exemplo já no formato que este app importa, com as colunas certas e uma aba explicando cada uma">▤ Exportar modelo</button>'+
       (orcTem()?'<button class="btn" id="orcExp">↧ Exportar Excel</button><button class="btn" id="orcLimpar">🗑 Limpar</button>':'')+
       '<button class="btn primary" id="orcSalvar"'+(ORC_DIRTY?'':' disabled')+'>💾 Salvar orçamento</button>';
     var topo=head('Orçamento do projeto','Quadro de quantidades e preços da obra. Dá o peso financeiro de cada atividade para a AVA — não altera o cronograma.',acoes)+orcVersoesHTML()+orcVistaHTML();
     if(!orcTem())
       return topo+'<div class="card"><div class="eyebrow" style="margin-bottom:4px">Nenhum orçamento importado</div>'+
-        '<div class="note">Importe a planilha de composições da obra (PLANILHAS_COMPOR). São lidas duas abas:<br>'+
-        '<b>PLANILHA SALDO</b> — a EAP com código, descrição, unidade, quantidade, custo e faturamento.<br>'+
-        '<b>CRONO CUSTO DIRETO</b> — o mesmo custo distribuído por mês, que vira a curva prevista (COTA) da AVA.<br><br>'+
+        '<div class="note">Há duas importações:<br>'+
+        '<b>↥ Importar estrutura (Compor)</b> — a Planilha de Preços do Compor (aba PLANILHA SALDOS, com Pr. Unitário e Pr. Total): '+
+        'traz a EAP, as quantidades e os custos.<br>'+
+        '<b>↥ Importar distribuição</b> — a planilha de saldo com o <b>CRONO CUSTO DIRETO</b> (o custo distribuído por mês, que vira a '+
+        'curva prevista — COTA — da AVA). Sem orçamento na obra, ela cria um; com a estrutura do Compor já importada, entra por cima '+
+        'dela e acrescenta só a distribuição, casando os itens pela seção e pelo código.<br><br>'+
         'A importação não cria nem altera serviços, lotes ou quantidades do Tempo-Caminho.</div></div>';
 
     var arv=orcArvore(), total=0;
@@ -23526,7 +23560,8 @@
       bt.addEventListener('click',function(){ ORC_TAB=bt.getAttribute('data-orctab'); go('cad-orc'); });
     });
     orcHistWire();
-    var b=document.getElementById('orcImp'); if(b)b.addEventListener('click',orcImportar);
+    var b=document.getElementById('orcImp'); if(b)b.addEventListener('click',function(){ orcImportar('distribuicao'); });
+    var bc=document.getElementById('orcImpCompor'); if(bc)bc.addEventListener('click',function(){ orcImportar('compor'); });
     var bm=document.getElementById('orcModelo'); if(bm)bm.addEventListener('click',function(){ comCarga(exportOrcamentoModelo); });
     var s=document.getElementById('orcSalvar'); if(s)s.addEventListener('click',function(){ comCarga(orcSalvar); });
     var x=document.getElementById('orcExp'); if(x)x.addEventListener('click',function(){ comCarga(exportOrcamentoExcel); });
@@ -23647,7 +23682,7 @@
     tit.font={bold:true,size:13}; tit.height=22;
     var linhas=[
       ['',''],
-      ['Para que serve','Este arquivo já tem as colunas que o app lê em "Importar planilha de orçamento". Preencha a aba Orçamento com os seus itens, apague as linhas de exemplo e importe. Se a planilha de composições da obra estiver à mão (PLANILHAS_COMPOR, aba PLANILHA SALDO), o app lê aquele formato direto e este modelo não é necessário.'],
+      ['Para que serve','Este arquivo já tem as colunas que o app lê em "Importar distribuição". Preencha a aba Orçamento com os seus itens, apague as linhas de exemplo e importe. Se a planilha de composições da obra estiver à mão (PLANILHAS_COMPOR, aba PLANILHA SALDO), o app lê aquele formato direto e este modelo não é necessário.'],
       ['',''],
       ['Seção','O bloco da planilha: DUPLICAÇÃO, MARGINAIS, OAE. Separa e soma nos relatórios. Itens de seções diferentes podem repetir o mesmo código.'],
       ['Item','O código hierárquico: 1, 1.1, 2.1.3. É ele que monta a árvore — 2.1.3 é filho de 2.1, que é filho de 2. Não precisa vir em ordem no arquivo.'],
