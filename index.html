@@ -442,6 +442,11 @@
   .ofi .tcm-seg:active{cursor:grabbing}
   .ofi .tcm-seg.ofi-indo{opacity:.3}
   .ofi td.cell.ofi-alvo{outline:2px solid var(--accent);outline-offset:-2px;background:var(--accent-soft)}
+  .ofi .tcm-seg.ofi-sel{outline:2px solid var(--ink);outline-offset:-2px;box-shadow:inset 0 0 0 3px rgba(255,255,255,.75)}
+  .ofi-selbar{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);z-index:240;display:flex;gap:6px;align-items:center;
+    flex-wrap:wrap;background:var(--surface);border:1px solid var(--line);border-radius:10px;box-shadow:var(--shadow);
+    padding:7px 10px;font-size:12.5px;color:var(--ink);max-width:calc(100vw - 32px)}
+  .ofi-selbar .btn{padding:4px 10px;font-size:12px}
   .ofi-menu{position:fixed;z-index:260;background:var(--surface);border:1px solid var(--line);border-radius:9px;
     box-shadow:var(--shadow);padding:5px;min-width:215px;max-height:62vh;overflow:auto}
   .ofi-menu button{display:flex;align-items:center;gap:8px;width:100%;text-align:left;background:none;border:0;
@@ -3857,6 +3862,19 @@
   function ofiMenuBloco(ev,id){
     var it=ofiInit().plano.filter(function(x){ return x.id===id; })[0];
     if(!it)return;
+    var nSel=ofiSelItens().length;
+    if(nSel>1&&ofiSelTem(id)){
+      ofiMenu(ev.clientX,ev.clientY,[
+        {tit:nSel+' colocações selecionadas'},
+        {lab:'Uma semana mais cedo',fn:function(){ ofiSelDesloca(-1,0); }},
+        {lab:'Uma semana mais tarde',fn:function(){ ofiSelDesloca(1,0); }},
+        {lab:'Deslocar…',fn:ofiSelPergunta},
+        {sep:true},
+        {lab:'Remover as '+nSel,fn:ofiSelRemove},
+        {lab:'Limpar a seleção',fn:ofiSelLimpa}
+      ]);
+      return;
+    }
     var sv=SERV[it.si];
     var livres=[]; for(var t=1;t<=Math.max(1,sv.eq||1);t++)if(ofiEquipesNoLote(it.li,it.si,null).indexOf(t)<0)livres.push(t);
     ofiMenu(ev.clientX,ev.clientY,[
@@ -4250,28 +4268,173 @@
   /** Leva uma colocação para outro lote/semana, com as mesmas regras de quando ela foi criada.
    *  Mudar de lote muda a quantidade (é a do lote de destino) e o rateio com as outras equipes,
    *  então nada disso pode ser só trocar o rótulo da célula. */
-  function ofiMove(id,liNovo,semana){
+  /** O mover sem redesenhar nem avisar: devolve o que aconteceu, pra o mover de um bloco e o
+   *  de vários (seleção) usarem a mesma regra e cada um contar do seu jeito. */
+  function ofiMoveNucleo(id,liNovo,semana){
     var it=ofiInit().plano.filter(function(x){ return x.id===id; })[0];
-    if(!it)return;
-    if(it.li===liNovo&&it.ini===semana)return;
+    if(!it)return {ok:false,msg:''};
+    if(it.li===liNovo&&it.ini===semana)return {ok:true,nada:true};
     var sv=SERV[it.si];
-    if(!((QTY[liNovo]||[])[it.si]>0)){ toast(sv.n+' não tem quantidade em '+LOTS[liNovo]+'.'); return; }
+    if(!((QTY[liNovo]||[])[it.si]>0))return {ok:false,msg:sv.n+' não tem quantidade em '+LOTS[liNovo]};
     var outras=ofiEquipesNoLote(liNovo,it.si,id);
-    if(liNovo!==it.li&&outras.indexOf(it.team)>=0){
-      toast(teamLabel(sv.n,it.team)+' já está em '+LOTS[liNovo]+' — use outra equipe.'); return;
-    }
+    if(liNovo!==it.li&&outras.indexOf(it.team)>=0)
+      return {ok:false,msg:teamLabel(sv.n,it.team)+' de '+sv.n+' já está em '+LOTS[liNovo]};
     var q=ofiQtdDaEquipe(liNovo,it.si,outras.concat([it.team]),it.team);
     var r=ofiPrimeiraValida(liNovo,it.si,it.team,semana,id,q);
-    if(r.impossivel){ toast('Não dá pra calcular '+sv.n+' em '+LOTS[liNovo]+'.'); return; }
-    ofiSnapshot();
+    if(r.impossivel)return {ok:false,msg:'Não dá pra calcular '+sv.n+' em '+LOTS[liNovo]};
     it.li=liNovo; it.ini=r.semana;
-    if(r.semana!==semana){
-      var m=[];
-      if(r.predNomes.length)m.push('depende de '+r.predNomes.join(', '));
-      if(r.porEquipe)m.push(teamLabel(sv.n,it.team)+' já ocupada');
-      toast(sv.n+' caiu na '+rotSem(mondayOf(r.semana))+(m.length?' — '+m.join(' e '):'')+'.');
-    }
+    if(r.semana===semana)return {ok:true};
+    var m=[];
+    if(r.predNomes.length)m.push('depende de '+r.predNomes.join(', '));
+    if(r.porEquipe)m.push(teamLabel(sv.n,it.team)+' já ocupada');
+    return {ok:true,deslizou:true,msg:sv.n+' caiu na '+rotSem(mondayOf(r.semana))+(m.length?' — '+m.join(' e '):'')+'.'};
+  }
+  function ofiMove(id,liNovo,semana){
+    var r=ofiMoveNucleo(id,liNovo,semana);
+    if(!r.ok){ if(r.msg)toast(r.msg+'.'); return; }
+    if(r.nada)return;
+    ofiSnapshot();
+    if(r.msg)toast(r.msg);
     ofiRedesenha();
+  }
+  /* ================= Seleção de várias colocações =================
+   * Ctrl+clique (Cmd no Mac) junta blocos numa seleção; com ela dá pra deslocar ou remover
+   * tudo de uma vez — arrastando um deles, pela barra que aparece embaixo ou pelo botão
+   * direito. A seleção guarda lote::serviço::equipe, e não o id: no manual o plano é relido
+   * dos ajustes a cada desenho e os ids são renumerados, mas o mesmo serviço não tem a mesma
+   * equipe duas vezes no mesmo lote, então a chave continua apontando pro mesmo bloco. */
+  var OFI_LOTORDEM=null, OFI_SEL_TECLAS=false;
+  function ofiSelChave(it){ return it.li+'::'+it.si+'::'+it.team; }
+  function ofiSel(){ var o=ofiInit(); if(!o.sel)o.sel={}; return o.sel; }
+  function ofiSelItens(){
+    var sel=ofiSel();
+    return ofiInit().plano.filter(function(x){ return sel[ofiSelChave(x)]; });
+  }
+  function ofiSelTem(id){
+    var it=ofiInit().plano.filter(function(x){ return x.id===id; })[0];
+    return !!(it&&ofiSel()[ofiSelChave(it)]);
+  }
+  function ofiSelLimpa(){ ofiInit().sel={}; ofiSelPinta(); }
+  function ofiSelAlterna(id){
+    var it=ofiInit().plano.filter(function(x){ return x.id===id; })[0];
+    if(!it)return;
+    var k=ofiSelChave(it), sel=ofiSel();
+    if(sel[k])delete sel[k]; else sel[k]=true;
+    ofiSelPinta();
+  }
+  /** Marca na tela os blocos selecionados e mostra (ou tira) a barra de ações. */
+  function ofiSelPinta(){
+    var sel=ofiSel(), plano=ofiInit().plano, vivas={}, porId={};
+    plano.forEach(function(x){ var k=ofiSelChave(x); vivas[k]=true; if(sel[k])porId[x.id]=true; });
+    Object.keys(sel).forEach(function(k){ if(!vivas[k])delete sel[k]; });   // bloco que sumiu sai da seleção
+    document.querySelectorAll('[data-ofiedit]').forEach(function(el){
+      el.classList.toggle('ofi-sel',!!porId[+el.getAttribute('data-ofiedit')]);
+    });
+    ofiSelBarra();
+  }
+  function ofiSelBarra(){
+    var n=ofiSelItens().length, b=document.getElementById('ofiSelBar');
+    var quadro=document.querySelector('.tc-wrap.ofi');
+    if(!n||!quadro){ if(b)b.remove(); return; }
+    if(!b){
+      b=document.createElement('div'); b.id='ofiSelBar'; b.className='ofi-selbar';
+      /* Dentro do conteúdo da tela, não no body: trocar de tela redesenha o conteúdo e a barra
+       * vai junto, sem sobrar flutuando em outra página. */
+      (quadro.parentNode||document.body).appendChild(b);
+    }
+    b.innerHTML='<b>'+n+' selecionada'+(n>1?'s':'')+'</b>'+
+      '<button class="btn" data-ofisel="-1" title="Tudo uma semana mais cedo">◀ −1 sem</button>'+
+      '<button class="btn" data-ofisel="1" title="Tudo uma semana mais tarde">+1 sem ▶</button>'+
+      '<button class="btn" data-ofisel="desloca" title="Deslocar tudo um número de semanas">Deslocar…</button>'+
+      '<button class="btn" data-ofisel="remove" style="color:var(--crit)" title="Delete">Remover</button>'+
+      '<button class="btn" data-ofisel="limpa" title="Limpar a seleção (Esc)">✕</button>'+
+      '<span style="color:var(--muted);font-size:11px">Ctrl+clique soma ou tira · arraste uma delas pra levar todas</span>';
+    b.querySelectorAll('[data-ofisel]').forEach(function(x){
+      x.addEventListener('click',function(){
+        var a=x.getAttribute('data-ofisel');
+        if(a==='limpa')ofiSelLimpa();
+        else if(a==='remove')ofiSelRemove();
+        else if(a==='desloca')ofiSelPergunta();
+        else ofiSelDesloca(+a,0);
+      });
+    });
+  }
+  function ofiPodeMexer(){
+    if(OFI&&OFI.ovr&&matBloqueada()){ toast(motivoBloqueio()); return false; }
+    return true;
+  }
+  function ofiSelRemove(){
+    var its=ofiSelItens(); if(!its.length)return;
+    if(!ofiPodeMexer())return;
+    var ids={}; its.forEach(function(x){ ids[x.id]=1; });
+    ofiSnapshot();
+    OFI.plano=OFI.plano.filter(function(x){ return !ids[x.id]; });
+    OFI.sel={};
+    ofiRedesenha();
+    toast(its.length+(its.length>1?' colocações removidas':' colocação removida')+' — Ctrl+Z desfaz.');
+  }
+  function ofiSelPergunta(){
+    var v=prompt('Deslocar as '+ofiSelItens().length+' colocações selecionadas quantas semanas?'+String.fromCharCode(10)+
+      'Positivo leva pra depois, negativo traz pra antes (ex.: 3 ou -2).','1');
+    if(v==null)return;
+    var n=parseInt(String(v).replace(/\s/g,''),10);
+    if(!isFinite(n)||!n){ toast('Digite um número de semanas diferente de zero.'); return; }
+    ofiSelDesloca(n,0);
+  }
+  /** Leva toda a seleção dSem semanas e dLote colunas (na ordem em que os lotes estão na tela).
+   *  Cada bloco passa pela mesma regra do mover de um só — predecessora e agenda da equipe —,
+   *  então algum pode deslizar além do pedido; isso é contado no aviso. É um passo só no
+   *  desfazer. */
+  function ofiSelDesloca(dSem,dLote){
+    var its=ofiSelItens(); if(!its.length||(!dSem&&!dLote))return;
+    if(!ofiPodeMexer())return;
+    var ordem=(OFI_LOTORDEM&&OFI_LOTORDEM.length)?OFI_LOTORDEM:LOTS.map(function(_,i){ return i; });
+    var posL=function(li){ return ordem.indexOf(li); };
+    /* Quem está mais à frente no sentido do movimento sai primeiro: assim um bloco não esbarra
+     * no colega da seleção que ainda está no caminho (mesma equipe, lote seguinte). */
+    its.sort(function(a,b){
+      if(dLote)return (dLote>0)?(posL(b.li)-posL(a.li)):(posL(a.li)-posL(b.li));
+      return (dSem>0)?((b.ini-a.ini)||(b.id-a.id)):((a.ini-b.ini)||(a.id-b.id));
+    });
+    ofiSnapshot();
+    var falhas=[], deslizou=0, moveu=0, novaSel={};
+    its.forEach(function(it){
+      var liN=it.li;
+      if(dLote){
+        var p2=posL(it.li)+dLote;
+        if(posL(it.li)<0||p2<0||p2>=ordem.length){
+          falhas.push(SERV[it.si].n+' em '+LOTS[it.li]+': não há lote nessa direção');
+          novaSel[ofiSelChave(it)]=true; return;
+        }
+        liN=ordem[p2];
+      }
+      var r=ofiMoveNucleo(it.id,liN,Math.max(1,it.ini+dSem));
+      if(!r.ok)falhas.push(r.msg||'não foi possível mover');
+      else if(!r.nada){ moveu++; if(r.deslizou)deslizou++; }
+      novaSel[ofiSelChave(it)]=true;   // it já está com o lote novo
+    });
+    OFI.sel=novaSel;
+    ofiRedesenha();
+    var NL=String.fromCharCode(10);
+    var txt=moveu+(moveu===1?' colocação deslocada':' colocações deslocadas')+
+      (deslizou?(' — '+deslizou+' caíram além do pedido (predecessora ou equipe ocupada)'):'')+'.';
+    if(falhas.length)alert(txt+NL+NL+falhas.length+' ficaram onde estavam:'+NL+falhas.slice(0,12).map(function(f){ return '• '+f; }).join(NL)+
+      (falhas.length>12?(NL+'• e mais '+(falhas.length-12)):''));
+    else toast(txt+' Ctrl+Z desfaz.');
+  }
+  /** Esc limpa a seleção e Delete apaga o que está selecionado — fora de campo de digitação e
+   *  só com a prancheta na tela. Registrado uma vez: ofiDraw roda a cada redesenho. */
+  function ofiSelLigaTeclas(){
+    if(OFI_SEL_TECLAS)return; OFI_SEL_TECLAS=true;
+    document.addEventListener('keydown',function(e){
+      if(!document.querySelector('.tc-wrap.ofi'))return;
+      var t=e.target, tag=t&&t.tagName;
+      if(tag==='INPUT'||tag==='TEXTAREA'||tag==='SELECT'||(t&&t.isContentEditable))return;
+      if(document.querySelector('.segmenu-backdrop'))return;
+      if(!ofiSelItens().length)return;
+      if(e.key==='Escape'){ ofiSelLimpa(); }
+      else if(e.key==='Delete'||e.key==='Backspace'){ e.preventDefault(); ofiSelRemove(); }
+    });
   }
   /** Arrastar um bloco pra outra célula, como no ajuste manual. Um clique sem movimento continua
    *  sendo clique (abre o diálogo, ou pinta se houver tinta na mão) — por isso a folga de 5px. */
@@ -4321,6 +4484,13 @@
         var c=celulaEm(e2.clientX,e2.clientY);
         if(!c)return;
         var pr=c.getAttribute('data-ofinovo').split('::');
+        if(ofiSelTem(id)&&ofiSelItens().length>1){
+          /* Arrastou um bloco da seleção: o deslocamento dele vale pra todos. */
+          var it=ofiInit().plano.filter(function(x){ return x.id===id; })[0];
+          var ordem=(OFI_LOTORDEM&&OFI_LOTORDEM.length)?OFI_LOTORDEM:LOTS.map(function(_,i){ return i; });
+          if(it)ofiSelDesloca((+pr[1])-it.ini,ordem.indexOf(+pr[0])-ordem.indexOf(it.li));
+          return;
+        }
         ofiMove(id,+pr[0],+pr[1]);
       }
       el.addEventListener('pointermove',mv);
@@ -4501,6 +4671,7 @@
     return out;
   }
   function ofiMatrizHTML(segs,lotIdxs,totalWeeks,naMatriz){
+    OFI_LOTORDEM=(lotIdxs||[]).slice();   // "uma coluna pro lado" na seleção segue o que está na tela
     var cell={};
     /* Escolher a tinta e sair procurando, coluna por coluna, onde aquele serviço existe era o
      * trabalho todo de desenhar. Com o pincel na mão, a matriz já mostra: lote em destaque tem
@@ -5834,10 +6005,17 @@
       });
       el.addEventListener('click',function(e){
         if(ofiVeioDeArraste()){ e.stopPropagation(); return; }
+        /* Ctrl+clique (Cmd no Mac) seleciona — vale até com tinta na mão. */
+        if(e.ctrlKey||e.metaKey){
+          e.stopPropagation(); e.preventDefault();
+          ofiSelAlterna(+el.getAttribute('data-ofiedit'));
+          return;
+        }
         // Com tinta na mão o clique pinta, inclusive por cima de um bloco — é como se comporta
         // qualquer ferramenta de desenho. Pra mexer num bloco existente, solte o pincel antes.
         if(ofiInit().pincel.si!=null)return;
         e.stopPropagation();
+        if(ofiSelItens().length)ofiSelLimpa();   // clique simples volta pro modo de um bloco só
         var id=+el.getAttribute('data-ofiedit');
         var it=ofiInit().plano.filter(function(x){ return x.id===id; })[0];
         if(it)ofiDialogo(it.li,it.ini,id);
@@ -5847,6 +6025,7 @@
     if(arr)arr.addEventListener('click',function(){ ofiArrumar(); ofiRedesenha(); });
     ofiRestauraScroll();
     ofiLigaTeclas(); ofiLigaFechaMenu(); ofiFechaMenu();
+    ofiSelLigaTeclas(); ofiSelPinta();
     undoLigaBotoes();
     var pro=document.getElementById('ofiPromove');
     if(pro)pro.addEventListener('click',function(){
