@@ -28439,7 +28439,36 @@
       rows.push(row);
     }
     if(createdLot>0)await sbLoadCadastro(selectedObra.id);
-    var lotIdxByName={}; LOTS.forEach(function(l,li){lotIdxByName[l.trim().toLowerCase()]=li;});
+    /* Linha da planilha -> lote da obra. Pelo nome só, dois lotes com o MESMO nome na obra
+     * ("Marginal" no Ano 3 e no Ano 4, por exemplo) viravam um: todas as linhas "Marginal" caíam
+     * no último, uma por cima da outra, e o outro ficava sem quantidade. Agora casa pelo nome E
+     * pelo pacote (quando a planilha tem a coluna) e, havendo mais de um lote com a mesma chave,
+     * pela ORDEM em que aparecem: a 1ª linha "Marginal" vai pro 1º lote "Marginal", a 2ª pro 2º.
+     * Só sobra repetição quando a planilha tem mais linhas de um nome do que a obra tem lotes. */
+    var lotesDoNome={}, lotesDoNomePac={}, qtdLotesNome={};
+    LOTS.forEach(function(l,li){
+      var kn=l.trim().toLowerCase(), kp=kn+'|'+String(LOTE_PACOTE[li]||'').trim().toLowerCase();
+      (lotesDoNome[kn]||(lotesDoNome[kn]=[])).push(li);
+      (lotesDoNomePac[kp]||(lotesDoNomePac[kp]=[])).push(li);
+      qtdLotesNome[kn]=(qtdLotesNome[kn]||0)+1;
+    });
+    var usouNome={}, usouLi={};
+    var liDaLinha=rows.map(function(row){
+      var kn=String(row[0]).trim().toLowerCase(), cand=null;
+      if(hasPacoteCol){
+        var kp=kn+'|'+String(row[iPacote]==null?'':row[iPacote]).trim().toLowerCase();
+        var lp=(lotesDoNomePac[kp]||[]).filter(function(li){ return !usouLi[li]; });
+        if(lp.length)cand=lp[0];
+      }
+      if(cand==null){
+        var ln=(lotesDoNome[kn]||[]).filter(function(li){ return !usouLi[li]; });
+        if(ln.length)cand=ln[0];
+        else if(lotesDoNome[kn]&&lotesDoNome[kn].length)cand=lotesDoNome[kn][lotesDoNome[kn].length-1];   // acabaram: repete o último
+      }
+      if(cand!=null)usouLi[cand]=true;
+      usouNome[kn]=(usouNome[kn]||0)+1;
+      return cand;
+    });
     // os serviços podem ter mudado de índice se a importação criou lotes e recarregou o cadastro
     var svcIdxByName={}; SERV.forEach(function(s,si){svcIdxByName[chaveNomeServ(s.n)]=si;});
     colServ=colServ.map(function(x){
@@ -28448,7 +28477,7 @@
     if(hasPacoteCol){
       for(var pk=0;pk<rows.length;pk++){
         var prow=rows[pk];
-        var pli=lotIdxByName[String(prow[0]).trim().toLowerCase()]; if(pli==null)continue;
+        var pli=liDaLinha[pk]; if(pli==null)continue;
         var pval=prow[iPacote]!=null?String(prow[iPacote]).trim():'';
         if((LOTE_PACOTE[pli]||'')!==pval){
           await sbUpdateLote(window._LOTIDS[pli],{pacote_contratual:pval||null});
@@ -28472,9 +28501,12 @@
     for(var k=0;k<rows.length;k++){
       var qrow=rows[k];
       var nomeL=String(qrow[0]).trim();
-      var li2=lotIdxByName[nomeL.toLowerCase()];
+      var li2=liDaLinha[k];
       if(li2==null){ semLote.push(nomeL); continue; }
-      if(vistosLote[li2])lotesRepetidos[nomeL]=1; else vistosLote[li2]=1;
+      if(vistosLote[li2]){
+        var kn2=nomeL.toLowerCase();
+        lotesRepetidos[nomeL]=(usouNome[kn2]||0)+' linha(s) na planilha, '+(qtdLotesNome[kn2]||0)+' lote(s) com esse nome na obra';
+      } else vistosLote[li2]=1;
       for(var c2=0;c2<colServ.length;c2++){
         var cel=qrow[colServ[c2].c];
         if(cel==null||cel==='')continue;
@@ -28526,7 +28558,7 @@
     return {createdLot:createdLot,qtyCount:qtyCount,semServico:Object.keys(unicos),
             naoNumero:naoNumero,semLote:Object.keys(unicosL),erro:erro,
             enviadas:pendentes.length,naoPersistiu:naoPersistiu,cenOk:cenOk,cenErro:cenErro,
-            dupCelulas:dupCelulas,lotesRepetidos:Object.keys(lotesRepetidos),servRepetidos:Object.keys(servRepetidos)};
+            dupCelulas:dupCelulas,lotesRepetidos:Object.keys(lotesRepetidos),lotesRepDet:lotesRepetidos,servRepetidos:Object.keys(servRepetidos)};
   }
   /** Explica por que uma importação de lotes trouxe menos quantidade do que o esperado. Sem isso
    *  a coluna que não casa com nenhum serviço é ignorada em silêncio e parece que "não carregou". */
@@ -28590,7 +28622,9 @@
     if(r.dupCelulas){
       var det=[];
       if(r.lotesRepetidos&&r.lotesRepetidos.length)
-        det.push('lote(s) repetido(s) na planilha: '+r.lotesRepetidos.slice(0,6).join(', ')+(r.lotesRepetidos.length>6?' e mais '+(r.lotesRepetidos.length-6):''));
+        det.push('a planilha tem mais linhas destes lotes do que a obra tem lotes com o nome: '+
+          r.lotesRepetidos.slice(0,6).map(function(n){ return n+(r.lotesRepDet&&r.lotesRepDet[n]?(' ('+r.lotesRepDet[n]+')'):''); }).join('; ')+
+          (r.lotesRepetidos.length>6?' e mais '+(r.lotesRepetidos.length-6):''));
       if(r.servRepetidos&&r.servRepetidos.length)
         det.push('coluna(s) de serviço repetida(s): '+r.servRepetidos.slice(0,6).join(', '));
       p.push(r.dupCelulas+' célula(s) caíam no mesmo lote + serviço e valeu a última'+
