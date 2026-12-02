@@ -33322,56 +33322,49 @@
       ['Obra','Cronograma considerado']];
     rs.forEach(function(r){ fl.push([r.nome,r.cenarioUsado||'']); });
     fl.push([]); fl.push(['As abas "Consolidado" e de cada obra seguem os filtros acima. A aba "Dados" traz todos os recursos, sem filtro.']);
-    // Consolidado
+    fl.push(['Em todas as abas: um recurso (ou obra) por linha e um período por coluna — a 1ª linha é o rótulo do período, a 2ª a segunda-feira em que ele começa.'+(mes?' No mês vale o pico.':'')]);
+    /* Layout pedido pela obra: RECURSO por linha, PERÍODO (semana ou mês) por coluna — duas
+     * linhas de cabeçalho, o rótulo do período e a segunda-feira em que ele começa. */
+    var cabPer=function(fixas,pers){
+      return [fixas.concat(pers.map(function(p){ return p.lab; })),
+              fixas.map(function(){ return ''; }).concat(pers.map(function(p){ return p.d; }))];
+    };
+    var picoSoma=function(recs,p,fn){ var m=0; p.idx.forEach(function(i){ var t=0; recs.forEach(function(x){ t+=fn(x,i); }); m=Math.max(m,t); }); return m; };
+    // Consolidado: uma linha por obra (previsto), o total e o realizado
     var C=gerHistConsolidado(rs);
-    var cab=['Período','Início'].concat(C.series.map(function(x){ return x.r.nome; })).concat(['Total previsto','Realizado']);
-    var linhas=[cab];
-    C.pers.forEach(function(p,j){
-      var linha=[p.lab,p.d];
-      if(mes){
-        var b=C.rep[j];
-        C.series.forEach(function(x){ linha.push(r1(x.prev[b])); });
-        linha.push(r1(C.totP[b]));
-      } else {
-        var i=p.idx[0];
-        C.series.forEach(function(x){ linha.push(r1(x.prev[i])); });
-        linha.push(r1(C.totP[i]));
-      }
-      linha.push(r1(C.real[j]));
-      linhas.push(linha);
+    var linhas=cabPer(['Obra','Cronograma considerado'],C.pers);
+    C.series.forEach(function(x){
+      linhas.push([x.r.nome,x.r.cenarioUsado||''].concat(C.pers.map(function(p,j){
+        return r1(mes?x.prev[C.rep[j]]:x.prev[p.idx[0]]); })));
     });
+    linhas.push(['Total previsto',''].concat(C.pers.map(function(p,j){ return r1(mes?C.totP[C.rep[j]]:C.totP[p.idx[0]]); })));
+    linhas.push(['Realizado',''].concat(C.pers.map(function(p,j){ return r1(C.real[j]); })));
     XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet(fl),'Filtros');
     XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet(linhas),'Consolidado');
-    // uma aba por obra: período × recurso
+    var rotCl={direto:'Direta',indireto:'Indireta',terceirizado:'Terceirizada'};
+    var desc=function(x){ return [x.n,x.tipo==='equipamento'?'Equipamento':'Função',
+      x.tipo==='funcao'?(rotCl[x.classe]||'Sem classificação'):(x.cat||'(sem grupo)')]; };
+    // uma aba por obra: um recurso por linha (previsto), o total previsto e o realizado
     rs.forEach(function(r){
       var H=r.hist2, recs=H.recs.filter(gerHfPassa), pers=gerPeriodos(H.datas);
-      var c2=['Período','Início'].concat(recs.map(function(x){ return x.n; })).concat(['Total previsto','Total realizado']);
-      var L=[c2];
-      pers.forEach(function(p){
-        var linha=[p.lab,p.d], tp=0, tr=0;
-        recs.forEach(function(x){ var v=gerPico(x.prev,p); linha.push(r1(v)); });
-        var sp=p.idx.map(function(i){ var t=0; recs.forEach(function(x){ t+=x.prev[i]||0; }); return t; });
-        var sr=p.idx.map(function(i){ var t=0; recs.forEach(function(x){ t+=gerHfReal(x,i); }); return t; });
-        tp=Math.max.apply(null,[0].concat(sp)); tr=Math.max.apply(null,[0].concat(sr));
-        linha.push(r1(tp)); linha.push(r1(tr));
-        L.push(linha);
-      });
+      var L=cabPer(['Recurso','Tipo','Classe / grupo'],pers);
+      recs.forEach(function(x){ L.push(desc(x).concat(pers.map(function(p){ return r1(gerPico(x.prev,p)); }))); });
+      L.push(['Total previsto','',''].concat(pers.map(function(p){ return r1(picoSoma(recs,p,function(x,i){ return x.prev[i]||0; })); })));
+      L.push(['Total realizado','',''].concat(pers.map(function(p){ return r1(picoSoma(recs,p,gerHfReal)); })));
       XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet(L),nomeAba(r.nome));
     });
-    // todos os dados, sem filtro
-    var D=[['Obra','Cronograma considerado','Recurso','Tipo','Classe (mão de obra)','Grupo (equipamento)','Período','Início','Previsto','Realizado','Próprio','Terceiro']];
-    var rotCl={direto:'Direta',indireto:'Indireta',terceirizado:'Terceirizada'};
+    // Dados: todos os recursos de todas as obras, sem filtro — uma linha por recurso e medida
+    var eixoD=gerEixo(rs.map(function(r){ return r.hist2.datas; })), persD=gerPeriodos(eixoD);
+    var D=cabPer(['Obra','Cronograma considerado','Recurso','Tipo','Classe / grupo','Medida'],persD);
     rs.forEach(function(r){
-      var H=r.hist2, pers=gerPeriodos(H.datas);
+      var H=r.hist2, pos={}; H.datas.forEach(function(d,i){ pos[d]=i; });
+      var noEixo=function(arr){ return eixoD.map(function(d){ var i=pos[d]; return i==null?0:(arr[i]||0); }); };
       H.recs.forEach(function(x){
-        var prop=x.real.map(function(v,i){ return Math.max(0,(v||0)-Math.min(v||0,x.terc[i]||0)); });
-        var terc=x.real.map(function(v,i){ return Math.min(v||0,x.terc[i]||0); });
-        pers.forEach(function(p){
-          var pv=gerPico(x.prev,p), rv=gerPico(x.real,p);
-          if(!(pv>0)&&!(rv>0))return;
-          D.push([r.nome,r.cenarioUsado||'',x.n,x.tipo==='equipamento'?'Equipamento':'Função',
-            x.tipo==='funcao'?(rotCl[x.classe]||'Sem classificação'):'',x.tipo==='equipamento'?(x.cat||'(sem grupo)'):'',
-            p.lab,p.d,r1(pv),r1(rv),r1(gerPico(prop,p)),r1(gerPico(terc,p))]);
+        var prev=noEixo(x.prev), real=noEixo(x.real), terc=noEixo(x.real.map(function(v,i){ return Math.min(v||0,x.terc[i]||0); }));
+        var prop=real.map(function(v,i){ return Math.max(0,v-terc[i]); });
+        [['Previsto',prev],['Realizado',real],['Próprio',prop],['Terceiro',terc]].forEach(function(m,k){
+          if(k>0&&!real.some(function(v){ return v>0; }))return;   // sem apontamento: só a linha do previsto
+          D.push([r.nome,r.cenarioUsado||''].concat(desc(x)).concat([m[0]]).concat(persD.map(function(p){ return r1(gerPico(m[1],p)); })));
         });
       });
     });
