@@ -28515,7 +28515,7 @@
         var si2=colServ[c2].si;
         var ch=window._LOTIDS[li2]+'::'+SERV[si2].id;
         if(porChave[ch])dupCelulas++; else ordem.push(ch);
-        porChave[ch]={loteId:window._LOTIDS[li2],servicoId:SERV[si2].id,quantidade:val,unidade:SERV[si2].u};
+        porChave[ch]={loteId:window._LOTIDS[li2],servicoId:SERV[si2].id,quantidade:val,unidade:SERV[si2].u,nomeServ:SERV[si2].n};
       }
     }
     var pendentes=ordem.map(function(ch){ return porChave[ch]; });
@@ -28529,13 +28529,35 @@
       await sbLoadCadastro(selectedObra.id);
     }
     var cenOk=[], cenErro=[];
-    var aplicaEm=function(snap){
+    /* O cenário guarda os serviços DELE (snap.servicos) e lê o saldo por lote::id-do-serviço.
+     * Cenário criado antes de um serviço ser refeito na obra (apagado e cadastrado de novo,
+     * dividido em dois...) tem o serviço com OUTRO id — gravar com o id de hoje da obra punha o
+     * número numa chave que o cenário não lê, e a tela dele não mudava. Então, quando o id da
+     * obra não existe no cenário, o serviço é procurado pelo NOME entre os dele. O que nem pelo
+     * nome existe no cenário é avisado: aquele saldo só vale na obra. */
+    var cenSemServ={};
+    var aplicaEm=function(snap,rotulo){
       var q=snap.quantidades?snap.quantidades:JSON.parse(JSON.stringify(qObra||{}));
-      pendentes.forEach(function(p){ q[p.loteId+'::'+p.servicoId]=p.quantidade; });
+      var lista=(snap.servicos&&snap.servicos.length)?snap.servicos:null, idSnap={}, porNome={};
+      if(lista)lista.forEach(function(x){ idSnap[x.id]=1; porNome[chaveNomeServ(x.nome)]=x.id; });
+      var nomeDe={}; SERV.forEach(function(sv){ nomeDe[sv.id]=sv.n; });
+      pendentes.forEach(function(p){
+        var sid=p.servicoId;
+        if(lista&&!idSnap[sid]){
+          var alt=porNome[chaveNomeServ(nomeDe[sid]||p.nomeServ||'')];
+          if(alt)sid=alt;
+          else if(rotulo){ (cenSemServ[rotulo]||(cenSemServ[rotulo]={}))[nomeDe[sid]||p.nomeServ||sid]=1; }
+        }
+        q[p.loteId+'::'+sid]=p.quantidade;
+      });
       snap.quantidades=q;
     };
     for(var dc=0;dc<dest.cenarios.length;dc++){
-      try{ var cg=await gravaNoSnapCenario(dest.cenarios[dc],aplicaEm); cenOk.push(cg.nome); }
+      try{
+        var rotC=destinoTexto({obra:false,cenarios:[dest.cenarios[dc]]});
+        var cg=await gravaNoSnapCenario(dest.cenarios[dc],function(snap){ aplicaEm(snap,rotC); });
+        cenOk.push(cg.nome);
+      }
       catch(e){ cenErro.push(destinoTexto({obra:false,cenarios:[dest.cenarios[dc]]})+': '+((e&&e.message)||e)); }
     }
     if(cenOk.length&&!dest.obra)qtyCount=pendentes.length;
@@ -28555,7 +28577,8 @@
     }
     var unicos={}; semServico.forEach(function(n){unicos[n]=1;});
     var unicosL={}; semLote.forEach(function(n){unicosL[n]=1;});
-    return {createdLot:createdLot,qtyCount:qtyCount,semServico:Object.keys(unicos),
+    var cenSemServL=Object.keys(cenSemServ).map(function(k){ return k+': '+Object.keys(cenSemServ[k]).join(', '); });
+    return {createdLot:createdLot,qtyCount:qtyCount,semServico:Object.keys(unicos),cenSemServ:cenSemServL,
             naoNumero:naoNumero,semLote:Object.keys(unicosL),erro:erro,
             enviadas:pendentes.length,naoPersistiu:naoPersistiu,cenOk:cenOk,cenErro:cenErro,
             dupCelulas:dupCelulas,lotesRepetidos:Object.keys(lotesRepetidos),lotesRepDet:lotesRepetidos,servRepetidos:Object.keys(servRepetidos)};
@@ -28604,6 +28627,8 @@
     var p=[];
     if(r.erro)p.push('A gravação das quantidades falhou: '+r.erro+'\n\nNada (ou quase nada) foi salvo. Confira a conexão e tente de novo.');
     if(r.cenErro&&r.cenErro.length)p.push('Não deu pra gravar em '+r.cenErro.length+' destino(s):'+NL+r.cenErro.map(function(t){ return '• '+t; }).join(NL));
+    if(r.cenSemServ&&r.cenSemServ.length)p.push('Serviços que o cenário não tem (nem com outro cadastro, nem pelo nome) — o saldo deles foi gravado, mas o cenário não mostra:'+NL+
+      r.cenSemServ.map(function(t){ return '• '+t; }).join(NL)+NL+'Pra eles aparecerem, abra o cenário e salve os serviços nele (Serviços → Salvar → marque o cenário).');
     if(!r.erro&&r.naoPersistiu)
       p.push(r.naoPersistiu+' de '+r.enviadas+' quantidades foram enviadas mas NÃO ficaram gravadas no banco.'+
         NL+NL+'O banco aceitou a chamada e devolveu os valores antigos — quase sempre é permissão (RLS) na tabela lote_servico, ou o seu perfil nesta obra não permite editar.');
