@@ -9068,12 +9068,40 @@
   /** Produtividade no cadastro. Serviço de equipe compartilhada tem o campo travado: o número
    *  vem da cota do grupo, e deixar editável um campo que o próximo cálculo sobrescreve é
    *  pior do que não ter campo. */
+  /* Serviço de equipe compartilhada: a produtividade é o limite da EQUIPE (ou a cota própria do
+   * serviço, quando tem) dividido pelas equipes dele. O campo ficava travado e mandava pra outra
+   * tela; agora edita aqui mesmo, e o número digitado vira o limite semanal da equipe — que vale
+   * pra todos os serviços que a dividem, então a dica e a linha de baixo dizem isso. */
   function sprod(s){
     var c=ecDe(s);
     if(!c)return sinp('produtividade',pnum(s.p),'90px','number');
-    return '<input class="einp" type="number" value="'+pnum(s.p)+'" style="width:90px" disabled '+
-      'title="Vem da equipe compartilhada '+escAttr(c.nome)+': cota de '+fmtBR(c.cota)+' '+escAttr(s.u)+'/sem ÷ '+Math.max(1,s.eq||1)+' equipe(s). Mude em Cadastros → Equipes.">'+
-      '<div class="note" style="font-size:10.5px;margin-top:2px">⇄ '+escAttr(c.nome)+'</div>';
+    var si=SERV.indexOf(s), eq=Math.max(1,s.eq||1), propria=+c.cota>0;
+    var dica=propria
+      ?('Equipe compartilhada "'+c.nome+'". Este serviço tem limite próprio de '+fmtBR(c.cota)+' '+s.u+'/sem ÷ '+eq+' equipe(s). Mudar aqui muda esse limite (e sobe o da equipe, se passar dele).')
+      :('Equipe compartilhada "'+c.nome+'": limite de '+fmtBR(+c.lim||0)+' '+s.u+'/sem ÷ '+eq+' equipe(s). Mudar aqui muda o limite da EQUIPE — vale pra todos os serviços que a dividem.');
+    return '<input class="einp" type="number" data-ecprod="'+si+'" value="'+pnum(s.p)+'" style="width:90px" title="'+escAttr(dica)+'">'+
+      '<div class="note" style="font-size:10.5px;margin-top:2px" title="'+escAttr(dica)+'">⇄ '+escAttr(c.nome)+
+        (propria?' · próprio':(' · '+fmtBR(+c.lim||0)+'/sem'))+'</div>';
+  }
+  /** Produtividade digitada num serviço de equipe compartilhada: vira o limite semanal (da
+   *  equipe, ou o próprio do serviço) = produtividade × equipes do serviço. ecGrava recalcula a
+   *  produtividade de todos os membros e marca os serviços pra salvar. */
+  function ecProdEdita(si,valor){
+    var sv=SERV[si], c=ecDe(sv); if(!c)return;
+    var g=ecGrupo(c.g); if(!g)return;
+    var Pn=Math.max(0,Math.floor(pnum(valor)||0)), semanal=Pn*Math.max(1,+sv.eq||1);
+    var msg;
+    if(+c.cota>0){
+      g.itens.forEach(function(it){ if(it.si===si)it.cota=semanal; });
+      if(semanal>(+g.lim||0)){ g.lim=semanal; msg='o limite da equipe "'+g.nome+'" subiu junto, pra '+fmtBR(semanal)+'/semana'; }
+      else msg='limite próprio de '+sv.n+': '+fmtBR(semanal)+'/semana';
+    } else {
+      g.lim=semanal;
+      msg='limite da equipe "'+g.nome+'": '+fmtBR(semanal)+' '+(g.un||sv.u||'')+'/semana — vale pra '+g.itens.length+' serviço(s)';
+    }
+    ecGrava(g);
+    go('cad-serv');
+    toast('Produtividade alterada — '+msg+'. Salve pra gravar.');
   }
   function sinp(field,v,w,type){return '<input class="einp" data-field="'+field+'" type="'+(type||'text')+'" value="'+(v===''||v==null?'':escAttr(v))+'"'+(w?' style="width:'+w+'"':'')+'>';}
   /* Macro-grupo do serviço. Mora em servicos.grupo, que a migração 29 já criou com esse
@@ -15855,6 +15883,9 @@
           if(r&&!projWeek){alert('Essa semana não existe dentro do cronograma.');inp.value='';return;}
           saveSvcCfgField(+inp.getAttribute('data-si'),inp.getAttribute('data-cfgcalweek'),projWeek);
         });
+      });
+      document.querySelectorAll('[data-ecprod]').forEach(function(inp){
+        inp.addEventListener('change',function(){ ecProdEdita(+inp.getAttribute('data-ecprod'),inp.value); });
       });
       var addB=document.getElementById('addServico');
       if(addB)addB.addEventListener('click',addServicoRow);
