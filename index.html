@@ -18902,6 +18902,14 @@
     // No modo manual o cronograma é SÓ o que foi desenhado: lote sem colocação não entra na
     // fila automática, senão o app voltaria a preencher sozinho o que o usuário deixou de fora.
     var MANUAL=tcManual();
+    /* Modo manual: o cronograma É o que foi desenhado, e quem desenha é ofiCalc. Recalcular
+     * aqui por outro caminho dava outro resultado em casos de borda — serviços processados um
+     * por vez em vez de pela ordem das semanas, o que muda quem pega a capacidade de uma equipe
+     * compartilhada ou a semana de um bloco forçado. Era assim que o Ver, o PDF, a Curva S e o
+     * histograma saíam diferentes da matriz editada. Agora o motor lê o plano gravado em OVR
+     * (tcmLeOvr) e passa pela MESMA conta da prancheta: tela e cronograma salvo são o mesmo
+     * cálculo, não dois cálculos que deveriam concordar. */
+    if(MANUAL)return cronoManualDoPlano();
     var order=topoSortServices();
     var periods=calRainPeriods(), wfCache={};
     /* "Não pode acontecer antes de": piso duro por lote. Diferente da predecessora, que define a
@@ -19195,6 +19203,25 @@
         var maxEnd=0; svcSegs.forEach(function(sg){maxEnd=Math.max(maxEnd,sg.start+sg.dur-1);});
         if(maxEnd>target)svcSegs.forEach(function(sg){sg.overTarget=true;});
       }
+    });
+    return segs;
+  }
+  /** O cronograma do modo manual, pela conta da prancheta (ver buildScheduleCalc). Funciona
+   *  dentro de withSnapshot: tcmLeOvr lê OVR/SERV/QTY do retrato que estiver valendo. */
+  function cronoManualDoPlano(){
+    var semFatia=OFI_SEM_FATIA;   // as pendências da tela são da prancheta, não desta leitura
+    var calc=ofiCalc(tcmLeOvr());
+    OFI_SEM_FATIA=semFatia;
+    var segs=calc.map(function(g){
+      var sv=SERV[g.si]||{};
+      return {li:g.li,si:g.si,team:g.team,teams:Math.max(1,sv.eq||1),start:g.start,dur:g.dur,qty:g.qty,wq:g.wq,
+        color:g.color,name:g.name,adjusted:true,pinned:true,forca:!!g.forca};
+    });
+    SERV.forEach(function(sv,si){
+      var alvo=(sv.cfg&&sv.cfg.targetEndWeek>0)?sv.cfg.targetEndWeek:null; if(!alvo)return;
+      var dele=segs.filter(function(g){ return g.si===si; }), fim=0;
+      dele.forEach(function(g){ fim=Math.max(fim,g.start+g.dur-1); });
+      if(fim>alvo)dele.forEach(function(g){ g.overTarget=true; });
     });
     return segs;
   }
