@@ -27770,11 +27770,120 @@
     var n=Number(t);
     return isFinite(n)?n:null;
   }
-  async function importLotesSection(wsLot){
-    cargaMais();
-    try{ return await importLotesInterno(wsLot); } finally{ cargaMenos(); }
+  /* ================= Destino da importação =================
+   * Quantidade de lote mora em dois lugares: no cadastro da obra (lote_servico) e no retrato
+   * de cada cenário (snap.quantidades), que guarda o saldo DELE. A importação gravava só na
+   * obra — e o cenário, que tem saldo próprio, continuava com o número antigo: parecia que a
+   * importação não salvava. Pior: importar com um cenário aberto no editor recarregava a
+   * obra e tirava a pessoa de dentro dele. Agora quem importa escolhe pra onde vão os dados. */
+  function escolheDestinoImport(titulo,explica){
+    return new Promise(function(ok){
+      var podeBase=IS_APP_ADMIN&&!isReadOnly();
+      var padrao=ACTIVE_CENARIO?ACTIVE_CENARIO.id:(CENARIO_VISTA?CENARIO_VISTA.id:'obra');
+      var cens=CENARIOS.slice().sort(function(a,b){
+        var ta=a.tipo==='baseline'?1:0, tb=b.tipo==='baseline'?1:0;
+        return (ta-tb)||((a.ordem||0)-(b.ordem||0));
+      });
+      var algumMarcado=false;
+      var linha=function(id,rot,sub,marcado,desab){
+        marcado=marcado&&!desab; if(marcado)algumMarcado=true;
+        return '<label style="display:flex;gap:10px;align-items:flex-start;padding:8px 10px;border:1px solid var(--line);border-radius:6px;margin-bottom:6px;'+(desab?'opacity:.5;cursor:not-allowed':'cursor:pointer')+'">'+
+          '<input type="checkbox" data-impdest="'+escAttr(id)+'"'+(marcado?' checked':'')+(desab?' disabled':'')+' style="margin-top:3px">'+
+          '<span><b style="font-size:13px">'+escAttr(rot)+'</b><br><span style="font-size:11.5px;color:var(--muted)">'+sub+'</span></span></label>';
+      };
+      var itens=cens.map(function(c){
+        var base=c.tipo==='baseline';
+        var aberto=ACTIVE_CENARIO&&ACTIVE_CENARIO.id===c.id, visto=CENARIO_VISTA&&CENARIO_VISTA.id===c.id;
+        var sub=base
+          ?('Linha de base '+escAttr(c.revisao||'')+(c.ativo?' (ativa)':'')+' — '+(podeBase?'congelada: mudar o saldo dela muda o previsto da obra':'congelada; só o desenvolvedor altera'))
+          :('Cenário'+(aberto?' — <b>aberto no editor agora</b>':(visto?' — <b>na tela agora</b>':'')));
+        if(!(c.snap&&c.snap.quantidades))sub+=' · hoje usa o saldo da obra';
+        return linha(c.id,c.nome,sub,padrao===c.id,base&&!podeBase);
+      });
+      var obraHTML=linha('obra','Obra (cadastro)','O saldo da obra em Lotes e quantidades — o que vale fora dos cenários.'+
+        (autoGerado()?' O cronograma gerado fica desatualizado até você clicar em Gerar.':''),padrao==='obra',false);
+      if(!algumMarcado)obraHTML=obraHTML.replace('data-impdest="obra"','data-impdest="obra" checked');
+      var back=document.createElement('div'); back.className='segmenu-backdrop';
+      back.innerHTML='<div class="segmenu-panel card" style="max-width:560px">'+
+        '<div class="eyebrow" style="margin-bottom:2px">'+escAttr(titulo)+'</div>'+
+        '<div class="note" style="margin-bottom:12px">'+explica+'</div>'+
+        '<div class="eyebrow" style="margin-bottom:6px">Para onde vão os dados?</div>'+
+        obraHTML+itens.join('')+
+        '<div class="note" style="margin:8px 0 0">Lote novo e pacote contratual são da obra e entram nela de qualquer jeito — os cenários enxergam os mesmos lotes. O que muda por destino é o <b>saldo</b> (e o calendário, quando a planilha traz).</div>'+
+        '<div class="note" id="impDestErro" style="margin:8px 0 0;color:var(--crit)"></div>'+
+        '<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px">'+
+          '<button class="btn" id="impDestCancel">Cancelar</button>'+
+          '<button class="btn primary" id="impDestOk">Importar</button></div></div>';
+      document.body.appendChild(back);
+      var fecha=function(v){ back.remove(); ok(v); };
+      back.addEventListener('pointerdown',function(e){ if(e.target===back)fecha(null); });
+      back.querySelector('#impDestCancel').addEventListener('click',function(){ fecha(null); });
+      back.querySelector('#impDestOk').addEventListener('click',function(){
+        var dest={obra:false,cenarios:[]};
+        back.querySelectorAll('[data-impdest]').forEach(function(cb){
+          if(!cb.checked)return;
+          var id=cb.getAttribute('data-impdest');
+          if(id==='obra')dest.obra=true; else dest.cenarios.push(id);
+        });
+        if(!dest.obra&&!dest.cenarios.length){
+          back.querySelector('#impDestErro').textContent='Marque pelo menos um destino.'; return;
+        }
+        var bases=CENARIOS.filter(function(c){ return c.tipo==='baseline'&&dest.cenarios.indexOf(c.id)>=0; });
+        if(bases.length&&!confirm('Gravar também na linha de base ('+bases.map(function(c){ return c.revisao||c.nome; }).join(', ')+')?'+
+          String.fromCharCode(10,10)+'Ela é o previsto da obra: a Curva S, o histograma, a AVA e os relatórios passam a usar o saldo novo.'))return;
+        fecha(dest);
+      });
+    });
   }
-  async function importLotesInterno(wsLot){
+  function destinoTexto(dest){
+    var p=[]; if(dest.obra)p.push('obra');
+    dest.cenarios.forEach(function(id){
+      var c=CENARIOS.filter(function(x){ return x.id===id; })[0];
+      p.push((c&&c.tipo==='baseline')?('linha de base '+(c.revisao||c.nome)):('cenário "'+(c?c.nome:id)+'"'));
+    });
+    return p.join(', ');
+  }
+  /** Antes de importar: com um cenário aberto no editor, o que está em memória é ELE, e a
+   *  importação precisa da obra por baixo (lotes, ids, saldo). Guarda o que está na tela —
+   *  inclusive o que não foi salvo — pra devolver a pessoa ao mesmo lugar no fim. */
+  async function importDestinoAntes(dest){
+    dest.voltaEditor=null; dest.voltaVista=null; dest.telaAtiva=null;
+    if(ACTIVE_CENARIO){
+      var ca=CENARIOS.filter(function(x){ return x.id===ACTIVE_CENARIO.id; })[0];
+      if(ca){ dest.voltaEditor={id:ca.id,nome:ca.nome}; dest.telaAtiva=captureLiveSnapshot(); }
+      await sbLoadCadastro(selectedObra.id);
+    } else if(CENARIO_VISTA){ dest.voltaVista=CENARIO_VISTA.id; }
+  }
+  /** Depois: volta pro cenário que estava aberto (no editor, com as pendências de antes mais o
+   *  que foi importado nele) ou pro que estava sendo visto, já com o retrato novo. */
+  function importDestinoDepois(dest){
+    if(dest.voltaEditor&&dest.telaAtiva){
+      cenarioAbreNoEditor({id:dest.voltaEditor.id,nome:dest.voltaEditor.nome,snap:dest.telaAtiva},true);
+      return;
+    }
+    if(dest.voltaVista){
+      var cv=CENARIOS.filter(function(x){ return x.id===dest.voltaVista; })[0];
+      CENARIO_VISTA=cv?{id:cv.id,nome:cv.nome,snap:cv.snap||null}:null;
+    }
+  }
+  /** O cenário aberto no editor é um dos destinos? */
+  function destinoInclueTela(dest){ return !!(dest&&dest.telaAtiva&&dest.voltaEditor&&dest.cenarios.indexOf(dest.voltaEditor.id)>=0); }
+  /** Grava no retrato de um cenário: muda(snap) altera uma cópia, e só ela vai pro banco. */
+  async function gravaNoSnapCenario(id,muda){
+    var c=CENARIOS.filter(function(x){ return x.id===id; })[0];
+    if(!c)throw new Error('cenário não encontrado (foi apagado?)');
+    var snap=JSON.parse(JSON.stringify(c.snap||normalizeSnap(null)));
+    muda(snap);
+    await sbUpdateCenario(c.id,{ajustes_manuais:snap});
+    c.snap=snap;
+    return c;
+  }
+  async function importLotesSection(wsLot,dest){
+    cargaMais();
+    try{ return await importLotesInterno(wsLot,dest); } finally{ cargaMenos(); }
+  }
+  async function importLotesInterno(wsLot,dest){
+    dest=dest||{obra:true,cenarios:[]};
     var createdLot=0, qtyCount=0, semServico=[], naoNumero=0;
     if(!wsLot)return {createdLot:0,qtyCount:0,semServico:[],naoNumero:0};
     var lotAoa=sheetRows(wsLot);
@@ -27860,13 +27969,31 @@
     }
     var pendentes=ordem.map(function(ch){ return porChave[ch]; });
     var erro='';
-    try{ await sbUpsertQuantidades(selectedObra.id,pendentes); qtyCount=pendentes.length; }
-    catch(e){ erro=(e&&e.message)||String(e); }
-    await sbLoadCadastro(selectedObra.id);
+    /* O saldo da obra ANTES de gravar: é a base de um cenário que ainda não tem saldo próprio
+     * (lia o da obra). Aqui o QTY em memória é o da obra — importDestinoAntes garante isso. */
+    var qObra=dest.cenarios.length?captureQuantidades():null;
+    if(dest.obra){
+      try{ await sbUpsertQuantidades(selectedObra.id,pendentes); qtyCount=pendentes.length; }
+      catch(e){ erro=(e&&e.message)||String(e); }
+      await sbLoadCadastro(selectedObra.id);
+    }
+    var cenOk=[], cenErro=[];
+    var aplicaEm=function(snap){
+      var q=snap.quantidades?snap.quantidades:JSON.parse(JSON.stringify(qObra||{}));
+      pendentes.forEach(function(p){ q[p.loteId+'::'+p.servicoId]=p.quantidade; });
+      snap.quantidades=q;
+    };
+    for(var dc=0;dc<dest.cenarios.length;dc++){
+      try{ var cg=await gravaNoSnapCenario(dest.cenarios[dc],aplicaEm); cenOk.push(cg.nome); }
+      catch(e){ cenErro.push(destinoTexto({obra:false,cenarios:[dest.cenarios[dc]]})+': '+((e&&e.message)||e)); }
+    }
+    if(cenOk.length&&!dest.obra)qtyCount=pendentes.length;
+    // o cenário aberto no editor volta com o saldo novo, sem perder o que não tinha sido salvo
+    if(destinoInclueTela(dest)&&cenErro.length===0)aplicaEm(dest.telaAtiva);
     // Confere o que REALMENTE ficou gravado. Sem isso, uma escrita recusada pelo banco (RLS,
     // permissão) passava por sucesso e a tela aparecia zerada sem nenhuma explicação.
     var naoPersistiu=0;
-    if(!erro){
+    if(!erro&&dest.obra){
       var idxLote={}; (window._LOTIDS||[]).forEach(function(id,i){ idxLote[id]=i; });
       var idxServ={}; SERV.forEach(function(sv,i){ idxServ[sv.id]=i; });
       pendentes.forEach(function(q){
@@ -27879,7 +28006,7 @@
     var unicosL={}; semLote.forEach(function(n){unicosL[n]=1;});
     return {createdLot:createdLot,qtyCount:qtyCount,semServico:Object.keys(unicos),
             naoNumero:naoNumero,semLote:Object.keys(unicosL),erro:erro,
-            enviadas:pendentes.length,naoPersistiu:naoPersistiu,
+            enviadas:pendentes.length,naoPersistiu:naoPersistiu,cenOk:cenOk,cenErro:cenErro,
             dupCelulas:dupCelulas,lotesRepetidos:Object.keys(lotesRepetidos),servRepetidos:Object.keys(servRepetidos)};
   }
   /** Explica por que uma importação de lotes trouxe menos quantidade do que o esperado. Sem isso
@@ -27925,6 +28052,7 @@
     var NL=String.fromCharCode(10);
     var p=[];
     if(r.erro)p.push('A gravação das quantidades falhou: '+r.erro+'\n\nNada (ou quase nada) foi salvo. Confira a conexão e tente de novo.');
+    if(r.cenErro&&r.cenErro.length)p.push('Não deu pra gravar em '+r.cenErro.length+' destino(s):'+NL+r.cenErro.map(function(t){ return '• '+t; }).join(NL));
     if(!r.erro&&r.naoPersistiu)
       p.push(r.naoPersistiu+' de '+r.enviadas+' quantidades foram enviadas mas NÃO ficaram gravadas no banco.'+
         NL+NL+'O banco aceitou a chamada e devolveu os valores antigos — quase sempre é permissão (RLS) na tabela lote_servico, ou o seu perfil nesta obra não permite editar.');
@@ -27955,10 +28083,11 @@
   }
 
   /** Calendário — linha "Início" (data), "Paralisação" (início,fim) e "Chuva" (desc,início,fim,%prod,%dias). */
-  async function importCalendarioSection(wsCal){
+  async function importCalendarioSection(wsCal,dest){
+    dest=dest||{obra:true,cenarios:[]};
     if(!wsCal)return {calChanged:false};
     var calPatch={};
-    var feriadosSet={}; calHolidays().forEach(function(f){feriadosSet[f]=true;});
+    var feriadosSet={};   // só as paralisações DA PLANILHA; o calendário de cada destino entra em junta()
     var rainsFound=[];
     sheetRows(wsCal).forEach(function(row){
       if(!row||!row[0])return;
@@ -27980,12 +28109,34 @@
         rainsFound.push({desc:desc,start:rs,end:re,producao:isFinite(producao)?producao:20,dias:isFinite(dias)?dias:20});
       }
     });
-    var feriadosArr=Object.keys(feriadosSet).sort();
-    if(!calPatch.data_inicio&&!calPatch.data_inicio_matriz&&!feriadosArr.length&&!rainsFound.length)return {calChanged:false};
-    calPatch.feriados={holidayWeeks:feriadosArr,rainPeriods:rainsFound.length?rainsFound:calRainPeriods()};
-    await sbUpdateObra(selectedObra.id,calPatch);
-    window._OBRA=Object.assign({},window._OBRA,calPatch);
-    return {calChanged:true};
+    var novasParal=Object.keys(feriadosSet);
+    if(!calPatch.data_inicio&&!calPatch.data_inicio_matriz&&!novasParal.length&&!rainsFound.length)return {calChanged:false};
+    /* Cada destino soma as paralisações da planilha ao calendário que ELE já tem; chuva da
+     * planilha substitui a dele, e sem chuva na planilha fica a que havia. */
+    var junta=function(fer){
+      fer=fer||{}; var st={};
+      (fer.holidayWeeks||[]).forEach(function(f){ st[f]=true; });
+      novasParal.forEach(function(f){ st[f]=true; });
+      return {holidayWeeks:Object.keys(st).sort(),rainPeriods:rainsFound.length?rainsFound:(fer.rainPeriods||[])};
+    };
+    var res={calChanged:false,cenOk:[],cenErro:[],inicioSoObra:false};
+    if(dest.obra){
+      calPatch.feriados=junta({holidayWeeks:calHolidays(),rainPeriods:calRainPeriods()});
+      await sbUpdateObra(selectedObra.id,calPatch);
+      window._OBRA=Object.assign({},window._OBRA,calPatch);
+      res.calChanged=true;
+    } else if(calPatch.data_inicio||calPatch.data_inicio_matriz){
+      res.inicioSoObra=true;   // data de início é da obra: cenário não guarda
+    }
+    if(novasParal.length||rainsFound.length){
+      for(var dc=0;dc<dest.cenarios.length;dc++){
+        try{ var cg=await gravaNoSnapCenario(dest.cenarios[dc],function(snap){ snap.feriados=junta(snap.feriados); }); res.cenOk.push(cg.nome); }
+        catch(e){ res.cenErro.push(destinoTexto({obra:false,cenarios:[dest.cenarios[dc]]})+': '+((e&&e.message)||e)); }
+      }
+      if(destinoInclueTela(dest)&&!res.cenErro.length)dest.telaAtiva.feriados=junta(dest.telaAtiva.feriados);
+    }
+    if(res.cenOk.length)res.calChanged=true;
+    return res;
   }
 
   /** Ajustes manuais (OVR) — restaura equipe/sequência/produtividade por lote+serviço, por nome.
@@ -28045,15 +28196,24 @@
       alert('Planilha não reconhecida. Use um arquivo exportado por este app (abas "Servicos", "Lotes", "Calendario") — gere um modelo com "Exportar dados".');
       return;
     }
-    if(!confirm('Importar essa planilha nesta obra (serviços + lotes + calendário + ajustes manuais)? Serviços/lotes com o mesmo nome são atualizados; nomes novos criam registros novos. Isso não apaga o que já existe. Prefere importar só uma parte? Use "Importar Serviços"/"Importar Lotes"/"Importar Calendário". Se a planilha veio de "Exportar dados", ela também traz a configuração de cronograma (fila dinâmica, sem paralisações, predecessores, produtividades por equipe) e os ajustes manuais (equipe/sequência por lote), então o Tempo-Caminho recalculado tende a sair igual ao original — mas continua livre pra editar depois, nenhuma semana fica travada.'))return;
-
-    var rServ=await importServicosSection(wsServ);
-    var rLot=await importLotesSection(wsLot);
-    var rCal=await importCalendarioSection(wsCal);
+    var dest=await escolheDestinoImport('Importar planilha de dados',
+      'Serviços, lotes, quantidades, calendário e ajustes manuais. Serviços e lotes com o mesmo nome são atualizados; nomes novos criam registros novos — nada é apagado. '+
+      '<b>Serviços</b> são o cadastro da obra e vão pra ela; <b>quantidades e calendário</b> vão pros destinos marcados abaixo; os <b>ajustes manuais</b> entram no que estiver aberto na tela e esperam você salvar.');
+    if(!dest)return;
+    var rServ, rLot, rCal;
+    await importDestinoAntes(dest);
+    try{
+      rServ=await importServicosSection(wsServ);
+      rLot=await importLotesSection(wsLot,dest);
+      rCal=await importCalendarioSection(wsCal,dest);
+    } finally { importDestinoDepois(dest); }
+    // depois de voltar pro cenário: os ajustes entram no que está na tela
     var adjApplied=importAjustesSection(wb);
 
     go(current);
-    var resumo='Importado: '+rServ.createdServ+' serviço(s) novo(s), '+rServ.updatedServ+' atualizado(s), '+rLot.createdLot+' lote(s) novo(s), '+rLot.qtyCount+' quantidade(s)'+(rCal.calChanged?', calendário atualizado':'')+(adjApplied>0?', '+adjApplied+' ajuste(s) manual(is) — clique em "Salvar alterações" pra confirmar':'')+'.';
+    var resumo='Importado em '+destinoTexto(dest)+': '+rServ.createdServ+' serviço(s) novo(s), '+rServ.updatedServ+' atualizado(s), '+rLot.createdLot+' lote(s) novo(s), '+rLot.qtyCount+' quantidade(s)'+(rCal.calChanged?', calendário atualizado':'')+(adjApplied>0?', '+adjApplied+' ajuste(s) manual(is) — clique em "Salvar alterações" pra confirmar':'')+'.'+
+      (rCal.inicioSoObra?' A data de início da planilha não entrou: ela é da obra, e a obra não estava marcada.':'');
+    if(rCal.cenErro&&rCal.cenErro.length)rLot.cenErro=(rLot.cenErro||[]).concat(rCal.cenErro.map(function(t){ return 'calendário — '+t; }));
     var avisoQ=avisoQuantidades(rLot);
     if(avisoQ)alert(resumo+avisoQ); else toast(resumo);
   }
@@ -28072,22 +28232,34 @@
     if(!selectedObra){alert('Abra uma obra antes de importar.');return;}
     var wsLot=wb.Sheets['Lotes'];
     if(!wsLot){alert('Essa planilha não tem uma aba "Lotes". Gere um modelo com "Exportar dados".');return;}
-    if(!confirm('Importar só os LOTES e quantidades dessa planilha? Serviços, calendário e ajustes manuais não são tocados — as quantidades são casadas pelo nome dos serviços já cadastrados nesta obra. Lotes com o mesmo nome são atualizados; nomes novos criam lotes novos.'))return;
-    var r=await importLotesSection(wsLot);
+    var dest=await escolheDestinoImport('Importar lotes e quantidades',
+      'Só os lotes e as quantidades — serviços, calendário e ajustes manuais não são tocados. As quantidades casam pelo nome dos serviços já cadastrados; lotes com o mesmo nome são atualizados, nomes novos criam lotes novos.');
+    if(!dest)return;
+    var r;
+    await importDestinoAntes(dest);
+    try{ r=await importLotesSection(wsLot,dest); }
+    finally{ importDestinoDepois(dest); }
     go(current);
     var aviso=avisoQuantidades(r);
-    if(aviso)alert('Importado: '+r.createdLot+' lote(s) novo(s), '+r.qtyCount+' quantidade(s).'+aviso);
-    else toast('Importado: '+r.createdLot+' lote(s) novo(s), '+r.qtyCount+' quantidade(s).');
+    var resumoL='Importado em '+destinoTexto(dest)+': '+r.createdLot+' lote(s) novo(s), '+r.qtyCount+' quantidade(s).';
+    if(aviso)alert(resumoL+aviso); else toast(resumoL);
   }
 
   async function importOnlyCalendario(wb){
     if(!selectedObra){alert('Abra uma obra antes de importar.');return;}
     var wsCal=wb.Sheets['Calendario']||wb.Sheets['Calendário'];
     if(!wsCal){alert('Essa planilha não tem uma aba "Calendario". Gere um modelo com "Exportar dados".');return;}
-    if(!confirm('Importar só o CALENDÁRIO dessa planilha (data de início, paralisações e chuva)? Serviços, lotes e ajustes manuais não são tocados.'))return;
-    var r=await importCalendarioSection(wsCal);
+    var dest=await escolheDestinoImport('Importar calendário',
+      'Só o calendário: data de início, paralisações e chuva. Serviços, lotes e ajustes manuais não são tocados. A data de início é da obra — entra só se a obra estiver marcada.');
+    if(!dest)return;
+    var r;
+    await importDestinoAntes(dest);
+    try{ r=await importCalendarioSection(wsCal,dest); }
+    finally{ importDestinoDepois(dest); }
     go(current);
-    toast(r.calChanged?'Calendário atualizado.':'Nenhuma informação de calendário reconhecida nessa planilha.');
+    var NLc=String.fromCharCode(10);
+    if(r.cenErro&&r.cenErro.length)alert('Calendário: não deu pra gravar em '+r.cenErro.length+' destino(s):'+NLc+r.cenErro.join(NLc));
+    else toast(r.calChanged?('Calendário importado em '+destinoTexto(dest)+'.'+(r.inicioSoObra?' A data de início ficou de fora (é da obra).':'')):'Nenhuma informação de calendário reconhecida nessa planilha.');
   }
 
   async function importTempoCaminhoWorkbook(wb){
