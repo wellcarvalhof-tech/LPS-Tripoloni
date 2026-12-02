@@ -20722,7 +20722,7 @@
    *  uma altura maior que a real e a escala sairia menor do que podia.
    *  A medida NÃO depende do papel — por isso dá pra medir uma vez e testar vários tamanhos. */
   function pdfMedeMatriz(allIdxs,segsAll,semQtd){
-    allIdxs=allIdxs||viewLotIdxs(); segsAll=segsAll||buildSchedule();
+    allIdxs=allIdxs||viewLotIdxs(); segsAll=segsAll||segsDaTelaTC();
     var probe=document.createElement('div');
     probe.className='print-page';
     probe.style.cssText='position:absolute;left:-100000px;top:0;visibility:hidden;width:max-content';
@@ -21188,7 +21188,10 @@
     window._matrixZoom=1;
     renderCrono();
     var nome=(window._OBRA&&window._OBRA.nome)||(selectedObra&&selectedObra.nome)||'Obra';
-    var segs=buildSchedule(); var tw=1; segs.forEach(function(sg){tw=Math.max(tw,sg.start+sg.dur-1);});
+    /* O PDF é a matriz que está na tela — a mesma que se edita. Antes ele desenhava a
+     * referência (a linha de base, quando há): o que se montou à mão, inclusive os serviços
+     * forçados, não saía no papel como aparecia na edição. */
+    var segs=segsDaTelaTC(); var tw=1; segs.forEach(function(sg){tw=Math.max(tw,sg.start+sg.dur-1);});
     var d=new Date(), p2=function(n){return (n<10?'0':'')+n;};
     var gerado=p2(d.getDate())+'/'+p2(d.getMonth()+1)+'/'+d.getFullYear()+' '+p2(d.getHours())+':'+p2(d.getMinutes());
     var t=document.getElementById('printTitle'); if(t)t.textContent=nome+' — Rascunho';
@@ -21263,7 +21266,7 @@
       var P=pdfPapelAtual();
       var folha=pdfFolhaMM(P), margemMM=(P.margem==null?10:+P.margem);
       var pageW=(folha.w-2*margemMM)*pxPerMm, pageH=(folha.h-2*margemMM)*pxPerMm;
-      var segsAll=buildSchedule();
+      var segsAll=segsDaTelaTC();   // a matriz da tela, não a referência (ver exportPdf)
       var allIdxs=viewLotIdxs(); // respeita o filtro global de lotes em exibição
       if(window._pdfFormato==='unica'){
         /* Uma página do tamanho exato do conteúdo. Escala 1 (nada de letra encolhida); papel e
@@ -21276,7 +21279,7 @@
         if(foot)foot.innerHTML='';   // o resumo entra na mesma folha; não pode sair de novo
         mat.innerHTML='<div class="print-page" id="pgUnica">'+
           '<div class="print-page-head"><b>'+nome+' — Rascunho</b><span id="pgUnicaInfo">Gerado em '+gerado+' · '+tw+' semana'+(tw===1?'':'s')+'</span></div>'+
-          matrixTableCore(true,allIdxs,segsAll,{compacto:true,semQtd:!!P.semQtd})+
+          matrixTableCore(true,allIdxs,segsAll,{compacto:true,semQtd:!!P.semQtd,impressao:true})+
           (resumoHTML?('<div style="margin-top:8px">'+resumoHTML+'</div>'):'')+
         '</div>';
         var antes=mat.style.cssText;
@@ -21329,7 +21332,7 @@
           folhasHTML.push('<div class="print-page'+(n<total?' brk':'')+'">'+
             '<div class="print-page-head"><b>'+nome+' — Rascunho</b><span>Gerado em '+gerado+' · '+tw+' semana'+(tw===1?'':'s')+faixa+'</span></div>'+
             '<div class="print-zoom" style="zoom:'+scale+'">'+
-              matrixTableCore(true,chunk,segsAll,{wIni:fx.de,wFim:fx.ate,semSumario:!fx.ultima,compacto:true,semQtd:!!P.semQtd})+'</div></div>');
+              matrixTableCore(true,chunk,segsAll,{wIni:fx.de,wFim:fx.ate,semSumario:!fx.ultima,compacto:true,semQtd:!!P.semQtd,impressao:true})+'</div></div>');
         });
       });
       mat.innerHTML=folhasHTML.join('');
@@ -28941,10 +28944,13 @@
         var inner=subs.map(function(sc,i){
           var rk=sc.w+'::'+sc.sg.li+'::'+sc.sg.si, r=RESTR[rk];
           var badge=r?'<span class="tcm-badge" style="background:'+r.cat+'" title="'+escAttr(r.n+' restrição(ões) em aberto · '+r.lab)+'">▲'+r.n+'</span>':'';
-          var overBadge=(sc.isEnd&&sc.sg.overTarget)?'<span class="tcm-badge" style="background:var(--crit)" title="Previsão de término depois da semana alvo">⚠</span>':'';
+          /* No PDF a matriz sai como na edição: sem ⚠ (é alerta de quem monta, não informação
+           * pra quem recebe) e, no manual, sem o contorno de "ajustado" — lá todo bloco é
+           * colocado à mão, e o contorno em tudo só sujaria a folha. */
+          var overBadge=(!opts.impressao&&sc.isEnd&&sc.sg.overTarget)?'<span class="tcm-badge" style="background:var(--crit)" title="Previsão de término depois da semana alvo">⚠</span>':'';
           var grip=sc.isStart?'<span class="tcm-grip">⋮</span>':'';
           var teamTag=sc.isStart?'<span class="tcm-team">'+teamLabel(sc.sg.name,sc.sg.team)+'</span>':'';
-          var adj=sc.sg.adjusted?';outline:2px solid #fff;outline-offset:-2px':'';
+          var adj=(sc.sg.adjusted&&!(opts.impressao&&tcManual()))?';outline:2px solid #fff;outline-offset:-2px':'';
           var etp=lbTexto(sc.sg,sc.w);
           /* "Sem quantidades": a celula leva o NOME do servico no lugar do numero, e so na
            * primeira semana do segmento — repetir o nome em cada semana de uma barra de 15
