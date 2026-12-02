@@ -1006,12 +1006,26 @@
     return r.data||null;
   }
   /** Histórico de alterações da obra (migração 23). filtros: {tabela, email, limite} */
+  /* A lista vem LEVE: sem `antes` e `depois`. Uma alteração de cenário ou da obra carrega o
+   * retrato inteiro do cronograma (ajustes, saldo, orçamento) — duzentas delas de uma vez
+   * passavam do tempo que o banco dá pra uma consulta ("statement timeout"), e o histórico
+   * não abria justamente na obra mais movimentada. O conteúdo vem depois, em lotes pequenos
+   * (sbAuditoriaDetalhes), e o dos registros pesados só quando alguém pede. */
   async function sbListAuditoria(obraId,filtros){
     filtros=filtros||{};
-    var q=SB.from('auditoria').select('id,email,tabela,registro_id,acao,antes,depois,em').eq('obra_id',obraId).order('em',{ascending:false}).limit(filtros.limite||200);
+    var q=SB.from('auditoria').select('id,email,tabela,registro_id,acao,em')
+      .eq('obra_id',obraId).order('em',{ascending:false}).limit(filtros.limite||200);
     if(filtros.tabela)q=q.eq('tabela',filtros.tabela);
     if(filtros.email)q=q.eq('email',filtros.email);
+    if(filtros.de)q=q.gte('em',filtros.de);
+    if(filtros.ate)q=q.lte('em',filtros.ate);
     var r=await q;
+    if(r.error)throw r.error;
+    return r.data||[];
+  }
+  async function sbAuditoriaDetalhes(ids){
+    if(!ids.length)return [];
+    var r=await SB.from('auditoria').select('id,antes,depois').in('id',ids);
     if(r.error)throw r.error;
     return r.data||[];
   }
@@ -1445,7 +1459,7 @@
     try{ lastObra=safeStore.getItem('lps-tripoloni-lastobra'); lastView=safeStore.getItem('lps-tripoloni-lastview'); }catch(e){}
     if(lastObra&&(window._OBRAS||[]).some(function(o){return o.id===lastObra;})){
       await selectObra(lastObra,lastView,true);
-      if(selectedObra&&selectedObra.id===lastObra)return;
+      if(selectedObra&&selectedObra.id===lastObra){ ctxRestaura(); return; }
     }
     showLanding();
   }
@@ -30122,6 +30136,11 @@
    * fez, quando, em que tabela e QUAIS CAMPOS mudaram (valor antes → depois). Só planejador
    * da obra e o desenvolvedor enxergam. */
   var LOG_TABELA='', LOG_EMAIL='', LOG_LIMITE=200, LOG_LISTA=null, LOG_ERRO='';
+  /* Período: dia (aaaa-mm-dd) e horas (hh:mm). Dia vazio = sem recorte de data. */
+  var LOG_DIA='', LOG_DE='', LOG_ATE='';
+  var LOG_DET={}, LOG_DET_ERRO={}, LOG_DET_PEDIDO={}, LOG_GERACAO=0;
+  /* Tabelas cujo registro carrega o cronograma inteiro: o detalhe só vem quando pedido. */
+  var LOG_PESADAS={obras:1,cenarios:1};
   var LOG_NOMES={obras:'Obra',lotes:'Lotes',servicos:'Serviços',lote_servico:'Quantidades (lote × serviço)',
     equipes:'Equipes',servico_precedencias:'Precedências',cenarios:'Cenários',recursos:'Recursos do histograma',
     apontamento_recursos:'Realizado (histograma)',apoio_admin:'Apoio Administrativo',apoio_alocacao:'Alocação do apoio',
@@ -30129,41 +30148,137 @@
     compromissos:'Compromissos',obra_membros:'Acessos',lote_estacas:'Estacas',estaca_quantidades:'Quantidades por estaca',
     estaca_apontamentos:'Apontamentos por estaca'};
   var LOG_IGNORA={id:1,obra_id:1,created_at:1,updated_at:1,created_by:1,ordem:1};
+  /* Nomes legíveis das partes do retrato de um cenário / da obra. */
+  var LOG_PARTES={ovr:'ajustes da matriz (equipes, semanas, desenho manual)',quantidades:'saldo (quantidades)',servicos:'parâmetros dos serviços',
+    feriados:'calendário',orcamento:'orçamento',motor:'motor de cálculo',ajustes_manuais:'cronograma (ajustes da matriz)',
+    cronograma_auto:'cronograma gerado',feriados_obra:'calendário'};
   function logNomeTabela(t){ return LOG_NOMES[t]||t; }
+  function logStr(v){ return (v&&typeof v==='object')?JSON.stringify(v):String(v==null?'':v); }
+  function logCurto(t){ t=String(t); return t.length>60?(t.slice(0,60)+'…'):t; }
+  /** Quantas chaves de um objeto mudaram (inclui as que entraram e as que saíram). */
+  function logContaMud(a,d){
+    a=(a&&typeof a==='object'&&!Array.isArray(a))?a:{}; d=(d&&typeof d==='object'&&!Array.isArray(d))?d:{};
+    var ks={}, n=0, tot=0;
+    Object.keys(a).forEach(function(k){ ks[k]=1; }); Object.keys(d).forEach(function(k){ ks[k]=1; });
+    Object.keys(ks).forEach(function(k){ tot++; if(logStr(a[k])!==logStr(d[k]))n++; });
+    return {n:n,tot:tot,antes:Object.keys(a).length,depois:Object.keys(d).length};
+  }
+  /** O que mudou num valor grande (o retrato do cronograma): parte por parte, com contagem. */
+  function logMudancaGrande(k,va,vd){
+    var nome=LOG_PARTES[k]||k;
+    if(va&&vd&&typeof va==='object'&&typeof vd==='object'&&!Array.isArray(va)&&!Array.isArray(vd)){
+      var partes=[];
+      var ks={}; Object.keys(va).forEach(function(x){ ks[x]=1; }); Object.keys(vd).forEach(function(x){ ks[x]=1; });
+      Object.keys(ks).forEach(function(x){
+        if(logStr(va[x])===logStr(vd[x]))return;
+        var c=logContaMud(va[x],vd[x]);
+        var info=(Array.isArray(va[x])||Array.isArray(vd[x]))
+          ?((Array.isArray(va[x])?va[x].length:0)+' → '+(Array.isArray(vd[x])?vd[x].length:0)+' itens')
+          :((va[x]&&typeof va[x]==='object')||(vd[x]&&typeof vd[x]==='object'))
+            ?(c.n+' de '+c.tot+' itens'+(c.depois<c.antes?(' · <b style="color:var(--crit)">'+(c.antes-c.depois)+' sumiram</b>'):''))
+            :(escAttr(logCurto(logStr(va[x])||'—'))+' → '+escAttr(logCurto(logStr(vd[x])||'—')));
+        partes.push('<b>'+escAttr(LOG_PARTES[x]||x)+'</b>: '+info);
+      });
+      return '<b>'+escAttr(nome)+'</b> — '+(partes.length?partes.join(' · '):'mudou');
+    }
+    return '<b>'+escAttr(nome)+'</b>: '+escAttr(logCurto(logStr(va)||'—'))+' → '+escAttr(logCurto(logStr(vd)||'—'));
+  }
+  /** Nome do registro sem ler o conteúdo: cenário e obra a tela já conhece; o resto vem
+   *  junto com o detalhe. */
+  function logNome(l){
+    var det=LOG_DET[l.id];
+    if(det){ var n=((det.depois||{}).nome)||((det.antes||{}).nome)||((det.depois||{}).email)||((det.antes||{}).email)||''; if(n)return n; }
+    if(l.tabela==='cenarios'){ var c=CENARIOS.filter(function(x){ return x.id===l.registro_id; })[0]; return c?c.nome:''; }
+    if(l.tabela==='obras')return selectedObra?selectedObra.nome:'';
+    return '';
+  }
   function logResumo(l){
-    var a=l.antes||{}, d=l.depois||{};
-    if(l.acao==='insert')return '<span class="pill">criado</span> '+escAttr(logTitulo(d)||'');
-    if(l.acao==='delete')return '<span class="pill warn">excluído</span> '+escAttr(logTitulo(a)||'');
-    var mud=[];
+    var det=LOG_DET[l.id], nome=logNome(l);
+    if(l.acao==='insert')return '<span class="pill">criado</span> '+escAttr(nome);
+    if(l.acao==='delete')return '<span class="pill warn">excluído</span> '+escAttr(nome||(LOG_PESADAS[l.tabela]?'':'…'))+
+      (l.tabela==='cenarios'?' <span class="note">(dá pra recuperar: sql/RECUPERAR_cenario_apagado.sql)</span>':'');
+    if(LOG_DET_ERRO[l.id])return '<span style="color:var(--crit)">detalhe não carregou: '+escAttr(LOG_DET_ERRO[l.id])+'</span>';
+    if(!det){
+      if(LOG_PESADAS[l.tabela])return (nome?('<b>'+escAttr(nome)+'</b> · '):'')+
+        '<button class="btn" data-logdet="'+l.id+'" style="padding:2px 9px;font-size:11.5px"'+(LOG_DET_PEDIDO[l.id]?' disabled':'')+'>'+
+        (LOG_DET_PEDIDO[l.id]?'carregando…':'ver o que mudou')+'</button>';
+      return (nome?('<b>'+escAttr(nome)+'</b> · '):'')+'<span class="note">carregando…</span>';
+    }
+    var a=det.antes||{}, d=det.depois||{}, mud=[];
     Object.keys(d).forEach(function(k){
       if(LOG_IGNORA[k])return;
       var va=a[k], vd=d[k];
-      var sa=(va&&typeof va==='object')?JSON.stringify(va):String(va==null?'':va);
-      var sd=(vd&&typeof vd==='object')?JSON.stringify(vd):String(vd==null?'':vd);
-      if(sa===sd)return;
-      if(sa.length>60)sa=sa.slice(0,60)+'…';
-      if(sd.length>60)sd=sd.slice(0,60)+'…';
-      mud.push('<b>'+escAttr(k)+'</b>: <span class="note">'+escAttr(sa||'—')+'</span> → '+escAttr(sd||'—'));
+      if(logStr(va)===logStr(vd))return;
+      if((va&&typeof va==='object')||(vd&&typeof vd==='object')){ mud.push(logMudancaGrande(k,va,vd)); return; }
+      mud.push('<b>'+escAttr(k)+'</b>: <span class="note">'+escAttr(logCurto(logStr(va)||'—'))+'</span> → '+escAttr(logCurto(logStr(vd)||'—')));
     });
+    var volta=logPodeVoltar(l,det)?(' <button class="btn" data-logvolta="'+l.id+'" style="padding:2px 9px;font-size:11.5px;margin-left:4px" title="Grava de volta o que estava ANTES desta alteração">↺ voltar ao estado anterior</button>'):'';
     if(!mud.length)return '<span class="note">sem mudança de valor</span>';
-    return (logTitulo(d)?('<b>'+escAttr(logTitulo(d))+'</b> · '):'')+mud.slice(0,4).join(' · ')+(mud.length>4?' <span class="note">(+'+(mud.length-4)+')</span>':'');
+    return (nome?('<b>'+escAttr(nome)+'</b> · '):'')+mud.slice(0,6).join(' · ')+(mud.length>6?' <span class="note">(+'+(mud.length-6)+')</span>':'')+volta;
   }
-  function logTitulo(o){ return (o&&(o.nome||o.titulo||o.descricao||o.email))||''; }
   function logQuando(iso){
     var d=new Date(iso), hoje=new Date();
-    var hh=('0'+d.getHours()).slice(-2)+':'+('0'+d.getMinutes()).slice(-2);
+    var hh=('0'+d.getHours()).slice(-2)+':'+('0'+d.getMinutes()).slice(-2)+':'+('0'+d.getSeconds()).slice(-2);
     return (d.toDateString()===hoje.toDateString()?'hoje':fmtDate(d))+' '+hh;
+  }
+  /* ---- Voltar um cenário (ou o cronograma da obra) ao que era antes de uma alteração ----
+   * O registro de auditoria guarda o retrato INTEIRO de antes. Quando um cronograma "some" —
+   * alguém salvou por cima, ou salvou um estado vazio — é dali que ele volta. A volta também
+   * fica registrada, então dá pra desfazer pelo mesmo caminho. */
+  function logPodeVoltar(l,det){
+    if(isReadOnly()||l.acao!=='update'||!det||!det.antes)return false;
+    if(l.tabela==='cenarios')return !!det.antes.ajustes_manuais&&logStr(det.antes.ajustes_manuais)!==logStr((det.depois||{}).ajustes_manuais);
+    if(l.tabela==='obras')return logStr(det.antes.ajustes_manuais)!==logStr((det.depois||{}).ajustes_manuais);
+    return false;
+  }
+  async function logVolta(id){
+    var l=(LOG_LISTA||[]).filter(function(x){ return x.id===id; })[0], det=LOG_DET[id];
+    if(!l||!det||!logPodeVoltar(l,det))return;
+    var NL=String.fromCharCode(10), quando=logQuando(l.em);
+    if(l.tabela==='cenarios'){
+      var c=CENARIOS.filter(function(x){ return x.id===l.registro_id; })[0];
+      if(!c){ alert('Esse cenário não existe mais nesta obra. Se foi apagado, recupere com sql/RECUPERAR_cenario_apagado.sql.'); return; }
+      if(ACTIVE_CENARIO&&ACTIVE_CENARIO.id===c.id){ alert('O cenário "'+c.nome+'" está aberto no editor. Saia dele antes (botão "Sair do cenário") e tente de novo.'); return; }
+      if(!confirm('Voltar o cenário "'+c.nome+'" para como estava ANTES da alteração de '+quando+' ('+(l.email||'?')+')?'+NL+NL+
+        'O retrato atual dele é substituído. Esta volta também fica no histórico, então dá pra desfazer pelo mesmo caminho.'))return;
+      try{
+        await sbUpdateCenario(c.id,{ajustes_manuais:det.antes.ajustes_manuais});
+        c.snap=normalizeSnap(det.antes.ajustes_manuais);
+        if(CENARIO_VISTA&&CENARIO_VISTA.id===c.id)CENARIO_VISTA.snap=c.snap;
+        toast('Cenário "'+c.nome+'" voltou ao estado de antes de '+quando+'. Abra em Cenários pra conferir.');
+        LOG_LISTA=null; go('cad-log');
+      }catch(e){ alert('Falha ao voltar o cenário: '+((e&&e.message)||e)); }
+      return;
+    }
+    if(l.tabela==='obras'){
+      if(hasAnyDirty()&&!confirm('Há alterações não salvas nesta tela. Voltar o cronograma recarrega a obra e elas se perdem. Continuar?'))return;
+      if(!confirm('Voltar o CRONOGRAMA DA OBRA (ajustes da matriz e desenho manual) para como estava ANTES da alteração de '+quando+' ('+(l.email||'?')+')?'+NL+NL+
+        'Só os ajustes do cronograma voltam; cadastro, quantidades e cenários não são tocados. A volta fica no histórico.'))return;
+      try{
+        await sbUpdateObra(selectedObra.id,{ajustes_manuais:det.antes.ajustes_manuais||{}});
+        await sbLoadCadastro(selectedObra.id);
+        toast('Cronograma da obra voltou ao estado de antes de '+quando+'.');
+        LOG_LISTA=null; go('cad-log');
+      }catch(e){ alert('Falha ao voltar o cronograma: '+((e&&e.message)||e)); }
+    }
+  }
+  function logPeriodo(){
+    if(!LOG_DIA)return {};
+    var de=new Date(LOG_DIA+'T'+(LOG_DE||'00:00')+':00'), ate=new Date(LOG_DIA+'T'+(LOG_ATE||'23:59')+':59');
+    if(isNaN(de.getTime())||isNaN(ate.getTime()))return {};
+    return {de:de.toISOString(),ate:ate.toISOString()};
   }
   VIEWS['cad-log']=function(){
     if(!selectedObra)return head('Histórico de alterações','',null)+'<div class="card"><div class="note">Abra uma obra.</div></div>';
     var corpo;
     if(LOG_ERRO){
       corpo='<div class="banner" style="border-color:var(--crit)">Não deu pra carregar o histórico: '+escAttr(LOG_ERRO)+
-        '<br>Se a mensagem fala em <b>auditoria</b>, rode a migração <b>sql/23_add_auditoria.sql</b> no Supabase.</div>';
+        (/auditoria|relation|does not exist/i.test(LOG_ERRO)&&!/timeout/i.test(LOG_ERRO)?'<br>Rode a migração <b>sql/23_add_auditoria.sql</b> no Supabase.':
+         (/timeout/i.test(LOG_ERRO)?'<br>O banco demorou demais. Escolha um dia e um horário mais curtos, ou um número menor de alterações.':''))+'</div>';
     } else if(LOG_LISTA==null){
       corpo='<div class="note">Carregando…</div>';
     } else if(!LOG_LISTA.length){
-      corpo='<div class="note">Nenhuma alteração registrada ainda. O histórico começa a partir do momento em que a migração foi rodada.</div>';
+      corpo='<div class="note">Nenhuma alteração '+(LOG_DIA?'nesse período':'registrada ainda')+'.</div>';
     } else {
       var linhas=LOG_LISTA.map(function(l){
         return '<tr><td style="white-space:nowrap">'+logQuando(l.em)+'</td>'+
@@ -30171,37 +30286,82 @@
           '<td>'+escAttr(logNomeTabela(l.tabela))+'</td>'+
           '<td>'+logResumo(l)+'</td></tr>';
       }).join('');
-      corpo='<div class="tbl-wrap"><table class="edtbl" style="font-size:12.5px"><thead><tr><th style="width:130px">Quando</th><th style="width:210px">Quem</th><th style="width:180px">Onde</th><th>O que mudou</th></tr></thead><tbody>'+linhas+'</tbody></table></div>';
+      corpo='<div class="tbl-wrap"><table class="edtbl" style="font-size:12.5px"><thead><tr><th style="width:140px">Quando</th><th style="width:210px">Quem</th><th style="width:170px">Onde</th><th>O que mudou</th></tr></thead><tbody>'+linhas+'</tbody></table></div>'+
+        (LOG_LISTA.length>=LOG_LIMITE?('<div class="note" style="margin-top:6px">Mostrando as '+LOG_LIMITE+' mais recentes'+(LOG_DIA?' do período':'')+' — pode haver mais. Estreite o horário ou aumente o número.</div>'):'');
     }
-    var tabs={}; (LOG_LISTA||[]).forEach(function(l){ tabs[l.tabela]=1; });
-    var emails={}; (LOG_LISTA||[]).forEach(function(l){ if(l.email)emails[l.email]=1; });
+    var tabs={}; (LOG_LISTA||[]).forEach(function(l){ tabs[l.tabela]=1; }); if(LOG_TABELA)tabs[LOG_TABELA]=1;
+    var emails={}; (LOG_LISTA||[]).forEach(function(l){ if(l.email)emails[l.email]=1; }); if(LOG_EMAIL)emails[LOG_EMAIL]=1;
     var selTab='<select class="esel" id="logTabela"><option value="">Todas as telas</option>'+
       Object.keys(tabs).sort().map(function(t){return '<option value="'+escAttr(t)+'"'+(LOG_TABELA===t?' selected':'')+'>'+escAttr(logNomeTabela(t))+'</option>';}).join('')+'</select>';
     var selEmail='<select class="esel" id="logEmail"><option value="">Todo mundo</option>'+
       Object.keys(emails).sort().map(function(e){return '<option value="'+escAttr(e)+'"'+(LOG_EMAIL===e?' selected':'')+'>'+escAttr(e)+'</option>';}).join('')+'</select>';
-    var selLim='<select class="esel" id="logLimite">'+[100,200,500,1000].map(function(n){return '<option value="'+n+'"'+(LOG_LIMITE===n?' selected':'')+'>últimas '+n+'</option>';}).join('')+'</select>';
+    var selLim='<select class="esel" id="logLimite">'+[50,100,200,500].map(function(n){return '<option value="'+n+'"'+(LOG_LIMITE===n?' selected':'')+'>últimas '+n+'</option>';}).join('')+'</select>';
+    var per='<label style="font-size:12.5px;display:flex;align-items:center;gap:5px">Dia <input type="date" class="einp" id="logDia" value="'+escAttr(LOG_DIA)+'" style="width:140px"></label>'+
+      '<label style="font-size:12.5px;display:flex;align-items:center;gap:5px">das <input type="time" class="einp" id="logDe" value="'+escAttr(LOG_DE)+'" style="width:95px"'+(LOG_DIA?'':' disabled')+'></label>'+
+      '<label style="font-size:12.5px;display:flex;align-items:center;gap:5px">às <input type="time" class="einp" id="logAte" value="'+escAttr(LOG_ATE)+'" style="width:95px"'+(LOG_DIA?'':' disabled')+'></label>'+
+      '<button class="btn" id="logHoje" style="padding:4px 10px;font-size:12px">Hoje</button>'+
+      (LOG_DIA?'<button class="btn" id="logLimpaPer" style="padding:4px 10px;font-size:12px">Qualquer dia</button>':'');
     return head('Histórico de alterações','Quem alterou o quê e quando, nesta obra.',
         '<button class="btn" id="logRecarregar">↻ Atualizar</button>')+
       '<div class="card">'+
+        '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px">'+per+'</div>'+
         '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px">'+selTab+selEmail+selLim+
-          '<span class="note">Registrado direto no banco — pega alterações feitas por qualquer caminho.</span></div>'+
+          '<span class="note">Registrado direto no banco — pega alterações feitas por qualquer caminho. Em <b>Cenários</b> e <b>Obra</b>, clique em "ver o que mudou": dali dá pra voltar o cronograma ao estado anterior.</span></div>'+
         corpo+
       '</div>';
   };
   async function renderLog(){
     if(!selectedObra)return;
-    LOG_ERRO='';
-    try{ LOG_LISTA=await sbListAuditoria(selectedObra.id,{tabela:LOG_TABELA,email:LOG_EMAIL,limite:LOG_LIMITE}); }
+    LOG_ERRO=''; LOG_DET={}; LOG_DET_ERRO={}; LOG_DET_PEDIDO={};
+    var ger=++LOG_GERACAO;
+    var p=logPeriodo();
+    try{ LOG_LISTA=await sbListAuditoria(selectedObra.id,{tabela:LOG_TABELA,email:LOG_EMAIL,limite:LOG_LIMITE,de:p.de,ate:p.ate}); }
     catch(e){ LOG_ERRO=(e&&e.message)||String(e); LOG_LISTA=[]; }
+    if(ger!==LOG_GERACAO)return;
     if(current==='cad-log')go('cad-log');
+    logCarregaDetalhes(ger);
+  }
+  /** O conteúdo das alterações leves, em lotes de 25 — cada lote redesenha a tabela. */
+  async function logCarregaDetalhes(ger){
+    var ids=(LOG_LISTA||[]).filter(function(l){ return !LOG_PESADAS[l.tabela]; }).map(function(l){ return l.id; });
+    for(var i=0;i<ids.length;i+=25){
+      var parte=ids.slice(i,i+25);
+      try{ (await sbAuditoriaDetalhes(parte)).forEach(function(x){ LOG_DET[x.id]=x; }); }
+      catch(e){ parte.forEach(function(id){ LOG_DET_ERRO[id]=(e&&e.message)||String(e); }); }
+      if(ger!==LOG_GERACAO)return;
+      if(current==='cad-log')go('cad-log');
+    }
+  }
+  async function logPedeDetalhe(id){
+    LOG_DET_PEDIDO[id]=true; if(current==='cad-log')go('cad-log');
+    var ger=LOG_GERACAO;
+    try{ (await sbAuditoriaDetalhes([id])).forEach(function(x){ LOG_DET[x.id]=x; }); }
+    catch(e){ LOG_DET_ERRO[id]=(e&&e.message)||String(e); }
+    if(ger===LOG_GERACAO&&current==='cad-log')go('cad-log');
   }
   function wireLog(){
     var tab=document.getElementById('logTabela'), em=document.getElementById('logEmail'), lim=document.getElementById('logLimite');
-    if(tab)tab.addEventListener('change',function(){ LOG_TABELA=tab.value; renderLog(); });
-    if(em)em.addEventListener('change',function(){ LOG_EMAIL=em.value; renderLog(); });
-    if(lim)lim.addEventListener('change',function(){ LOG_LIMITE=+lim.value; renderLog(); });
+    if(tab)tab.addEventListener('change',function(){ LOG_TABELA=tab.value; LOG_LISTA=null; go('cad-log'); });
+    if(em)em.addEventListener('change',function(){ LOG_EMAIL=em.value; LOG_LISTA=null; go('cad-log'); });
+    if(lim)lim.addEventListener('change',function(){ LOG_LIMITE=+lim.value; LOG_LISTA=null; go('cad-log'); });
+    var dia=document.getElementById('logDia'), de=document.getElementById('logDe'), ate=document.getElementById('logAte');
+    var mudaPer=function(){ LOG_DIA=dia?dia.value:''; LOG_DE=de?de.value:''; LOG_ATE=ate?ate.value:''; LOG_LISTA=null; go('cad-log'); };
+    [dia,de,ate].forEach(function(x){ if(x)x.addEventListener('change',mudaPer); });
+    var hj=document.getElementById('logHoje');
+    if(hj)hj.addEventListener('click',function(){
+      var d=new Date(); LOG_DIA=d.getFullYear()+'-'+('0'+(d.getMonth()+1)).slice(-2)+'-'+('0'+d.getDate()).slice(-2);
+      LOG_LISTA=null; go('cad-log');
+    });
+    var lp=document.getElementById('logLimpaPer');
+    if(lp)lp.addEventListener('click',function(){ LOG_DIA=''; LOG_DE=''; LOG_ATE=''; LOG_LISTA=null; go('cad-log'); });
+    document.querySelectorAll('[data-logdet]').forEach(function(b){
+      b.addEventListener('click',function(){ logPedeDetalhe(+b.getAttribute('data-logdet')); });
+    });
+    document.querySelectorAll('[data-logvolta]').forEach(function(b){
+      b.addEventListener('click',function(){ logVolta(+b.getAttribute('data-logvolta')); });
+    });
     var rec=document.getElementById('logRecarregar');
-    if(rec)rec.addEventListener('click',function(){ LOG_LISTA=null; go('cad-log'); renderLog(); });
+    if(rec)rec.addEventListener('click',function(){ LOG_LISTA=null; go('cad-log'); });
   }
   /** Gantt como tela propria, no menu de Tempo Caminho. Mesma barra de abas da matriz,
    *  pra ir e voltar num clique. */
@@ -33040,7 +33200,12 @@
     }).catch(function(e){ console.warn('Service worker não registrado:',e&&e.message); });
     var recarregando=false;
     navigator.serviceWorker.addEventListener('controllerchange',function(){
-      if(recarregando)return; recarregando=true; location.reload();
+      if(recarregando)return;
+      /* A troca de versão pode vir de OUTRA aba (alguém clicou "Atualizar" lá). Recarregar
+       * esta no susto jogava fora o que estava sendo editado aqui. Com pendência, não recarrega:
+       * deixa o aviso, e a pessoa atualiza quando tiver salvado. */
+      if(hasAnyDirty()){ mostrarAtualizacao(null); return; }
+      recarregando=true; ctxGuarda(); location.reload();
     });
   })();
   /** Aviso de versão nova. O botão TEM que levar a algum lugar: antes ele mandava um recado pro
@@ -33049,6 +33214,37 @@
    *  Agora ele: avisa que está trabalhando, procura o worker em espera na hora do clique (e não
    *  o que existia quando o aviso nasceu), e recarrega de qualquer jeito se a troca não chegar.
    *  Recarregar sozinho ja resolve: o worker busca a navegação na REDE antes do cache. */
+  /* ---- Onde a pessoa estava, pra voltar pro mesmo lugar depois de recarregar ----
+   * Recarregar (versão nova, F5) abria a obra na linha de base, fora do cenário que estava
+   * aberto: quem editava um cenário via o cronograma da obra e achava que o seu tinha sumido.
+   * Fica na sessão da aba (não no aparelho): outra aba não herda o cenário desta. */
+  function ctxGuarda(){
+    try{
+      if(!selectedObra){ sessionStorage.removeItem('lps-tripoloni-ctx'); return; }
+      sessionStorage.setItem('lps-tripoloni-ctx',JSON.stringify({obra:selectedObra.id,view:current||'',
+        edita:ACTIVE_CENARIO?ACTIVE_CENARIO.id:null,ve:CENARIO_VISTA?CENARIO_VISTA.id:null}));
+    }catch(e){}
+  }
+  function ctxRestaura(){
+    var ctx=null;
+    try{ ctx=JSON.parse(sessionStorage.getItem('lps-tripoloni-ctx')||'null'); sessionStorage.removeItem('lps-tripoloni-ctx'); }catch(e){}
+    if(!ctx||!selectedObra||ctx.obra!==selectedObra.id)return;
+    var c=CENARIOS.filter(function(x){ return x.id===(ctx.edita||ctx.ve); })[0];
+    if(!c)return;
+    if(ctx.edita){
+      cenarioAbreNoEditor(c,true);
+      if(ctx.view&&ctx.view!=='cr-matriz'&&CRUMB[ctx.view])go(ctx.view);
+      toast('De volta ao cenário "'+c.nome+'", que você estava editando.');
+    } else {
+      CENARIO_VISTA={id:c.id,nome:c.nome,snap:c.snap||null};
+      go(ctx.view&&CRUMB[ctx.view]?ctx.view:current);
+    }
+  }
+  window.addEventListener('pagehide',ctxGuarda);
+  /* Fechar ou recarregar com algo por salvar: o navegador pergunta antes. */
+  window.addEventListener('beforeunload',function(e){
+    if(selectedObra&&!OFFLINE_MODE&&hasAnyDirty()){ e.preventDefault(); e.returnValue=''; return ''; }
+  });
   function mostrarAtualizacao(reg){
     if(document.getElementById('avisoNovaVersao'))return;   // um aviso só, não uma pilha
     var b=document.createElement('div');
@@ -33057,8 +33253,19 @@
       'background:var(--surface);border:1px solid var(--line);box-shadow:var(--shadow);border-radius:11px;padding:10px 14px;font-size:13px';
     b.innerHTML='Nova versão disponível. <button class="btn primary" id="btAtualizar" style="padding:5px 11px">Atualizar</button>';
     document.body.appendChild(b);
-    document.getElementById('btAtualizar').addEventListener('click',function(){
+    document.getElementById('btAtualizar').addEventListener('click',async function(){
       var bt=this;
+      /* Atualizar recarrega a página. Antes isso acontecia sem olhar se havia algo por salvar:
+       * quem estava montando um cenário perdia o que não tinha salvo e, de volta, caía no
+       * cronograma da obra — parecia que o trabalho tinha sumido. */
+      if(hasAnyDirty()){
+        var NL=String.fromCharCode(10);
+        var onde=ACTIVE_CENARIO?('no cenário "'+ACTIVE_CENARIO.nome+'"'):'nesta obra';
+        if(!confirm('Há alterações NÃO SALVAS '+onde+'.'+NL+NL+'OK = salvar agora e depois atualizar.'+NL+'Cancelar = continuar trabalhando (atualize depois).'))return;
+        await saveAllPending();
+        if(hasAnyDirty()){ alert('Nem tudo foi salvo — a atualização ficou pra depois. Salve e clique em Atualizar de novo.'); return; }
+      }
+      ctxGuarda();
       bt.disabled=true; bt.textContent='Atualizando…';
       function cutuca(r){ if(r&&r.waiting)r.waiting.postMessage('pular-espera'); }
       cutuca(reg);
