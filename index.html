@@ -28423,10 +28423,38 @@
       if(nome&&!META[low])semServico.push(nome);
     });
     var hasPacoteCol=iPacote>=0;
+    /* Coluna "Ordem" (a que o "Exportar dados" escreve): é a POSIÇÃO do lote na obra. Quando os
+     * nomes da planilha não batem com os da obra na mesma posição, a pessoa quase sempre
+     * renomeou os lotes no Excel — e casando só pelo nome a importação não renomeava nada: o
+     * nome novo caía no lote que já tinha aquele nome (ou em nenhum), e linha sem nome era
+     * descartada com as quantidades dela. Aí se pergunta: casar pela Ordem e renomear? */
+    var iOrdem=-1;
+    header.forEach(function(hv,c){ if(c>0&&chaveNomeServ(String(hv==null?'':hv))==='ordem')iOrdem=c; });
+    var ordDe=function(row){ if(iOrdem<0||!row)return null; var n=parseInt(row[iOrdem],10); return (n>=1)?n:null; };
+    var nomeDaLinha=function(row){ return (row&&row[0]!=null)?String(row[0]).trim():''; };
+    var nLotesAntes=LOTS.length, porOrdem=false, renomeados=0;
+    if(iOrdem>=0&&nLotesAntes){
+      var difs=[];
+      for(var jo=1;jo<lotAoa.length;jo++){
+        var ro=lotAoa[jo], oo=ordDe(ro); if(oo==null||oo>nLotesAntes)continue;
+        var nmo=nomeDaLinha(ro);
+        if(nmo&&nmo.toLowerCase()!==String(LOTS[oo-1]).trim().toLowerCase())difs.push(oo+': "'+LOTS[oo-1]+'" → "'+nmo+'"');
+      }
+      if(difs.length){
+        var NLo=String.fromCharCode(10);
+        porOrdem=confirm('A planilha tem a coluna "Ordem", e '+difs.length+' lote(s) estão com nome diferente do lote da obra na mesma posição:'+NLo+
+          difs.slice(0,10).join(NLo)+(difs.length>10?(NLo+'… e mais '+(difs.length-10)):'')+NLo+NLo+
+          'OK = casar os lotes pela ORDEM e RENOMEAR os lotes da obra com os nomes da planilha (linha sem nome mantém o nome atual e recebe as quantidades).'+NLo+
+          'Cancelar = casar pelo NOME, como antes: nenhum lote é renomeado, e nome que não existe na obra vira um lote NOVO.');
+      }
+    }
     var lotByName={}; LOTS.forEach(function(l,li){lotByName[l.trim().toLowerCase()]=li;});
     var rows=[];
     for(var j=1;j<lotAoa.length;j++){
-      var row=lotAoa[j]; if(!row||row[0]==null||row[0]==='')continue;
+      var row=lotAoa[j]; if(!row)continue;
+      var ordJ=porOrdem?ordDe(row):null;
+      if(ordJ!=null&&ordJ<=nLotesAntes){ rows.push(row); continue; }   // já tem lote: o da posição
+      if(row[0]==null||row[0]==='')continue;
       var lname=String(row[0]).trim(); if(!lname)continue;
       var pacoteVal=(hasPacoteCol&&row[iPacote]!=null)?String(row[iPacote]).trim():null;
       if(!lotByName.hasOwnProperty(lname.toLowerCase())){
@@ -28454,6 +28482,7 @@
     });
     var usouNome={}, usouLi={};
     var liDaLinha=rows.map(function(row){
+      if(porOrdem){ var oL=ordDe(row); if(oL!=null&&oL<=nLotesAntes){ usouLi[oL-1]=true; return oL-1; } }
       var kn=String(row[0]).trim().toLowerCase(), cand=null;
       if(hasPacoteCol){
         var kp=kn+'|'+String(row[iPacote]==null?'':row[iPacote]).trim().toLowerCase();
@@ -28474,6 +28503,14 @@
     colServ=colServ.map(function(x){
       return {c:x.c,si:svcIdxByName[chaveNomeServ(header[x.c])]};
     }).filter(function(x){ return x.si!=null; });
+    if(porOrdem){
+      for(var rk=0;rk<rows.length;rk++){
+        var rli=liDaLinha[rk], rnm=nomeDaLinha(rows[rk]);
+        if(rli==null||!rnm||rnm===LOTS[rli])continue;
+        await sbUpdateLote(window._LOTIDS[rli],{nome:rnm});
+        LOTS[rli]=rnm; renomeados++;
+      }
+    }
     if(hasPacoteCol){
       for(var pk=0;pk<rows.length;pk++){
         var prow=rows[pk];
@@ -28500,7 +28537,7 @@
     });
     for(var k=0;k<rows.length;k++){
       var qrow=rows[k];
-      var nomeL=String(qrow[0]).trim();
+      var nomeL=nomeDaLinha(qrow)||(ordDe(qrow)!=null?('linha de ordem '+ordDe(qrow)):'(sem nome)');
       var li2=liDaLinha[k];
       if(li2==null){ semLote.push(nomeL); continue; }
       if(vistosLote[li2]){
@@ -28578,7 +28615,7 @@
     var unicos={}; semServico.forEach(function(n){unicos[n]=1;});
     var unicosL={}; semLote.forEach(function(n){unicosL[n]=1;});
     var cenSemServL=Object.keys(cenSemServ).map(function(k){ return k+': '+Object.keys(cenSemServ[k]).join(', '); });
-    return {createdLot:createdLot,qtyCount:qtyCount,semServico:Object.keys(unicos),cenSemServ:cenSemServL,
+    return {createdLot:createdLot,renomeados:renomeados,porOrdem:porOrdem,qtyCount:qtyCount,semServico:Object.keys(unicos),cenSemServ:cenSemServL,
             naoNumero:naoNumero,semLote:Object.keys(unicosL),erro:erro,
             enviadas:pendentes.length,naoPersistiu:naoPersistiu,cenOk:cenOk,cenErro:cenErro,
             dupCelulas:dupCelulas,lotesRepetidos:Object.keys(lotesRepetidos),lotesRepDet:lotesRepetidos,servRepetidos:Object.keys(servRepetidos)};
@@ -28789,7 +28826,7 @@
     var adjApplied=importAjustesSection(wb);
 
     go(current);
-    var resumo='Importado em '+destinoTexto(dest)+': '+rServ.createdServ+' serviço(s) novo(s), '+rServ.updatedServ+' atualizado(s), '+rLot.createdLot+' lote(s) novo(s), '+rLot.qtyCount+' quantidade(s)'+(rCal.calChanged?', calendário atualizado':'')+(adjApplied>0?', '+adjApplied+' ajuste(s) manual(is) — clique em "Salvar alterações" pra confirmar':'')+'.'+
+    var resumo='Importado em '+destinoTexto(dest)+': '+rServ.createdServ+' serviço(s) novo(s), '+rServ.updatedServ+' atualizado(s), '+rLot.createdLot+' lote(s) novo(s), '+(rLot.renomeados?(rLot.renomeados+' renomeado(s) pela ordem, '):'')+rLot.qtyCount+' quantidade(s)'+(rCal.calChanged?', calendário atualizado':'')+(adjApplied>0?', '+adjApplied+' ajuste(s) manual(is) — clique em "Salvar alterações" pra confirmar':'')+'.'+
       (rCal.inicioSoObra?' A data de início da planilha não entrou: ela é da obra, e a obra não estava marcada.':'');
     if(rCal.cenErro&&rCal.cenErro.length)rLot.cenErro=(rLot.cenErro||[]).concat(rCal.cenErro.map(function(t){ return 'calendário — '+t; }));
     var avisoQ=avisoQuantidades(rLot);
@@ -28819,7 +28856,7 @@
     finally{ importDestinoDepois(dest); }
     go(current);
     var aviso=avisoQuantidades(r);
-    var resumoL='Importado em '+destinoTexto(dest)+': '+r.createdLot+' lote(s) novo(s), '+r.qtyCount+' quantidade(s).';
+    var resumoL='Importado em '+destinoTexto(dest)+': '+r.createdLot+' lote(s) novo(s), '+(r.renomeados?(r.renomeados+' renomeado(s) pela ordem, '):'')+r.qtyCount+' quantidade(s).';
     if(aviso)alert(resumoL+aviso); else toast(resumoL);
   }
 
