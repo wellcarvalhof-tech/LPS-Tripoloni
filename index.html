@@ -1866,7 +1866,10 @@
           SVC_DIRTY={}; CAL_DIRTY=false; QTY_DIRTY={};
         }
       }else{
-        if(Object.keys(SVC_DIRTY).length)await saveServicosAll();
+        if(Object.keys(SVC_DIRTY).length&&!(await saveServicosAll())){
+          if(b){b.disabled=false;b.textContent='💾 Salvar alterações';}
+          refreshTopSaveBtn(); return;   // cancelou a escolha do destino: nada mais é gravado
+        }
         if(CAL_DIRTY)await saveCalendarAll();
         if(ADJ_DIRTY){ await saveOverrides(); ADJ_DIRTY=false; ADJ_PENDING={}; if(current==='cr-matriz')go(current); }
       }
@@ -8961,31 +8964,155 @@
     SVC_DIRTY[si]=true;
     go('cad-serv');
   }
+  /** Os serviços como estão gravados na obra, no formato do retrato de cenário. Serve pra
+   *  cenário que ainda não tem parâmetros próprios (lia os da obra) e pra devolver a tela ao
+   *  que a obra tem quando a pessoa salvou só num cenário. */
+  async function servicosDaObraBanco(){
+    await sbRequireSession();
+    var r=await SB.from('servicos').select('*').eq('obra_id',selectedObra.id).order('ordem',{ascending:true});
+    if(r.error)throw r.error;
+    return (r.data||[]).map(function(x){
+      return {id:x.id,nome:x.nome,unidade:x.unidade||'un',cor:x.cor||'#64748b',eq:x.teams||1,
+              produtividade:String(x.produtividade||0),lag:x.lag_semanas||0,config:x.config||{},grupo:x.grupo||''};
+    });
+  }
+  function servicoNoRetrato(s){
+    return {id:s.id,nome:s.n,unidade:s.u,cor:s.hex,eq:s.eq,produtividade:s.p,lag:s.lag,config:JSON.parse(JSON.stringify(s.cfg||{}))};
+  }
+  /** O que mudou num serviço em relação à origem (o que estava gravado de onde a tela veio).
+   *  Levar a linha INTEIRA pra outro destino apagaria o que ele tem de diferente: o cenário com
+   *  3 equipes voltava pra 1 só porque a produtividade foi alterada na obra. Então só vai o
+   *  que foi mexido, campo a campo — e, na configuração, chave a chave. */
+  function servicoDiferenca(atual,origem){
+    var d={campos:{},cfg:{},nada:true};
+    if(!origem){ d.inteiro=true; d.nada=false; return d; }
+    var cmp=[['nome','nome'],['unidade','unidade'],['eq','eq'],['produtividade','produtividade'],['lag','lag']];
+    cmp.forEach(function(p){
+      var a=atual[p[0]], b=origem[p[1]];
+      var igual=(p[0]==='produtividade')?(pnum(a)===pnum(b)):(p[0]==='eq'||p[0]==='lag')?((+a||0)===(+b||0)):(String(a==null?'':a)===String(b==null?'':b));
+      if(!igual){ d.campos[p[0]]=a; d.nada=false; }
+    });
+    var ca=atual.config||{}, cb=origem.config||{}, ks={};
+    Object.keys(ca).forEach(function(k){ ks[k]=1; }); Object.keys(cb).forEach(function(k){ ks[k]=1; });
+    Object.keys(ks).forEach(function(k){
+      if(JSON.stringify(ca[k])!==JSON.stringify(cb[k])){ d.cfg[k]=(k in ca)?JSON.parse(JSON.stringify(ca[k])):undefined; d.nada=false; }
+    });
+    return d;
+  }
+  /** Aplica a diferença num serviço do retrato (formato de cenário). */
+  function servicoAplicaDiferenca(x,d,atual){
+    if(d.inteiro||!x)return JSON.parse(JSON.stringify(atual));
+    var y=JSON.parse(JSON.stringify(x));
+    Object.keys(d.campos).forEach(function(k){ y[k]=d.campos[k]; });
+    y.config=y.config||{};
+    Object.keys(d.cfg).forEach(function(k){ if(d.cfg[k]===undefined)delete y.config[k]; else y.config[k]=d.cfg[k]; });
+    y.cor=atual.cor;   // cor é do cadastro: vale igual em todo lugar
+    return y;
+  }
+  /** Salvar os serviços: na obra, num cenário ou nos dois. Antes era implícito — com cenário
+   *  aberto ia pro cenário, sem cenário ia pra obra —, e pra mudar a produtividade de um
+   *  cenário era preciso abri-lo no editor antes. Agora a pessoa escolhe.
+   *
+   *  Cor e macro-grupo são identidade do serviço, valem em todo cenário: vão sempre pra obra.
+   *  Devolve false se a pessoa cancelou. */
   async function saveServicosAll(){
-    if(ACTIVE_CENARIO){
-      /* O snapshot do cenário guarda os parâmetros de cálculo, não o cadastro. O
-       * macro-grupo é do serviço na obra — sem isto ele se perderia em silêncio
-       * sempre que houvesse um cenário aberto. */
-      try{
-        var ks=Object.keys(SVC_DIRTY).map(Number);
-        for(var gi=0;gi<ks.length;gi++){
-          var sg=SERV[ks[gi]];
-          /* A cor vai junto pra obra: ela vale em todos os cenários, então trocar a cor com um
-           * cenário aberto não pode ficar presa nele. */
-          if(sg&&sg.id)await sbUpdateServico(sg.id,{grupo:sg.grupo||null,cor:sg.hex||null});
-        }
-      }catch(e){ console.warn('macro-grupo/cor não salvos:',e&&e.message); }
-      await saveIntoActiveCenario(); return;
+    var idxs=Object.keys(SVC_DIRTY).map(Number).filter(function(i){ return SERV[i]&&SERV[i].id; });
+    if(!idxs.length){ SVC_DIRTY={}; return true; }
+    var NL=String.fromCharCode(10);
+    var dest={obra:!ACTIVE_CENARIO,cenarios:ACTIVE_CENARIO?[ACTIVE_CENARIO.id]:[]};
+    if(CENARIOS.length){
+      var nomes=idxs.map(function(i){ return escAttr(SERV[i].n); });
+      dest=await escolheDestinoImport('Salvar serviços',
+        '<b>'+idxs.length+' serviço(s) alterado(s)</b>: '+nomes.slice(0,6).join(', ')+(nomes.length>6?(' e mais '+(nomes.length-6)):'')+'. '+
+        'Escolha onde gravar os parâmetros — equipes, produtividade, predecessores, defasagem e a configuração por equipe.',
+        {pergunta:'Salvar onde?',botao:'Salvar',semSaldo:true,
+         padrao:ACTIVE_CENARIO?ACTIVE_CENARIO.id:'obra',
+         obraSub:'O cadastro da obra — vale fora dos cenários e em todo cenário que ainda não tem parâmetros próprios.',
+         nota:'A <b>cor</b> e o <b>macro-grupo</b> são do cadastro do serviço e valem em todos os cenários: vão pra obra de qualquer jeito.'});
+      if(!dest)return false;
     }
-    var idxs=Object.keys(SVC_DIRTY).map(Number); if(!idxs.length)return;
+    var bt=document.getElementById('saveServicos');
+    if(bt){ bt.disabled=true; bt.textContent='Salvando…'; }
+    var noAtivo=!!(ACTIVE_CENARIO&&dest.cenarios.indexOf(ACTIVE_CENARIO.id)>=0);
+    var falhas=[], feitos=[];
     try{
-      for(var i=0;i<idxs.length;i++){
-        var s=SERV[idxs[i]]; if(!s)continue;
-        await sbUpdateServico(s.id,{nome:s.n,unidade:s.u,cor:s.hex,teams:s.eq,produtividade:pnum(s.p),lag_semanas:s.lag,config:s.cfg||{},grupo:s.grupo||null});
+      /* De onde a tela veio: a obra, ou o cenário aberto (o que está gravado nele). A diferença
+       * contra isso é o que a pessoa mexeu, e é só isso que vai pros outros destinos. */
+      var daObra=await servicosDaObraBanco(), obraPorId={};
+      daObra.forEach(function(x){ obraPorId[x.id]=x; });
+      var origemPorId=obraPorId;
+      if(ACTIVE_CENARIO){
+        var cAt=CENARIOS.filter(function(x){ return x.id===ACTIVE_CENARIO.id; })[0];
+        var svAt=cAt&&cAt.snap&&cAt.snap.servicos;
+        if(svAt&&svAt.length){ origemPorId={}; svAt.forEach(function(x){ origemPorId[x.id]=x; }); }
       }
-      SVC_DIRTY={};
-      go('cad-serv'); toast('Serviços salvos.');
-    }catch(e){ alert('Falha ao salvar: '+((e&&e.message)||e)); }
+      var difs={};
+      idxs.forEach(function(si){ difs[si]=servicoDiferenca(servicoNoRetrato(SERV[si]),origemPorId[SERV[si].id]); });
+      // 1) obra: o que mudou, ou só a identidade (cor/macro-grupo)
+      for(var i=0;i<idxs.length;i++){
+        var s=SERV[idxs[i]];
+        if(dest.obra){
+          var y=servicoAplicaDiferenca(obraPorId[s.id],difs[idxs[i]],servicoNoRetrato(s));
+          await sbUpdateServico(s.id,{nome:y.nome,unidade:y.unidade,cor:s.hex,teams:Math.max(1,parseInt(y.eq,10)||1),produtividade:pnum(y.produtividade),lag_semanas:parseInt(y.lag,10)||0,config:y.config||{},grupo:s.grupo||null});
+        }
+        else await sbUpdateServico(s.id,{grupo:s.grupo||null,cor:s.hex||null});
+      }
+      if(dest.obra)feitos.push('obra');
+      // 2) cenários que não estão abertos: aplica a diferença nos serviços do retrato deles
+      for(var dc=0;dc<dest.cenarios.length;dc++){
+        var cid=dest.cenarios[dc];
+        if(noAtivo&&cid===ACTIVE_CENARIO.id)continue;
+        try{
+          var cg=await gravaNoSnapCenario(cid,function(snap){
+            var lista=(snap.servicos&&snap.servicos.length)?snap.servicos
+              :daObra.map(function(x){ return {id:x.id,nome:x.nome,unidade:x.unidade,cor:x.cor,eq:x.eq,produtividade:x.produtividade,lag:x.lag,config:x.config}; });
+            idxs.forEach(function(si){
+              var atual=servicoNoRetrato(SERV[si]), j=-1;
+              lista.forEach(function(x,k){ if(x.id===atual.id)j=k; });
+              if(j>=0)lista[j]=servicoAplicaDiferenca(lista[j],difs[si],atual);
+              else lista.push(servicoAplicaDiferenca(obraPorId[atual.id]?{id:atual.id,nome:obraPorId[atual.id].nome,unidade:obraPorId[atual.id].unidade,cor:atual.cor,eq:obraPorId[atual.id].eq,produtividade:obraPorId[atual.id].produtividade,lag:obraPorId[atual.id].lag,config:obraPorId[atual.id].config}:null,difs[si],atual));
+            });
+            snap.servicos=lista;
+          });
+          feitos.push(destinoTexto({obra:false,cenarios:[cg.id]}));
+        }catch(e){ falhas.push(destinoTexto({obra:false,cenarios:[cid]})+': '+((e&&e.message)||e)); }
+      }
+      // 3) o cenário aberto: grava o estado inteiro da tela nele, como sempre fez
+      if(noAtivo){
+        await saveIntoActiveCenario();
+        feitos.push(destinoTexto({obra:false,cenarios:[ACTIVE_CENARIO.id]}));
+      }
+      /* O que ficou na tela. Sem cenário aberto, a tela é a obra: salvou nela, está limpo; não
+       * salvou, volta pros números da obra (cor e macro-grupo já foram). Com cenário aberto e
+       * ele fora dos destinos, as alterações continuam pendentes NELE. */
+      var pendente=false;
+      if(!ACTIVE_CENARIO){
+        if(!dest.obra){
+          idxs.forEach(function(si){
+            var x=obraPorId[SERV[si].id]; if(!x)return;
+            SERV[si].n=x.nome; SERV[si].u=x.unidade; SERV[si].eq=x.eq; SERV[si].p=x.produtividade;
+            SERV[si].lag=x.lag; SERV[si].cfg=JSON.parse(JSON.stringify(x.config||{}));
+          });
+        }
+        SVC_DIRTY={};
+      } else if(!noAtivo){
+        pendente=true;
+      } else {
+        SVC_DIRTY={};
+      }
+      if(bt){ bt.disabled=false; bt.textContent='💾 Salvar alterações'; }
+      go(current||'cad-serv');
+      var txt='Serviços salvos em '+(feitos.join(', ')||'nenhum destino')+'.'+
+        ((!ACTIVE_CENARIO&&!dest.obra)?' A obra continua como estava (só cor e macro-grupo foram pra ela).':'')+
+        (pendente?(' As alterações continuam pendentes no cenário aberto "'+ACTIVE_CENARIO.nome+'".'):'');
+      if(falhas.length)alert(txt+NL+NL+'Não deu pra gravar em:'+NL+falhas.map(function(f){ return '• '+f; }).join(NL));
+      else toast(txt);
+      return true;
+    }catch(e){
+      if(bt){ bt.disabled=false; bt.textContent='💾 Salvar alterações'; }
+      alert('Falha ao salvar: '+((e&&e.message)||e));
+      return false;
+    }
   }
   async function moveServico(si,dir){
     var target=si+dir;
@@ -27955,10 +28082,14 @@
    * obra — e o cenário, que tem saldo próprio, continuava com o número antigo: parecia que a
    * importação não salvava. Pior: importar com um cenário aberto no editor recarregava a
    * obra e tirava a pessoa de dentro dele. Agora quem importa escolhe pra onde vão os dados. */
-  function escolheDestinoImport(titulo,explica){
+  /** opc (opcional): obraSub = texto da linha "Obra"; nota = rodapé ('' tira); botao = rótulo
+   *  do botão; padrao = id marcado de saída ('obra' ou o de um cenário); pergunta = título da
+   *  lista. Usado pelas importações e pelo salvar dos serviços. */
+  function escolheDestinoImport(titulo,explica,opc){
+    opc=opc||{};
     return new Promise(function(ok){
       var podeBase=IS_APP_ADMIN&&!isReadOnly();
-      var padrao=ACTIVE_CENARIO?ACTIVE_CENARIO.id:(CENARIO_VISTA?CENARIO_VISTA.id:'obra');
+      var padrao=opc.padrao||(ACTIVE_CENARIO?ACTIVE_CENARIO.id:(CENARIO_VISTA?CENARIO_VISTA.id:'obra'));
       var cens=CENARIOS.slice().sort(function(a,b){
         var ta=a.tipo==='baseline'?1:0, tb=b.tipo==='baseline'?1:0;
         return (ta-tb)||((a.ordem||0)-(b.ordem||0));
@@ -27976,23 +28107,24 @@
         var sub=base
           ?('Linha de base '+escAttr(c.revisao||'')+(c.ativo?' (ativa)':'')+' — '+(podeBase?'congelada: mudar o saldo dela muda o previsto da obra':'congelada; só o desenvolvedor altera'))
           :('Cenário'+(aberto?' — <b>aberto no editor agora</b>':(visto?' — <b>na tela agora</b>':'')));
-        if(!(c.snap&&c.snap.quantidades))sub+=' · hoje usa o saldo da obra';
+        if(opc.semSaldo){ if(!(c.snap&&c.snap.servicos&&c.snap.servicos.length))sub+=' · hoje usa os parâmetros da obra'; }
+        else if(!(c.snap&&c.snap.quantidades))sub+=' · hoje usa o saldo da obra';
         return linha(c.id,c.nome,sub,padrao===c.id,base&&!podeBase);
       });
-      var obraHTML=linha('obra','Obra (cadastro)','O saldo da obra em Lotes e quantidades — o que vale fora dos cenários.'+
-        (autoGerado()?' O cronograma gerado fica desatualizado até você clicar em Gerar.':''),padrao==='obra',false);
+      var obraHTML=linha('obra','Obra (cadastro)',(opc.obraSub!=null?opc.obraSub:('O saldo da obra em Lotes e quantidades — o que vale fora dos cenários.'+
+        (autoGerado()?' O cronograma gerado fica desatualizado até você clicar em Gerar.':''))),padrao==='obra',false);
       if(!algumMarcado)obraHTML=obraHTML.replace('data-impdest="obra"','data-impdest="obra" checked');
       var back=document.createElement('div'); back.className='segmenu-backdrop';
       back.innerHTML='<div class="segmenu-panel card" style="max-width:560px">'+
         '<div class="eyebrow" style="margin-bottom:2px">'+escAttr(titulo)+'</div>'+
         '<div class="note" style="margin-bottom:12px">'+explica+'</div>'+
-        '<div class="eyebrow" style="margin-bottom:6px">Para onde vão os dados?</div>'+
+        '<div class="eyebrow" style="margin-bottom:6px">'+escAttr(opc.pergunta||'Para onde vão os dados?')+'</div>'+
         obraHTML+itens.join('')+
-        '<div class="note" style="margin:8px 0 0">Lote novo e pacote contratual são da obra e entram nela de qualquer jeito — os cenários enxergam os mesmos lotes. O que muda por destino é o <b>saldo</b> (e o calendário, quando a planilha traz).</div>'+
+        (opc.nota===''?'':('<div class="note" style="margin:8px 0 0">'+(opc.nota||'Lote novo e pacote contratual são da obra e entram nela de qualquer jeito — os cenários enxergam os mesmos lotes. O que muda por destino é o <b>saldo</b> (e o calendário, quando a planilha traz).')+'</div>'))+
         '<div class="note" id="impDestErro" style="margin:8px 0 0;color:var(--crit)"></div>'+
         '<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px">'+
           '<button class="btn" id="impDestCancel">Cancelar</button>'+
-          '<button class="btn primary" id="impDestOk">Importar</button></div></div>';
+          '<button class="btn primary" id="impDestOk">'+escAttr(opc.botao||'Importar')+'</button></div></div>';
       document.body.appendChild(back);
       var fecha=function(v){ back.remove(); ok(v); };
       back.addEventListener('pointerdown',function(e){ if(e.target===back)fecha(null); });
