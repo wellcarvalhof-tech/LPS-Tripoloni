@@ -32545,7 +32545,7 @@
    * período — quantidade ÷ semanas em que o serviço produz, a mesma "média efetiva" do
    * relatório executivo: semana de recesso não entra no eixo, e espera entre lotes não achata
    * a média. Respeita o filtro de lotes do topo. */
-  var TCR={cen:'',svc:''};
+  var TCR={cen:'',svc:'',oc:{}};
   function tcrOpcoes(){
     var o=[{v:'',rot:'Referência atual — '+refRotulo()}];
     if(refAtiva())o.push({v:'vivo',rot:'Rascunho em edição (cronograma ao vivo)'});
@@ -32691,7 +32691,8 @@
         (TCR.svc?'<button class="btn" id="tcrTodos">← Ver todos</button>':'')+
         '</div><div class="note" style="margin-top:6px">O cenário escolhido aqui vale só para esta aba — a referência da obra (Curva S, histograma, relatórios) não muda. '+
         'O quadro mostra todos os lotes em exibição e todas as semanas, sempre na mesma resolução: o que não couber na tela rola. '+
-        'Escolhendo um serviço (ou clicando nele na legenda ou no gráfico), o quadro fica igual e só ele aparece; o gráfico de produção dele vem ampliado.</div></div>';
+        'Marque ou desmarque os serviços acima do quadro para escolher quais aparecem (no quadro e nos gráficos de produção). '+
+        'Escolhendo um serviço aqui (ou clicando no gráfico dele), só ele aparece e o gráfico de produção vem ampliado.</div></div>';
       // células e produção semana a semana (semana de trabalho, como a matriz)
       /* Com um serviço escolhido o quadro fica do MESMO tamanho (todos os lotes, todas as
        * semanas do plano): só os outros serviços somem. Assim dá pra ver onde ele cai no
@@ -32704,24 +32705,35 @@
           var w=sg.start+i;
           prod[sg.si][w]=(prod[sg.si][w]||0)+q;
           if(!wIni||w<wIni)wIni=w; if(w>wFim)wFim=w;
-          if(siSel>=0&&sg.si!==siSel)continue;
+          if(siSel>=0?sg.si!==siSel:!!TCR.oc[SERV[sg.si].id])continue;
           var k=w+'::'+sg.li, arr=cell[k]||(cell[k]=[]); if(arr.indexOf(sg.si)<0)arr.push(sg.si);
         }
       });
       var temLote={};
       Object.keys(cell).forEach(function(k){ temLote[k.split('::')[1]]=true; });
       var nLotSel=lotIdxs.filter(function(li){ return temLote[li]; }).length;
+      var nOc=SERV.filter(function(sv){ return !!TCR.oc[sv.id]; }).length;
       var titulo=siSel>=0?('Tempo-caminho resumido — só '+escAttr(SERV[siSel].n)+' ('+nLotSel+' lote'+(nLotSel===1?'':'s')+'; os outros serviços ficam ocultos)')
-                         :'Tempo-caminho resumido — lotes × semanas (cores = serviços)';
+                         :('Tempo-caminho resumido — lotes × semanas (cores = serviços)'+(nOc?(' · '+(SERV.length-nOc)+' de '+SERV.length+' serviços em exibição'):''));
+      /* Os mesmos chips da matriz Tempo-Caminho: marcar/desmarcar quais serviços aparecem.
+       * Só visual — o quadro mantém o tamanho e os gráficos de produção seguem a escolha. */
+      var chips='<div class="tc-svctoggle" style="margin-top:8px">'+SERV.map(function(sv){
+        var oc=!!TCR.oc[sv.id], tem=Object.keys(prod[SERV.indexOf(sv)]).length>0;
+        return '<label class="lotchip'+(oc?' other':' on')+'"'+(tem?'':' style="opacity:.5" title="Sem produção prevista neste cenário"')+'>'+
+          '<input type="checkbox" data-tcrvis="'+escAttr(sv.id)+'"'+(oc?'':' checked')+(siSel>=0?' disabled':'')+'>'+
+          '<span class="swatch" style="background:'+svcColor(sv)+'"></span>'+escAttr(sv.n)+'</label>'; }).join('')+
+        (nOc&&siSel<0?'<button class="btn" id="tcrVisTodos" style="padding:4px 10px;font-size:11.5px">Mostrar todos</button>':'')+
+        (siSel>=0?'<span class="note" style="align-self:center">Com um serviço ampliado só ele aparece — volte em “Ver todos” para escolher vários.</span>':'')+
+        '</div>';
       var legend='<div class="legend" style="margin-top:8px">'+SERV.map(function(sv,i){
         var tem=Object.keys(prod[i]).length>0;
         return '<span data-tcrsvc="'+escAttr(sv.id)+'" style="cursor:pointer;'+(siSel>=0&&i!==siSel?'opacity:.45;':'')+(tem?'':'opacity:.35;')+'" title="Ver '+escAttr(sv.n)+' ampliado">'+
           '<span class="swatch" style="background:'+svcColor(sv)+'"></span>'+escAttr(sv.n)+'</span>'; }).join('')+'</div>';
-      var quadro='<div class="card" style="margin-bottom:12px"><div class="eyebrow">'+titulo+'</div>'+
+      var quadro='<div class="card" style="margin-bottom:12px"><div class="eyebrow">'+titulo+'</div>'+chips+
         (wIni?tcrMatrizSVG(cell,lotIdxs,wIni,wFim):'<div class="note">Nada previsto neste cenário'+(lotViewSet()?' nos lotes em exibição':'')+'.</div>')+
-        legend+'</div>';
+        '</div>';
       // gráficos de produção
-      var lista=siSel>=0?[siSel]:SERV.map(function(_,i){ return i; }).filter(function(i){ return Object.keys(prod[i]).length>0; });
+      var lista=siSel>=0?[siSel]:SERV.map(function(_,i){ return i; }).filter(function(i){ return Object.keys(prod[i]).length>0&&!TCR.oc[SERV[i].id]; });
       var big=siSel>=0;
       var graf=lista.map(function(si){
         var sv=SERV[si], ks=Object.keys(prod[si]).map(Number).sort(function(a,b){ return a-b; });
@@ -32741,7 +32753,7 @@
       var grade=big?graf:('<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(460px,1fr));gap:12px">'+graf+'</div>');
       return ctl+quadro+
         '<div class="eyebrow" style="margin:4px 0 8px">Produção prevista por semana'+(big?'':' — clique num gráfico para ampliar')+'</div>'+
-        (lista.length?grade:'<div class="card"><div class="note">Nenhum serviço com produção prevista neste cenário.</div></div>')+
+        (lista.length?grade:'<div class="card"><div class="note">'+(nOc?'Nenhum serviço em exibição com produção prevista.':'Nenhum serviço com produção prevista neste cenário.')+'</div></div>')+
         '<div class="note" style="margin-top:8px">Semanas de trabalho do cronograma (recesso e semana paralisada ficam fora do eixo, como na matriz). '+
         'A <b>média</b> é a quantidade do período ÷ semanas com produção — semana em que o serviço espera entre lotes não puxa a média pra baixo.</div>';
     });
@@ -32753,6 +32765,15 @@
     if(c)c.addEventListener('change',function(){ TCR.cen=c.value; go('cr-gantt'); });
     if(sv)sv.addEventListener('change',function(){ TCR.svc=sv.value; go('cr-gantt'); });
     if(t)t.addEventListener('click',function(){ TCR.svc=''; go('cr-gantt'); });
+    document.querySelectorAll('[data-tcrvis]').forEach(function(cb){
+      cb.addEventListener('change',function(){
+        var id=cb.getAttribute('data-tcrvis');
+        if(cb.checked)delete TCR.oc[id]; else TCR.oc[id]=true;
+        go('cr-gantt');
+      });
+    });
+    var vt=document.getElementById('tcrVisTodos');
+    if(vt)vt.addEventListener('click',function(){ TCR.oc={}; go('cr-gantt'); });
     document.querySelectorAll('[data-tcrsvc],[data-tcrgraf]').forEach(function(el){
       el.addEventListener('click',function(){
         var id=el.getAttribute('data-tcrsvc')||el.getAttribute('data-tcrgraf');
