@@ -4343,17 +4343,68 @@
    *  preencher a 3. A duração é recalculada a cada tentativa porque ela depende de onde começa
    *  (semana de chuva rende menos). */
   function ofiEncaixa(ocupados,pos,qty,prod,periods,cache,svcId,fixas,tetoSem){
-    var guard=0, pk;
+    var guard=0, pk, trechos=null;
     while(guard++<500){
       pk=packSegment(pos,qty/prod,prod,qty,periods,cache,undefined,svcId,fixas,tetoSem);
+      var meus=ofiTrechos(pk,pos);
       var bate=null;
-      for(var i=0;i<ocupados.length;i++){
-        if(pos<ocupados[i].b-1e-6&&pk.endPos>ocupados[i].a+1e-6){ bate=ocupados[i]; break; }
+      for(var i=0;i<ocupados.length&&!bate;i++){
+        for(var m=0;m<meus.length;m++){
+          if(meus[m].a<ocupados[i].b-1e-6&&meus[m].b>ocupados[i].a+1e-6){ bate=ocupados[i]; break; }
+        }
       }
-      if(!bate)break;
+      if(!bate){ trechos=meus; break; }
+      /* Esbarrou em outro lote da mesma equipe — mas pode ser só DENTRO de uma semana que os
+       * dois cabem: o outro lote usou 10 de uma equipe de 200/sem (semana lançada à mão) e
+       * sobrou o resto. Cabe se, semana a semana, o tempo que este bloco precisa não passa do
+       * tempo livre da equipe naquela semana. Aí ele entra nas folgas e a semana é dividida.
+       * A conta é a do bloco corrido a partir de `pos` — a mesma que o motor faz ao salvar —,
+       * então o cronograma gravado sai igual ao da tela. Se não cabe, desliza como antes. */
+      var cab=ofiCabeNasFolgas(ocupados,pos,meus);
+      if(cab){ trechos=cab; break; }
       pos=bate.b;
     }
-    return {pos:pos,pk:pk};
+    return {pos:pos,pk:pk,trechos:trechos};
+  }
+  /** Distribui os trechos de um bloco (corrido a partir de pos) nas folgas da agenda, semana a
+   *  semana. Devolve os trechos já encaixados, ou null se em alguma semana não houver tempo
+   *  livre suficiente. */
+  function ofiCabeNasFolgas(ocupados,pos,meus){
+    var precisa={};
+    meus.forEach(function(t){
+      var a=t.a;
+      while(a<t.b-1e-9){
+        var w=Math.floor(a+1e-9)+1, b=Math.min(t.b,w);
+        precisa[w]=(precisa[w]||0)+(b-a); a=b;
+      }
+    });
+    var out=[];
+    var ws=Object.keys(precisa).map(Number).sort(function(x,y){ return x-y; });
+    for(var k=0;k<ws.length;k++){
+      var w=ws[k], ini=Math.max(pos,w-1), falta=precisa[w];
+      // folgas de [ini,w): o que não está em nenhum intervalo ocupado
+      var occ=ocupados.map(function(o){ return {a:Math.max(ini,o.a),b:Math.min(w,o.b)}; })
+        .filter(function(o){ return o.b>o.a+1e-9; }).sort(function(x,y){ return x.a-y.a; });
+      var p=ini;
+      for(var j=0;j<=occ.length&&falta>1e-9;j++){
+        var fimGap=(j<occ.length)?occ[j].a:w;
+        if(fimGap>p+1e-9){
+          var usa=Math.min(falta,fimGap-p);
+          var u=out[out.length-1];
+          if(u&&Math.abs(u.b-p)<1e-9)u.b=p+usa; else out.push({a:p,b:p+usa});
+          falta-=usa;
+        }
+        if(j<occ.length)p=Math.max(p,occ[j].b);
+      }
+      if(falta>1e-6)return null;
+    }
+    return out;
+  }
+  /** Trechos da agenda que um bloco ocupa: os pedaços de verdade quando ele tem semana lançada
+   *  à mão (a semana lançada só ocupa o tempo do número lançado), senão do início ao fim. */
+  function ofiTrechos(pk,ini){
+    if(pk&&pk.ocupa&&pk.ocupa.length)return pk.ocupa.map(function(p){ return {a:Math.max(p.a,ini),b:p.b}; }).filter(function(p){ return p.b>p.a+1e-9; });
+    return [{a:ini,b:pk.endPos}];
   }
   /** Produtividade da equipe: a específica dela, se cadastrada; senão a do serviço. */
   function ofiProd(s,team){
@@ -4478,9 +4529,10 @@
                      :ofiEncaixa(ocup,c.pos,qty,c.prod,periods,cache,s.id,c.it.fix,ecTetoFn(s,periods,cache));
         ecPoolUsa(s,r.pk.start,r.pk.wq);
         var iniR=(r.pk.iniPos!=null?Math.max(r.pos,r.pk.iniPos):r.pos);
-        ocup.push({a:iniR,b:r.pk.endPos}); ocup.sort(function(x,y){ return x.a-y.a; });
+        var trechos=r.trechos||ofiTrechos(r.pk,iniR);
+        trechos.forEach(function(t){ ocup.push(t); }); ocup.sort(function(x,y){ return x.a-y.a; });
         out.push({id:c.it.id,li:c.it.li,si:c.it.si,team:c.it.team,qty:qty,pedida:c.it.ini,fix:c.it.fix||null,forca:!!c.it.forca,
-                startPos:iniR,start:r.pk.start,dur:r.pk.duration,endPos:r.pk.endPos,wq:r.pk.wq,
+                startPos:iniR,start:r.pk.start,dur:r.pk.duration,endPos:r.pk.endPos,wq:r.pk.wq,ocupa:trechos,
                 color:teamColor(svcColor(s),c.it.team,Math.max(1,s.eq||1)),
                 name:s.n,divididoEm:grupos[k].length});
       });
@@ -4514,7 +4566,10 @@
     // A equipe pode entrar em qualquer folga da agenda dela, inclusive no resto de uma semana já
     // começada — é assim que um serviço de 4.500/semana cobre vários lotes de 1.000 na mesma.
     var ocup=[];
-    segs.forEach(function(g){ if(g.si===si&&g.team===team)ocup.push({a:g.startPos,b:g.endPos}); });
+    segs.forEach(function(g){
+      if(g.si!==si||g.team!==team)return;
+      (g.ocupa&&g.ocupa.length?g.ocupa:[{a:g.startPos,b:g.endPos}]).forEach(function(t){ ocup.push({a:t.a,b:t.b}); });
+    });
     ocup.sort(function(x,y){ return x.a-y.a; });
     var pedida=Math.max(desejada,minW);
     var enc=ofiEncaixa(ocup,pedida-1,qty,prod,periods,cache,(SERV[si]||{}).id);
@@ -19586,23 +19641,39 @@
     if(temFix){
       /* Mesma caminhada semana a semana, só que em unidade de QUANTIDADE em vez de
        * semanas-de-trabalho — é o que deixa a semana lançada entrar pelo valor exato. */
-      var posF=startPos, restF=qty, perF={}, gF=0;
+      /* `pecas` = os trechos [a,b) em que a equipe está de fato NESTE lote. Na semana lançada
+       * ela fica só o tempo do número lançado (10 numa equipe de 200/sem = 5% da semana); o
+       * resto da semana fica livre pra ela produzir em outro lote. Antes a semana lançada
+       * contava inteira na agenda da equipe e o lote do lado não podia usar o saldo dela.
+       * O lote continua indo pra semana seguinte depois da lançada — o número digitado é o
+       * que ESTE lote faz naquela semana. */
+      var posF=startPos, restF=qty, perF={}, gF=0, pecas=[];
+      var poePeca=function(a,b){
+        if(!(b>a+1e-9))return;
+        var u=pecas[pecas.length-1];
+        if(u&&Math.abs(u.b-a)<1e-9)u.b=b; else pecas.push({a:a,b:b});
+      };
       while(restF>1e-9&&gF++<20000){
         var wF=Math.floor(posF+1e-9)+1;
         if(fixas[wF]!=null){
           var alvo=Math.max(0,Math.min(restF,+fixas[wF]||0));
-          perF[wF]=(perF[wF]||0)+alvo; restF-=alvo; posF=wF;   // a semana lançada vai inteira
+          if(alvo>0){
+            var fT=weekFactor(wF,periods,cache,svcId), iniT=Math.max(posF,wF-1);
+            var durT=(prod>0&&fT>0)?alvo/(prod*fT):1;
+            poePeca(iniT,Math.min(wF,iniT+durT));
+          }
+          perF[wF]=(perF[wF]||0)+alvo; restF-=alvo; posF=wF;   // o lote segue na semana seguinte
           continue;
         }
         var fF=weekFactor(wF,periods,cache,svcId);
         if(fF<=0){ posF=wF; continue; }
         var capF=(wF-posF)*fF*prod;
-        if(capF>=restF-1e-9){ perF[wF]=(perF[wF]||0)+restF; posF+=(restF/prod)/fF; restF=0; }
-        else { perF[wF]=(perF[wF]||0)+capF; restF-=capF; posF=wF; }
+        if(capF>=restF-1e-9){ perF[wF]=(perF[wF]||0)+restF; poePeca(posF,posF+(restF/prod)/fF); posF+=(restF/prod)/fF; restF=0; }
+        else { perF[wF]=(perF[wF]||0)+capF; poePeca(posF,wF); restF-=capF; posF=wF; }
       }
       var iniF=Math.floor(startPos+1e-9)+1, fimF=Math.max(iniF,Math.ceil(posF-1e-9));
       var wqF=[]; for(var wwF=iniF;wwF<=fimF;wwF++)wqF.push(perF[wwF]||0);
-      return {start:iniF,end:fimF,duration:fimF-iniF+1,endPos:posF,wq:wqF};
+      return {start:iniF,end:fimF,duration:fimF-iniF+1,endPos:posF,wq:wqF,ocupa:pecas};
     }
     var pos=startPos, remaining=weeksNeeded, perWeek={}, guard=0, iniPos=null;
     while(remaining>1e-9&&guard++<20000){
