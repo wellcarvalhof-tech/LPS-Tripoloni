@@ -23870,6 +23870,122 @@
     novo._somaLida=somaLida;
     return novo;
   }
+  /** Código de item com prefixo de seção: " S1.  2.", "S10.  1.", "CIN. 1." -> {cod:'S1.2',nivel:2}.
+   *  A "Planilha de quantidades" numera a EAP a partir da seção (S1 = TERRAPLENAGEM) em vez de
+   *  separar a seção numa linha de texto. Sem ponto não é código: "TOTAL" e "Item" ficam de fora. */
+  function orcCodigoLivre(v){
+    var t=String(v==null?'':v).trim();
+    if(!t)return null;
+    if(t.indexOf('.')<0)return /^\d+$/.test(t)?{cod:t,nivel:1}:null;
+    var p=t.split('.').map(function(x){ return x.trim(); }).filter(function(x){ return x!==''; });
+    if(!p.length)return null;
+    if(!/^(\d+|[A-Za-z]{1,6}\d*)$/.test(p[0]))return null;
+    if(p.slice(1).some(function(x){ return !/^\d+$/.test(x); }))return null;
+    p[0]=p[0].toUpperCase();
+    return {cod:p.join('.'),nivel:p.length};
+  }
+  /** Qualquer planilha de orçamento com cabeçalho nomeado, em qualquer aba: acha a linha que
+   *  tem Item, Descrição e Quantidade e algum preço, e lê cada coluna pelo NOME — Cod.
+   *  Composição, Unidade, Preço de Custo (unitário), Preço de Venda, e os totais quando existem.
+   *  É o formato da "Planilha de quantidades EAP" (uma linha por item, preço unitário, sem
+   *  total), mas não depende do nome da aba nem da ordem das colunas. Devolve null quando não
+   *  acha um cabeçalho assim. */
+  function orcLerCabecalho(wb,nomeArq){
+    var alvo=null;
+    (wb.SheetNames||[]).forEach(function(n){
+      if(alvo)return;
+      var aoa=XLSX.utils.sheet_to_json(wb.Sheets[n],{header:1,raw:true,defval:null});
+      for(var i=0;i<Math.min(20,aoa.length);i++){
+        var h=(aoa[i]||[]).map(function(v){ return chaveNomeServ(String(v==null?'':v)); });
+        var ach=function(re,fora){
+          for(var c=0;c<h.length;c++){ if(fora&&fora.indexOf(c)>=0)continue; if(re.test(h[c]))return c; }
+          return -1;
+        };
+        var col={item:ach(/^item\b/),desc:ach(/^descri/),qtd:ach(/^quant/)};
+        if(col.item<0||col.desc<0||col.qtd<0)continue;
+        col.comp=ach(/^(cod|comp)/,[col.item]);
+        col.un=ach(/^(unid\w*|un|und|unidade de medida)$/);
+        col.custo=ach(/^(pr(eco)? total|custo total|total (de |do )?custo|pr(eco)? (de )?custo total|valor total)$/);
+        col.cu=ach(/^(pr(eco)? (de )?custo( unit\w*)?|pr(eco)? unit\w*|custo unit\w*|valor unit\w*)$/,[col.custo]);
+        col.venda=ach(/^(venda total|total (de |da )?venda|pr(eco)? (de )?venda total|fatur\w* total)$/);
+        col.vu=ach(/^(pr(eco)? (de )?venda( unit\w*)?|venda unit\w*|fatur\w* unit\w*)$/,[col.venda]);
+        if(col.cu<0&&col.custo<0&&col.vu<0&&col.venda<0)continue;
+        alvo={nome:n,aoa:aoa,cab:i,col:col}; break;
+      }
+    });
+    if(!alvo)return null;
+    var col=alvo.col, aoa=alvo.aoa;
+    var val=function(lin,c){ return c>=0?lin[c]:null; };
+    var txt=function(x){ return String(x==null?'':x).trim(); };
+    var novo=orcVazio();
+    novo.cfg.arquivo=nomeArq||''; novo.cfg.importadoEm=new Date().toISOString();
+    novo.cfg.formato='planilha-quantidades';
+    var sec=null, nSec=0, porChave={};
+    for(var r=alvo.cab+1;r<aoa.length;r++){
+      var lin=aoa[r]||[];
+      var a=txt(lin[col.item]);
+      if(!a)continue;
+      var nome=txt(val(lin,col.desc));
+      var cd=orcCodigoLivre(a);
+      if(!cd){
+        /* Texto na coluna Item sem descrição é título de seção (DUPLICAÇÃO, MARGINAIS…).
+         * Com descrição, é linha que não se sabe ler — fica de fora. */
+        if(nome||/quadro|planilha|total|^item\b/i.test(a))continue;
+        nSec++; sec={k:'S'+nSec,nome:a}; novo.secoes.push(sec);
+        continue;
+      }
+      /* Descrição começando com "Total" NÃO é linha de total aqui: com código de item, é grupo
+       * ("S15. 1. Total de materiais expostos") — linha de total de verdade não tem código. */
+      if(!nome)continue;
+      if(!sec){ nSec++; sec={k:'S'+nSec,nome:'Planilha'}; novo.secoes.push(sec); }
+      var chave=sec.k+'|'+cd.cod;
+      if(porChave[chave])continue;                   // código repetido na mesma seção: fica o 1º
+      var q=orcNum(val(lin,col.qtd)), cu=orcNum(val(lin,col.cu)), vu=orcNum(val(lin,col.vu));
+      /* Sem coluna de total, o total é quantidade × unitário — é o que a planilha faria. */
+      var ct=col.custo>=0?orcNum(lin[col.custo]):q*cu;
+      var vt=col.venda>=0?orcNum(lin[col.venda]):q*vu;
+      var it={id:chave,sec:sec.k,cod:cd.cod,nivel:cd.nivel,pai:orcPai(cd.cod),nome:nome,
+        un:txt(val(lin,col.un)),qtd:q,cu:cu,custo:ct,vu:vu,venda:vt,
+        comp:txt(val(lin,col.comp)),folha:false,svc:null,pm:{},rm:{}};
+      porChave[chave]=it;
+      novo.itens.push(it);
+    }
+    if(!novo.itens.length)return null;
+    /* Pai que não está no arquivo: religa no ancestral mais próximo que existe. */
+    novo.itens.forEach(function(x){
+      if(!x.pai||porChave[x.sec+'|'+x.pai])return;
+      var p=x.pai;
+      while(p&&!porChave[x.sec+'|'+p])p=orcPai(p);
+      x.pai=p||'';
+    });
+    /* Quem tem filho é grupo (TERRAPLENAGEM, Infraestrutura…): o valor dele é a soma de baixo. */
+    var temFilho={};
+    novo.itens.forEach(function(x){ if(x.pai)temFilho[x.sec+'|'+x.pai]=true; });
+    novo.itens.forEach(function(x){
+      x.folha=!temFilho[x.id];
+      if(!x.folha){ x.custo=0; x.venda=0; x.qtd=0; x.cu=0; x.vu=0; }
+    });
+    /* Total que não fecha com quantidade × unitário: vale o unitário (mesma regra da planilha
+     * do Compor). Só se confere quando a planilha TEM a coluna de total. */
+    novo._recalc={custo:0,venda:0};
+    novo.itens.forEach(function(x){
+      if(!x.folha||!(x.qtd>0))return;
+      [['cu','custo',col.custo],['vu','venda',col.venda]].forEach(function(p){
+        if(p[2]<0||!(x[p[0]]>0))return;
+        var esperado=x.qtd*x[p[0]];
+        if(Math.abs(x[p[1]]-esperado)>Math.max(0.01,0.01*esperado)){ x[p[1]]=esperado; novo._recalc[p[1]]++; }
+      });
+    });
+    var temCusto=novo.itens.some(function(x){ return x.custo>0; });
+    var temVenda=novo.itens.some(function(x){ return x.venda>0; });
+    novo.cfg.base=(!temCusto&&temVenda)?'venda':'custo';
+    novo._semServico=[]; novo._temColunaSvc=false; novo._temAvanco=false;
+    var soma=0; novo.itens.forEach(function(x){ if(x.folha)soma+=novo.cfg.base==='venda'?x.venda:x.custo; });
+    novo._somaLida=soma;
+    var hoje=new Date();
+    novo.meses=[hoje.getFullYear()+'-'+('0'+(hoje.getMonth()+1)).slice(-2)];
+    return novo;
+  }
   /** modo: 'compor' = estrutura da Planilha de Preços do Compor (só esse formato);
    *  'distribuicao' = o que já se importava (planilha de saldo com o CRONO CUSTO DIRETO, o
    *  formato exportado pelo app e o físico-financeiro) — sem nunca ler como planilha de
@@ -23886,8 +24002,11 @@
       if(ff)return ff;
     }
     var saldo=orcAbaPorNome(wb,/planilha\s*saldo/);
-    if(!saldo&&modo==='compor')throw new Error('Não é a planilha de estrutura do Compor: falta a aba "PLANILHA SALDOS", com as colunas Item, Comp, Descrição, Quantidade, Pr. Unitário e Pr. Total. Pra planilha com cronograma de custo, use "Importar distribuição".');
-    if(!saldo)throw new Error('Não reconheci o arquivo. Ele precisa ter a aba "PLANILHA SALDO" (planilha de composições da obra) ou o formato que este app exporta em "↧ Exportar Excel" — com as colunas Item, Descrição e Custo total.');
+    /* Sem a aba PLANILHA SALDO: procura em qualquer aba um cabeçalho com Item, Descrição,
+     * Quantidade e preço (a "Planilha de quantidades EAP" e parecidas). */
+    if(!saldo){ var porCab=orcLerCabecalho(wb,nomeArq); if(porCab)return porCab; }
+    if(!saldo&&modo==='compor')throw new Error('Não reconheci a planilha. Ela precisa ter, numa linha de cabeçalho, as colunas Item, Descrição, Quantidade e um preço (Preço de Custo, Pr. Unitário ou Pr. Total) — as outras (Cod. Composição, Unidade, Preço de Venda) entram se existirem. Ou a aba "PLANILHA SALDOS" do Compor.');
+    if(!saldo)throw new Error('Não reconheci o arquivo. Ele precisa ter a aba "PLANILHA SALDO" (planilha de composições da obra), o formato que este app exporta em "↧ Exportar Excel", ou um cabeçalho com Item, Descrição, Quantidade e um preço.');
     var novo=orcVazio();
     novo.cfg.arquivo=nomeArq||''; novo.cfg.importadoEm=new Date().toISOString();
     var sec=null, nSec=0, porChave={};
