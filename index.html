@@ -4139,7 +4139,19 @@
       }).filter(function(c){ return c.prod>0; });
       if(!(tot>0)||!cand.length)return;
       var q;
+      /* Todas as equipes do lote com as semanas lançadas à mão, e a soma fechando o lote: cada
+       * uma faz exatamente o que foi lançado. É o caso de um plano trazido de outro sistema, em
+       * que a planilha diz quanto cada equipe faz; repartir de novo "para terminarem juntas"
+       * trocava o plano de origem por outro. A tolerância cobre o arredondamento da planilha. */
+      var somaFix=0, todosFix=cand.length>1&&cand.every(function(c){
+        if(!c.fix)return false;
+        var t=0; Object.keys(c.fix).forEach(function(w){ t+=Math.max(0,+c.fix[w]||0); });
+        c.totFix=t; somaFix+=t; return t>0;
+      });
       if(cand.length===1){ q={}; q[cand[0].key]=tot; }
+      else if(todosFix&&Math.abs(somaFix-tot)<=Math.max(1,tot*0.005)){
+        q={}; cand.forEach(function(c){ q[c.key]=c.totFix*tot/somaFix; });
+      }
       else {
         /* As folgas de todo mundo não comportam o lote? Então a equipe com a menor folga
          * passa pra próxima janela livre dela (depois do compromisso que a prende), e assim
@@ -6297,7 +6309,7 @@
         (aditivos.length?'':'<div class="note">Nenhum aditivo cadastrado.</div>')+
         '<div class="note" style="margin-top:8px">Valor atual do contrato (com aditivos): <b style="color:var(--ink)">'+fmtMoney(valorAtual)+'</b></div>'+
       '</div>';
-    return head('Obra','Identificação, prazo e dados de contrato da obra.','<button class="btn primary" id="saveObraBtn">Salvar</button>')+f;
+    return head('Obra','Identificação, prazo e dados de contrato da obra.','<button class="btn primary" id="saveObraBtn">Salvar</button>')+f+pacCardHTML();
   };
 
   var LOT_SELECTED={}; // {li: true} — lotes marcados pra exclusão em lote
@@ -16436,6 +16448,7 @@
     if(view==='cad-acessos'){ renderAcessos(); }
     if(view==='cad-log'){ wireLog(); if(LOG_LISTA==null)renderLog(); }
     if(view==='cad-obra'){
+      pacLiga();
       var sb=document.getElementById('saveObraBtn');
       if(sb)sb.addEventListener('click',async function(){
         if(!selectedObra)return;
@@ -20858,6 +20871,533 @@
     var nome=((window._OBRA&&window._OBRA.nome)||'obra').replace(/[\\/:*?"<>|]+/g,'_').trim()||'obra';
     XLSX.writeFile(wb,nome+'_dados.xlsx');
     toast('Dados exportados.');
+  }
+  /* ================= Pacote completo da obra =================
+   * Um arquivo só com tudo o que deixa uma obra pronta: dados da obra, calendário, funções,
+   * equipamentos, serviços, lotes e quantidades, o Tempo-Caminho desenhado, a equipe típica de
+   * cada serviço, as equipes de macrofluxo e o apoio administrativo. Serve para trazer uma obra
+   * planejada em outro sistema (preenchendo o modelo) e para levar uma obra daqui para outra.
+   *
+   * Reaproveita as seções que as importações separadas já tinham (serviços, lotes, calendário)
+   * — mesmo formato de aba, mesma regra de casar por nome — e completa o que faltava num pacote:
+   * criar função/equipamento que não existe, criar item de apoio, e o Tempo-Caminho como blocos
+   * da prancheta (modo manual), que é o único jeito de reproduzir o plano de outra ferramenta
+   * sem depender de o motor daqui chegar no mesmo resultado sozinho. */
+  var PAC_ABAS=[
+    ['Obra','Dados da obra: código, rodovia, cliente, término previsto e valor do contrato. O nome da obra não é trocado na importação.'],
+    ['Calendario','Linhas "Início" e "Início da matriz" (data), "Paralisação" (data início, data fim) e "Chuva" (descrição, início, fim, % de produção, dias).'],
+    ['Funcoes','Funções (mão de obra): Nome, Categoria, Unidade, Classe (Direto / Indireto / Terceirizado).'],
+    ['Equipamentos','Equipamentos: Nome, Categoria, Unidade.'],
+    ['Servicos','Serviços: unidade, nº de equipes, produtividade (por equipe, por semana), lag, predecessores (nomes separados por ;), macro-grupo e equipe compartilhada (nome, limite semanal, cota).'],
+    ['Lotes','Lotes na sequência executiva (Ordem), pacote contratual e uma coluna por serviço com a quantidade — o cabeçalho da coluna é o nome exato do serviço.'],
+    ['TempoCaminho','Uma linha por equipe em cada lote × serviço: Servico, Equipe (1, 2…), Lote, SemanaInicio (ou DataInicio). Com SemanaFim + Quantidade (ou DistribuicaoSemanal "q1;q2;…") a importação reproduz as semanas da planilha.'],
+    ['Equipes','Equipe típica de cada serviço: Servico, Tipo (Função/Equipamento), Recurso, Quantidade POR EQUIPE e, opcional, semana de mobilização/desmobilização.'],
+    ['EquipesMacro','Equipe dimensionada pelo macrofluxo da EAP ou por macro-grupo: Macro, TipoMacro (Macrofluxo/Macro-grupo), Ligado, PorEquipe (sim = multiplica pelas equipes ativas), Tipo, Recurso, Quantidade.'],
+    ['Apoio','Apoio administrativo (indireto): Nivel 1/2/3, Tipo, Recurso, Quantidade e janela. Item que não existe é criado.'],
+    ['Histograma','Só referência: o histograma calculado, recurso × semana. NÃO é importado — aqui o histograma sai da equipe típica × equipes trabalhando no Tempo-Caminho.']
+  ];
+  var PAC_CAB={
+    Obra:['Campo','Valor'],
+    Funcoes:['Nome','Categoria','Unidade','Classe'],
+    Equipamentos:['Nome','Categoria','Unidade'],
+    Servicos:['Nome','Unidade','Cor','Equipes','Produtividade','Lag','Predecessores','FilaDinamica','SemParalisacoes','ParaleloPredecessor',
+      'SemanaInicio','SemanaAlvo','ProdutividadesEquipes','Grupo','EquipeCompartilhada','LimiteCompartilhado','CotaCompartilhada'],
+    TempoCaminho:['Servico','Equipe','Lote','SemanaInicio','SemanaFim','Duracao','Quantidade','LoteOrdem','DataInicio','DataFim','DistribuicaoSemanal'],
+    Equipes:['Servico','Tipo','Recurso','Quantidade por equipe','Mobiliza (semana)','Desmobiliza (semana)'],
+    EquipesMacro:['Macro','TipoMacro','Ligado','PorEquipe','Tipo','Recurso','Quantidade','Mobiliza (semana)','Desmobiliza (semana)']
+  };
+  function pacDataBR(d){ return d?(('0'+d.getDate()).slice(-2)+'/'+('0'+(d.getMonth()+1)).slice(-2)+'/'+d.getFullYear()):''; }
+  function pacIsoBR(iso){ return iso?String(iso).slice(8,10)+'/'+String(iso).slice(5,7)+'/'+String(iso).slice(0,4):''; }
+  function pacExportar(vazio){
+    if(typeof XLSX==='undefined'){alert('Biblioteca de planilha não carregou. Verifique a internet e recarregue a página.');return;}
+    if(!vazio&&!selectedObra){alert('Abra uma obra antes de exportar.');return;}
+    var o=window._OBRA||{}, wb=XLSX.utils.book_new();
+    var add=function(nome,rows,larg){
+      var ws=XLSX.utils.aoa_to_sheet(rows);
+      if(larg)ws['!cols']=larg.map(function(w){ return {wch:w}; });
+      XLSX.utils.book_append_sheet(wb,ws,nome);
+    };
+    var recDe={}; RECURSOS.forEach(function(r){ recDe[r.id]=r; });
+    var tipoTxt=function(r){ return r.tipo==='funcao'?'Função':'Equipamento'; };
+    var origem=ACTIVE_CENARIO?('cenário "'+ACTIVE_CENARIO.nome+'" (aberto no editor)'):'obra (cadastro)';
+    var leia=[['Pacote completo da obra — LPS Tripoloni'],[],
+      [vazio?'MODELO EM BRANCO. Preencha as abas e importe em Cadastro → Obra → "Importar pacote da obra". Aba vazia é ignorada.'
+            :('Exportado de "'+(o.nome||'')+'" · '+origem+' · '+new Date().toLocaleString('pt-BR'))],[],
+      ['Aba','O que tem']].concat(PAC_ABAS.map(function(a){ return [a[0],a[1]]; })).concat([[],
+      ['Regras'],
+      ['','Nomes casam sem diferenciar maiúsculas/minúsculas. Serviço, lote, função, equipamento e item de apoio com o mesmo nome são ATUALIZADOS; nome novo é CRIADO; nada é apagado.'],
+      ['','Números aceitam 1234,56 ou 1234.56. Datas em dd/mm/aaaa.'],
+      ['','Semana = semana do Tempo-Caminho: a semana 1 é o início da matriz (ou da obra), e semana de paralisação não conta. Em TempoCaminho dá para usar DataInicio/DataFim no lugar das semanas.'],
+      ['','Equipes, EquipesMacro e Apoio: a composição de cada serviço/macro/item citado é SUBSTITUÍDA pela da planilha. Função ou equipamento que não existir é criado.'],
+      ['','TempoCaminho: a obra passa para o modo MANUAL e os blocos da prancheta passam a ser os da planilha. Lote com nome repetido: use a coluna LoteOrdem (posição do lote na aba Lotes).'],
+      ['','A importação grava na OBRA, não em cenário. Para testar sem mexer numa obra em andamento, crie uma obra nova e importe nela.']]);
+    add('LEIA-ME',leia,[16,130]);
+
+    add('Obra',[PAC_CAB.Obra,
+      ['Nome',vazio?'':(o.nome||'')],['Código',vazio?'':(o.codigo||'')],['Rodovia / trecho',vazio?'':(o.rodovia||'')],
+      ['Cliente',vazio?'':(o.cliente||'')],['Término previsto',vazio?'':pacIsoBR(o.data_fim_prevista)],
+      ['Valor do contrato',vazio?'':(o.valor_contrato||'')],
+      ['Modo do Tempo-Caminho',vazio?'':(tcManual()?'Manual':'Automático')]],[26,50]);
+
+    var cal=[['Início',vazio?'':pacIsoBR(o.data_inicio)],['Início da matriz',vazio?'':pacIsoBR(o.data_inicio_matriz)]];
+    if(!vazio){
+      calHolidays().forEach(function(f){ cal.push(['Paralisação',pacIsoBR(f),pacIsoBR(f)]); });
+      calRainPeriods().forEach(function(r){ cal.push(['Chuva',r.desc||'',pacIsoBR(r.start),pacIsoBR(r.end),r.producao||0,r.dias||0]); });
+    }
+    add('Calendario',cal,[18,22,14,14,10,8]);
+
+    var fun=[PAC_CAB.Funcoes], eqp=[PAC_CAB.Equipamentos];
+    if(!vazio)RECURSOS.forEach(function(r){
+      if(r.tipo==='funcao')fun.push([r.n,r.cat||'',r.u||'un',r.classe?classeLabel(r.classe):'']);
+      else eqp.push([r.n,r.cat||'',r.u||'un']);
+    });
+    add('Funcoes',fun,[40,24,8,14]);
+    add('Equipamentos',eqp,[40,24,8]);
+
+    var sv=[PAC_CAB.Servicos];
+    if(!vazio)SERV.forEach(function(s){
+      var cfg=s.cfg||{}, ec=ecDe(s);
+      var preds=(cfg.predecessors||[]).map(function(pid){ var p=SERV.filter(function(x){ return x.id===pid; })[0]; return p?p.n:null; }).filter(Boolean).join('; ');
+      sv.push([s.n,s.u,s.hex||'',s.eq,pnum(s.p),s.lag||0,preds,
+        cfg.pullFromQueue?'sim':'',cfg.noInterruption?'sim':'',cfg.parallelWithPredecessor?'sim':'',
+        cfg.minStartWeek>0?cfg.minStartWeek:'',cfg.targetEndWeek>0?cfg.targetEndWeek:'',(cfg.teamProductivities||[]).join(';'),
+        s.grupo||'',ec?(ec.nome||''):'',ec?(+ec.lim||0):'',ec?(+ec.cota||0):'']);
+    });
+    add('Servicos',sv,[34,8,9,8,12,5,30,8,8,8,8,8,14,16,24,12,12]);
+
+    var lot=[['Lote','Pacote','Ordem'].concat(SERV.map(function(s){ return s.n; }))];
+    if(!vazio)LOTS.forEach(function(l,li){ lot.push([l,LOTE_PACOTE[li]||'',li+1].concat(SERV.map(function(s,si){ return (QTY[li]||[])[si]||0; }))); });
+    add('Lotes',lot,[18,12,7]);
+
+    var tc=[PAC_CAB.TempoCaminho];
+    if(!vazio){
+      var segs=buildScheduleVivo(); if(!segs.length)segs=buildSchedule();
+      segs.slice().sort(function(a,b){ return a.li-b.li||a.si-b.si||a.team-b.team||a.start-b.start; }).forEach(function(g){
+        if(!SERV[g.si]||LOTS[g.li]==null)return;
+        var fim=g.start+g.dur-1, sexta=new Date(mondayOf(fim).getTime()); sexta.setDate(sexta.getDate()+4);
+        tc.push([SERV[g.si].n,g.team,LOTS[g.li],g.start,fim,g.dur,Math.round((+g.qty||0)*100)/100,g.li+1,
+          pacDataBR(mondayOf(g.start)),pacDataBR(sexta),(g.wq||[]).map(function(q){ return Math.round((+q||0)*100)/100; }).join(';')]);
+      });
+    }
+    add('TempoCaminho',tc,[30,7,16,12,10,8,12,9,12,12,40]);
+
+    var eq=[PAC_CAB.Equipes];
+    if(!vazio)SERV.forEach(function(s){
+      ((s.cfg&&s.cfg.crew)||[]).forEach(function(it){
+        var r=recDe[it.resourceId]; if(!r)return;
+        eq.push([s.n,tipoTxt(r),r.n,+it.qtyPerTeam||0,(+it.mob>0)?+it.mob:'',(+it.demob>0)?+it.demob:'']);
+      });
+    });
+    add('Equipes',eq,[34,12,40,12,10,10]);
+
+    var em=[PAC_CAB.EquipesMacro];
+    if(!vazio)Object.keys(EQUIPE_MACRO).forEach(function(m){
+      var c=EQUIPE_MACRO[m]; if(!c||!Array.isArray(c.crew))return;
+      c.crew.forEach(function(it){
+        var r=recDe[it.resourceId]; if(!r)return;
+        em.push([macroRotulo(m),macroEhEap(m)?'Macrofluxo':'Macro-grupo',c.ativo?'sim':'não',macroPorEquipe(m)?'sim':'não',
+          tipoTxt(r),r.n,+it.qty||0,(+it.mob>0)?+it.mob:'',(+it.demob>0)?+it.demob:'']);
+      });
+    });
+    add('EquipesMacro',em,[26,12,7,9,12,40,10,10,10]);
+
+    var ap=[APOIO_HEADER];
+    if(!vazio)APOIO.forEach(function(a){
+      var crew=(a.cfg&&a.cfg.crew)||[], foi=false;
+      crew.forEach(function(it){
+        var r=recDe[it.resourceId]; if(!r)return;
+        foi=true;
+        ap.push([a.n1||'',a.n2||'',a.n3||'',tipoTxt(r),r.n,+it.qtyPerTeam||0,(+it.mob>0)?+it.mob:'',(+it.demob>0)?+it.demob:'']);
+      });
+      if(!foi)ap.push([a.n1||'',a.n2||'',a.n3||'','','','','','']);   // o item existe, mesmo sem recurso
+    });
+    add('Apoio',ap,[22,22,26,12,36,10,10,10]);
+
+    if(!vazio){
+      try{
+        var h=computeHistogram(), tw=h.tw||0, hcab=['Recurso','Tipo','Categoria','Unidade','Pico'];
+        for(var w=1;w<=tw;w++)hcab.push(pacDataBR(calWeekDate(w)));
+        var hr=[hcab];
+        RECURSOS.forEach(function(r){
+          var serie=h.byResource[r.id]||[], tem=false;
+          serie.forEach(function(v){ if(v>0)tem=true; });
+          if(!tem)return;
+          hr.push([r.n,tipoTxt(r),r.cat||'',r.u||'un',h.peakByResource[r.id]||0].concat(serie.map(function(v){ return Math.round((+v||0)*100)/100; })));
+        });
+        add('Histograma',hr,[36,12,18,7,7]);
+      }catch(e){}
+    }
+    var nome=(vazio?'modelo':((o.nome||'obra').replace(/[\\/:*?"<>|]+/g,'_').trim()||'obra'));
+    XLSX.writeFile(wb,nome+'_pacote_obra.xlsx');
+    toast(vazio?'Modelo do pacote exportado.':'Pacote da obra exportado.');
+  }
+
+  /** Coluna pelo nome do cabeçalho (sem acento, sem maiúsculas); -1 quando não tem. */
+  function pacCols(cab){
+    var m={};
+    (cab||[]).forEach(function(h,i){ var k=normName(h); if(k&&m[k]==null)m[k]=i; });
+    return function(){
+      for(var i=0;i<arguments.length;i++){ var k=normName(arguments[i]); if(m[k]!=null)return m[k]; }
+      return -1;
+    };
+  }
+  function pacTxt(r,i){ return (i<0||!r||r[i]==null)?'':String(r[i]).trim(); }
+  function pacSim(v,padrao){
+    var t=normName(v); if(!t)return padrao;
+    return /^(S|SIM|Y|YES|TRUE|VERDADEIRO|1|X|LIGADO)$/.test(t);
+  }
+  function pacTipoRec(v){ return normName(v).indexOf('EQ')===0?'equipamento':'funcao'; }
+  /** O recurso deste nome, criado na hora se a obra ainda não tem. */
+  async function pacRecurso(tipo,nome,res){
+    var k=nome.trim().toLowerCase();
+    var r=RECURSOS.filter(function(x){ return x.tipo===tipo&&x.n.trim().toLowerCase()===k; })[0];
+    if(r)return r;
+    var id=await sbCreateRecurso(selectedObra.id,{nome:nome.trim(),tipo:tipo,unidade:'un',ordem:RECURSOS.length});
+    r={id:id,n:nome.trim(),tipo:tipo,u:'un',cat:'',classe:'',aliases:[]};
+    RECURSOS.push(r); res.recNovos++;
+    return r;
+  }
+  function pacDialogo(achadas){
+    return new Promise(function(ok){
+      var temTC=achadas.some(function(a){ return a.nome==='TempoCaminho'&&a.n>0; });
+      var back=document.createElement('div'); back.className='segmenu-backdrop';
+      back.innerHTML='<div class="segmenu-panel card" style="max-width:600px">'+
+        '<div class="eyebrow" style="margin-bottom:2px">Importar pacote da obra</div>'+
+        '<div class="note" style="margin-bottom:12px">Grava na obra <b>'+escAttr((window._OBRA&&window._OBRA.nome)||'')+'</b>. Nome igual é atualizado, nome novo é criado, nada é apagado. '+
+          'A composição de equipe de cada serviço, macro ou item de apoio citado é substituída pela da planilha.</div>'+
+        '<div class="eyebrow" style="margin-bottom:6px">O que importar</div>'+
+        achadas.map(function(a){
+          var tem=a.n>0;
+          return '<label style="display:flex;gap:10px;align-items:center;padding:6px 10px;border:1px solid var(--line);border-radius:6px;margin-bottom:5px;'+(tem?'cursor:pointer':'opacity:.5')+'">'+
+            '<input type="checkbox" data-pacaba="'+a.nome+'"'+(tem?' checked':' disabled')+'>'+
+            '<span style="font-size:13px"><b>'+a.nome+'</b> <span class="note" style="margin:0">'+(tem?(a.n+' linha(s)'):'aba ausente ou vazia')+'</span></span></label>';
+        }).join('')+
+        (temTC?('<div class="eyebrow" style="margin:12px 0 6px">Tempo-Caminho</div>'+
+          '<label style="display:flex;gap:8px;align-items:flex-start;margin-bottom:6px;cursor:pointer"><input type="radio" name="pacTC" value="1" checked style="margin-top:3px">'+
+            '<span style="font-size:12.5px"><b>Reproduzir as semanas da planilha</b> — cada equipe faz, em cada semana, a quantidade da planilha (DistribuicaoSemanal, ou Quantidade repartida igual entre SemanaInicio e SemanaFim). Fica igual ao plano de origem.</span></label>'+
+          '<label style="display:flex;gap:8px;align-items:flex-start;cursor:pointer"><input type="radio" name="pacTC" value="0" style="margin-top:3px">'+
+            '<span style="font-size:12.5px"><b>Só o início de cada equipe</b> — a duração sai da produtividade cadastrada nos serviços.</span></label>'):'')+
+        '<div class="note" id="pacErro" style="margin:8px 0 0;color:var(--crit)"></div>'+
+        '<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px">'+
+          '<button class="btn" id="pacCancel">Cancelar</button><button class="btn primary" id="pacOk">Importar</button></div></div>';
+      document.body.appendChild(back);
+      var fecha=function(v){ back.remove(); ok(v); };
+      back.addEventListener('pointerdown',function(e){ if(e.target===back)fecha(null); });
+      back.querySelector('#pacCancel').addEventListener('click',function(){ fecha(null); });
+      back.querySelector('#pacOk').addEventListener('click',function(){
+        var abas={}, n=0;
+        back.querySelectorAll('[data-pacaba]').forEach(function(cb){ if(cb.checked){ abas[cb.getAttribute('data-pacaba')]=true; n++; } });
+        if(!n){ back.querySelector('#pacErro').textContent='Marque pelo menos uma aba.'; return; }
+        var rd=back.querySelector('input[name="pacTC"]:checked');
+        fecha({abas:abas,reproduz:!rd||rd.value==='1'});
+      });
+    });
+  }
+  async function pacImportar(wb){
+    var NL=String.fromCharCode(10);
+    if(!selectedObra){alert('Abra uma obra antes de importar.');return;}
+    if(isReadOnly()){ toast('Seu perfil é só de visualização.'); return; }
+    if(ACTIVE_CENARIO||CENARIO_VISTA){
+      alert('O pacote grava na OBRA, e agora há um cenário aberto.'+NL+NL+'Saia do cenário ("Voltar ao cronograma ao vivo" ou "Sair do cenário") e importe de novo.');
+      return;
+    }
+    if(hasAnyDirty()&&!confirm('Há alterações não salvas na tela. A importação recarrega a obra do banco e elas se perdem. Continuar?'))return;
+    var aba=function(n){
+      var k=wb.SheetNames.filter(function(x){ return normName(x)===normName(n); })[0];
+      if(!k&&n==='Funcoes')k=wb.SheetNames.filter(function(x){ return normName(x)==='FUNCOES'; })[0];
+      return k?wb.Sheets[k]:null;
+    };
+    var achadas=PAC_ABAS.filter(function(a){ return a[0]!=='Histograma'; }).map(function(a){
+      var ws=aba(a[0]), rows=ws?sheetRows(ws):[];
+      var n=(a[0]==='Calendario')?rows.filter(function(r){ return r&&r[0]!=null&&String(r[1]==null?'':r[1]).trim()!==''; }).length
+           :(a[0]==='Obra')?rows.slice(1).filter(function(r){ return r&&String(r[1]==null?'':r[1]).trim()!==''; }).length
+           :Math.max(0,rows.length-1);
+      return {nome:a[0],n:n};
+    });
+    if(!achadas.some(function(a){ return a.n>0; })){
+      alert('Essa planilha não tem nenhuma aba do pacote preenchida. Use "Modelo do pacote" ou "Exportar pacote da obra" para ver o formato.');
+      return;
+    }
+    var opc=await pacDialogo(achadas);
+    if(!opc)return;
+    var A=opc.abas, res={recNovos:0,recAtu:0,servNovos:0,servAtu:0,lotNovos:0,qtd:0,cal:false,obra:false,
+      equipes:0,equipesSv:0,macros:0,apoioNovos:0,apoioAtu:0,tc:0,tcProb:[],servSem:[],erros:[]};
+    var passo=async function(nome,fn){
+      try{ await fn(); }catch(e){ res.erros.push(nome+': '+((e&&e.message)||e)); }
+    };
+    var chaveSv=function(t){ return String(t==null?'':t).trim().toLowerCase(); };
+    var svDe=function(nome){ var k=chaveSv(nome); return SERV.filter(function(s){ return chaveSv(s.n)===k; })[0]||null; };
+    cargaMais();
+    try{
+      if(A.Obra)await passo('Obra',async function(){
+        var patch={};
+        sheetRows(aba('Obra')).slice(1).forEach(function(r){
+          var k=normName(r&&r[0]), v=r&&r[1];
+          if(v==null||String(v).trim()==='')return;
+          if(/^CODIGO/.test(k))patch.codigo=String(v).trim();
+          else if(/^RODOVIA/.test(k))patch.rodovia=String(v).trim();
+          else if(/^CLIENTE/.test(k))patch.cliente=String(v).trim();
+          else if(/^TERMINO/.test(k))patch.data_fim_prevista=excelDateToIso(v);
+          else if(/^VALOR/.test(k)){ var n=numPlanilha(v); if(n!=null)patch.valor_contrato=n; }
+        });
+        if(Object.keys(patch).length){
+          await sbUpdateObra(selectedObra.id,patch);
+          window._OBRA=Object.assign({},window._OBRA,patch); res.obra=true;
+        }
+      });
+      if(A.Calendario)await passo('Calendário',async function(){
+        var rc=await importCalendarioSection(aba('Calendario'),{obra:true,cenarios:[]});
+        res.cal=!!rc.calChanged;
+      });
+      var recursos=async function(tipo,nomeAba){
+        var aoa=sheetRows(aba(nomeAba)); if(aoa.length<2)return;
+        var col=pacCols(aoa[0]);
+        var cN=col('Nome','Recurso','Funcao','Equipamento','Descricao'), cC=col('Categoria','Familia'), cU=col('Unidade','Un'), cK=col('Classe');
+        if(cN<0)cN=0;
+        for(var i=1;i<aoa.length;i++){
+          var r=aoa[i], nome=pacTxt(r,cN); if(!nome)continue;
+          var cat=pacTxt(r,cC), un=pacTxt(r,cU), classe=(tipo==='funcao')?(normClasse(pacTxt(r,cK),tipo)||''):'';
+          var k=nome.toLowerCase();
+          var ex=RECURSOS.filter(function(x){ return x.tipo===tipo&&x.n.trim().toLowerCase()===k; })[0];
+          if(ex){
+            var p={};
+            if(cat&&cat!==(ex.cat||''))p.categoria=cat;
+            if(un&&un!==(ex.u||''))p.unidade=un;
+            if(classe&&classe!==(ex.classe||''))p.classe=classe;
+            if(Object.keys(p).length){
+              await sbUpdateRecurso(ex.id,p);
+              if(p.categoria)ex.cat=p.categoria; if(p.unidade)ex.u=p.unidade; if(p.classe)ex.classe=p.classe;
+              res.recAtu++;
+            }
+          } else {
+            var reg={nome:nome,tipo:tipo,unidade:un||'un',categoria:cat||null,ordem:RECURSOS.length};
+            if(classe)reg.classe=classe;
+            var id=await sbCreateRecurso(selectedObra.id,reg);
+            RECURSOS.push({id:id,n:nome,tipo:tipo,u:un||'un',cat:cat,classe:classe,aliases:[]});
+            res.recNovos++;
+          }
+        }
+      };
+      if(A.Funcoes)await passo('Funções',function(){ return recursos('funcao','Funcoes'); });
+      if(A.Equipamentos)await passo('Equipamentos',function(){ return recursos('equipamento','Equipamentos'); });
+      if(A.Servicos)await passo('Serviços',async function(){
+        var ws=aba('Servicos');
+        var rs=await importServicosSection(ws);   // recarrega a obra no fim
+        res.servNovos=rs.createdServ; res.servAtu=rs.updatedServ;
+        /* As colunas que a importação de serviços não conhecia: macro-grupo e equipe compartilhada. */
+        var aoa=sheetRows(ws), col=pacCols(aoa[0]);
+        var cG=col('Grupo','Macro-grupo','Macrogrupo'), cE=col('EquipeCompartilhada','Equipe compartilhada'),
+            cL=col('LimiteCompartilhado','Limite compartilhado'), cQ=col('CotaCompartilhada','Cota compartilhada');
+        if(cG<0&&cE<0)return;
+        for(var i=1;i<aoa.length;i++){
+          var r=aoa[i], s=svDe(pacTxt(r,0)); if(!s)continue;
+          var patch={};
+          if(cG>=0){ var g=pacTxt(r,cG); if(g!==(s.grupo||''))patch.grupo=g||null; }
+          if(cE>=0){
+            var en=pacTxt(r,cE), cfg=Object.assign({},s.cfg||{}), antes=JSON.stringify(cfg.eqComp||null);
+            if(en)cfg.eqComp={g:'ec_'+normName(en).replace(/[^A-Z0-9]+/g,'_'),nome:en,un:s.u||'un',
+              lim:Math.max(0,numPlanilha(r[cL])||0),cota:Math.max(0,numPlanilha(r[cQ])||0)};
+            else delete cfg.eqComp;
+            if(JSON.stringify(cfg.eqComp||null)!==antes)patch.config=cfg;
+          }
+          if(!Object.keys(patch).length)continue;
+          await sbUpdateServico(s.id,patch);
+          if('grupo' in patch)s.grupo=patch.grupo||'';
+          if(patch.config)s.cfg=patch.config;
+        }
+      });
+      if(A.Lotes)await passo('Lotes',async function(){
+        var rl=await importLotesSection(aba('Lotes'),{obra:true,cenarios:[]});
+        res.lotNovos=rl.createdLot||0; res.qtd=rl.qtyCount||0;
+        if(rl.semServico&&rl.semServico.length)res.servSem=rl.semServico;
+      });
+      await sbLoadCadastro(selectedObra.id);   // ids e posições reais antes do que casa por nome
+      if(A.Equipes)await passo('Equipes',async function(){
+        var aoa=sheetRows(aba('Equipes')); if(aoa.length<2)return;
+        var col=pacCols(aoa[0]);
+        var cS=col('Servico'), cT=col('Tipo'), cR=col('Recurso'), cQ=col('Quantidade por equipe','Quantidade'),
+            cM=col('Mobiliza (semana)','Mobiliza','Mobilizacao'), cD=col('Desmobiliza (semana)','Desmobiliza','Desmobilizacao');
+        if(cS<0)cS=0; if(cT<0)cT=1; if(cR<0)cR=2; if(cQ<0)cQ=3;
+        var toc={}, ordem=[];
+        for(var i=1;i<aoa.length;i++){
+          var r=aoa[i], nomeS=pacTxt(r,cS), nomeR=pacTxt(r,cR); if(!nomeS||!nomeR)continue;
+          var s=svDe(nomeS);
+          if(!s){ if(res.servSem.indexOf(nomeS)<0)res.servSem.push(nomeS); continue; }
+          var qty=numPlanilha(r[cQ])||0; if(!(qty>0))continue;
+          var rec=await pacRecurso(pacTipoRec(pacTxt(r,cT)),nomeR,res);
+          if(!toc[s.id]){ toc[s.id]={s:s,crew:[]}; ordem.push(s.id); }
+          var it={resourceId:rec.id,qtyPerTeam:qty};
+          var mob=parseInt(r[cM],10), dem=parseInt(r[cD],10);
+          if(mob>0)it.mob=mob; if(dem>0)it.demob=dem;
+          toc[s.id].crew=toc[s.id].crew.filter(function(c){ return c.resourceId!==rec.id; }).concat([it]);
+          res.equipes++;
+        }
+        for(var j=0;j<ordem.length;j++){
+          var t=toc[ordem[j]], cfg=Object.assign({},t.s.cfg||{},{crew:t.crew});
+          await sbUpdateServico(t.s.id,{config:cfg}); t.s.cfg=cfg; res.equipesSv++;
+        }
+      });
+      if(A.EquipesMacro)await passo('Equipes por macro',async function(){
+        var aoa=sheetRows(aba('EquipesMacro')); if(aoa.length<2)return;
+        var col=pacCols(aoa[0]);
+        var cN=col('Macro'), cTM=col('TipoMacro','Tipo do macro'), cL=col('Ligado'), cP=col('PorEquipe','Por equipe'),
+            cT=col('Tipo'), cR=col('Recurso'), cQ=col('Quantidade'), cM=col('Mobiliza (semana)','Mobiliza'), cD=col('Desmobiliza (semana)','Desmobiliza');
+        if(cN<0)cN=0;
+        var toc={};
+        for(var i=1;i<aoa.length;i++){
+          var r=aoa[i], nome=pacTxt(r,cN), nomeR=pacTxt(r,cR); if(!nome||!nomeR)continue;
+          var tm=normName(pacTxt(r,cTM));
+          var chave=(/GRUPO/.test(tm))?nome:macroChaveEap(nome);   // sem tipo: macrofluxo da EAP
+          var c=macroCfg(chave);
+          if(!toc[chave]){ toc[chave]=true; c.crew=[]; c.ativo=pacSim(pacTxt(r,cL),true); res.macros++; }
+          if(cP>=0&&pacTxt(r,cP))c.porEquipe=pacSim(pacTxt(r,cP),true);
+          var qty=numPlanilha(r[cQ])||0; if(!(qty>0))continue;
+          var rec=await pacRecurso(pacTipoRec(pacTxt(r,cT)),nomeR,res);
+          var it={resourceId:rec.id,qty:qty};
+          var mob=parseInt(r[cM],10), dem=parseInt(r[cD],10);
+          if(mob>0)it.mob=mob; if(dem>0)it.demob=dem;
+          c.crew=c.crew.filter(function(x){ return x.resourceId!==rec.id; }).concat([it]);
+        }
+        if(Object.keys(toc).length){ EQMACRO_DIRTY=true; await saveEquipeMacro(); }
+      });
+      if(A.Apoio)await passo('Apoio',async function(){
+        var aoa=sheetRows(aba('Apoio')); if(aoa.length<2)return;
+        var col=pacCols(aoa[0]);
+        var c1=col('Nivel 1'), c2=col('Nivel 2'), c3=col('Nivel 3'), cT=col('Tipo'), cR=col('Recurso'), cQ=col('Quantidade'),
+            cM=col('Mobiliza (semana)','Mobiliza'), cD=col('Desmobiliza (semana)','Desmobiliza');
+        if(c1<0)c1=0; if(c2<0)c2=1; if(c3<0)c3=2; if(cT<0)cT=3; if(cR<0)cR=4; if(cQ<0)cQ=5;
+        var grupos={}, ordem=[];
+        for(var i=1;i<aoa.length;i++){
+          var r=aoa[i], n1=pacTxt(r,c1), n2=pacTxt(r,c2), n3=pacTxt(r,c3);
+          if(!n1&&!n2&&!n3)continue;
+          var k=apoioChave(n1,n2,n3);
+          if(!grupos[k]){ grupos[k]={n1:n1,n2:n2,n3:n3,crew:[],temRec:false}; ordem.push(k); }
+          var nomeR=pacTxt(r,cR), qty=numPlanilha(r[cQ])||0;
+          if(!nomeR||!(qty>0))continue;
+          var rec=await pacRecurso(pacTipoRec(pacTxt(r,cT)),nomeR,res);
+          var it={resourceId:rec.id,qtyPerTeam:qty};
+          var mob=parseInt(r[cM],10), dem=parseInt(r[cD],10);
+          if(mob>0)it.mob=mob; if(dem>0)it.demob=dem;
+          grupos[k].crew=grupos[k].crew.filter(function(x){ return x.resourceId!==rec.id; }).concat([it]);
+          grupos[k].temRec=true;
+        }
+        for(var j=0;j<ordem.length;j++){
+          var g=grupos[ordem[j]];
+          var a=APOIO.filter(function(x){ return apoioChave(x.n1,x.n2,x.n3)===ordem[j]; })[0];
+          if(a){
+            if(!g.temRec)continue;   // linha só com o item: ele já existe, nada a mudar
+            var cfg=Object.assign({},a.cfg||{},{crew:g.crew});
+            await sbUpdateApoio(a.id,{config:cfg}); a.cfg=cfg; res.apoioAtu++;
+          } else {
+            var id=await sbCreateApoio(selectedObra.id,{nivel1:g.n1,nivel2:g.n2,nivel3:g.n3,ordem:APOIO.length,config:{crew:g.crew}});
+            APOIO.push({id:id,n1:g.n1,n2:g.n2,n3:g.n3,cfg:{crew:g.crew}}); res.apoioNovos++;
+          }
+        }
+      });
+      if(A.TempoCaminho)await passo('Tempo-Caminho',async function(){
+        var aoa=sheetRows(aba('TempoCaminho')); if(aoa.length<2)return;
+        var col=pacCols(aoa[0]);
+        var cS=col('Servico'), cE=col('Equipe'), cL=col('Lote'), cI=col('SemanaInicio','Semana inicio'), cF=col('SemanaFim','Semana fim'),
+            cQ=col('Quantidade'), cO=col('LoteOrdem','Ordem do lote'), cDI=col('DataInicio','Data inicio','Inicio'), cDF=col('DataFim','Data fim','Termino'),
+            cW=col('DistribuicaoSemanal','Distribuicao semanal');
+        if(cS<0)cS=0; if(cE<0)cE=1; if(cL<0)cL=2;
+        var semDe=mapaSemanaPorData();
+        var lotesPorNome={};
+        LOTS.forEach(function(l,li){ var k=String(l).trim().toLowerCase(); (lotesPorNome[k]||(lotesPorNome[k]=[])).push(li); });
+        var plano=[], maxEq={};
+        for(var i=1;i<aoa.length;i++){
+          var r=aoa[i], linha=i+1;
+          var nomeS=pacTxt(r,cS), nomeL=pacTxt(r,cL); if(!nomeS&&!nomeL)continue;
+          var s=svDe(nomeS), si=s?SERV.indexOf(s):-1;
+          if(si<0){ res.tcProb.push('linha '+linha+': serviço "'+nomeS+'" não existe'); continue; }
+          var ord=parseInt(r[cO],10), li=-1, kL=nomeL.toLowerCase();
+          if(ord>0&&LOTS[ord-1]!=null&&String(LOTS[ord-1]).trim().toLowerCase()===kL)li=ord-1;
+          else if(lotesPorNome[kL])li=lotesPorNome[kL][0];
+          if(li<0){ res.tcProb.push('linha '+linha+': lote "'+nomeL+'" não existe'); continue; }
+          var team=Math.max(1,parseInt(r[cE],10)||1);
+          var ini=parseInt(r[cI],10);
+          if(!(ini>0)&&cDI>=0&&pacTxt(r,cDI))ini=semDe(excelDateToIso(r[cDI]))||0;
+          if(!(ini>0)){ res.tcProb.push('linha '+linha+': sem semana/data de início'); continue; }
+          var fim=parseInt(r[cF],10);
+          if(!(fim>0)&&cDF>=0&&pacTxt(r,cDF))fim=semDe(excelDateToIso(r[cDF]))||0;
+          var fix=null;
+          if(opc.reproduz){
+            var dist=pacTxt(r,cW);
+            if(dist){
+              fix={};
+              dist.split(/[;|]/).forEach(function(v,k){ var n=numPlanilha(v); if(n!=null)fix[ini+k]=Math.max(0,n); });
+            } else {
+              var q=numPlanilha(r[cQ]);
+              if(q>0&&fim>=ini){ fix={}; for(var w=ini;w<=fim;w++)fix[w]=q/(fim-ini+1); }
+            }
+            if(fix&&!Object.keys(fix).length)fix=null;
+          }
+          plano.push({id:'pac'+plano.length,li:li,si:si,team:team,ini:ini,ord:plano.length,fix:fix});
+          if(!maxEq[si]||team>maxEq[si])maxEq[si]=team;
+        }
+        if(!plano.length)return;
+        /* Equipe 3 num serviço cadastrado com 2: o serviço passa a ter 3, senão a equipe
+         * existiria no desenho e não no cadastro (produtividade, histograma). */
+        var sis=Object.keys(maxEq);
+        for(var j=0;j<sis.length;j++){
+          var sv=SERV[+sis[j]];
+          if(maxEq[sis[j]]>(+sv.eq||1)){ await sbUpdateServico(sv.id,{teams:maxEq[sis[j]]}); sv.eq=maxEq[sis[j]]; }
+        }
+        OVR.__tcmodo='manual';
+        /* Reproduzindo a planilha, o bloco tem de começar na semana dela. A prancheta empurra a
+         * equipe para depois do bloco anterior dela, e quando a planilha põe a equipe terminando
+         * um lote e começando o próximo na MESMA semana, o segundo ia para a semana seguinte —
+         * meia semana que a prancheta não divide. Só esses ficam fixos na posição; os outros
+         * continuam deslizando como qualquer bloco desenhado. */
+        if(opc.reproduz){
+          var inicioCalc={};
+          ofiCalc(plano).forEach(function(g){ if(g.id!=null&&(inicioCalc[g.id]==null||g.start<inicioCalc[g.id]))inicioCalc[g.id]=g.start; });
+          plano.forEach(function(it){ if(inicioCalc[it.id]!=null&&inicioCalc[it.id]!==it.ini)it.forca=true; });
+        }
+        tcmEscreveOvr(plano);
+        await saveOverrides();
+        ADJ_DIRTY=false; ADJ_PENDING={};
+        res.tc=plano.length;
+      });
+      await sbLoadCadastro(selectedObra.id);
+    } finally { cargaMenos(); }
+    go(current);
+    var l=['Pacote importado na obra "'+((window._OBRA&&window._OBRA.nome)||'')+'":'];
+    if(res.obra)l.push('• Dados da obra atualizados');
+    if(res.cal)l.push('• Calendário atualizado');
+    if(res.recNovos||res.recAtu)l.push('• Funções/equipamentos: '+res.recNovos+' novo(s), '+res.recAtu+' atualizado(s)');
+    if(A.Servicos)l.push('• Serviços: '+res.servNovos+' novo(s), '+res.servAtu+' atualizado(s)');
+    if(A.Lotes)l.push('• Lotes: '+res.lotNovos+' novo(s), '+res.qtd+' quantidade(s)');
+    if(res.equipesSv)l.push('• Equipe típica: '+res.equipes+' item(ns) em '+res.equipesSv+' serviço(s)');
+    if(res.macros)l.push('• Equipes por macro: '+res.macros);
+    if(res.apoioNovos||res.apoioAtu)l.push('• Apoio: '+res.apoioNovos+' item(ns) novo(s), '+res.apoioAtu+' atualizado(s)');
+    if(res.tc)l.push('• Tempo-Caminho: '+res.tc+' bloco(s) na matriz (modo manual'+(opc.reproduz?', semanas da planilha':', duração pela produtividade')+')');
+    if(res.servSem.length)l.push(NL+'Serviços citados que não existem na obra (linhas ignoradas): '+res.servSem.slice(0,10).join(', ')+(res.servSem.length>10?'…':''));
+    if(res.tcProb.length)l.push(NL+'Tempo-Caminho — '+res.tcProb.length+' linha(s) ignorada(s):'+NL+res.tcProb.slice(0,12).join(NL)+(res.tcProb.length>12?NL+'…':''));
+    if(res.erros.length)l.push(NL+'FALHAS:'+NL+res.erros.join(NL));
+    alert(l.join(NL));
+  }
+  function pacCardHTML(){
+    if(isReadOnly())return '';
+    return '<div class="card" style="margin-top:14px"><div class="eyebrow">Pacote completo da obra</div>'+
+      '<div class="note" style="margin-bottom:10px">Um arquivo Excel com tudo o que deixa a obra pronta: dados da obra, calendário, funções, equipamentos, serviços, lotes e quantidades, '+
+      'Tempo-Caminho, equipe típica de cada serviço, equipes por macrofluxo e apoio administrativo (mais o histograma calculado, só de referência). '+
+      'Use para trazer uma obra planejada em outro sistema — baixe o modelo, preencha e importe — ou para levar uma obra daqui para outra. A aba <b>LEIA-ME</b> explica cada coluna.</div>'+
+      '<div style="display:flex;gap:8px;flex-wrap:wrap">'+
+        '<button class="btn" id="pacExportar">↧ Exportar pacote da obra</button>'+
+        '<button class="btn" id="pacModelo">▤ Modelo do pacote (em branco)</button>'+
+        '<button class="btn primary" id="pacImportar">↥ Importar pacote da obra</button>'+
+      '</div></div>';
+  }
+  function pacLiga(){
+    var b;
+    if((b=document.getElementById('pacExportar')))b.addEventListener('click',function(){ pacExportar(false); });
+    if((b=document.getElementById('pacModelo')))b.addEventListener('click',function(){ pacExportar(true); });
+    if((b=document.getElementById('pacImportar')))b.addEventListener('click',function(){
+      pickExcelFile(function(file){
+        readWorkbookFile(file).then(pacImportar).catch(function(err){ alert('Falha ao importar: '+((err&&err.message)||err)); });
+      });
+    });
   }
   /* Tamanhos de papel, como na lista do Excel. Medidas em mm e sempre em RETRATO
    * (largura x altura); a orientação só troca os dois na hora de escrever o @page. */
@@ -28570,7 +29110,12 @@
           'Cancelar = casar pelo NOME, como antes: nenhum lote é renomeado, e nome que não existe na obra vira um lote NOVO.');
       }
     }
-    var lotByName={}; LOTS.forEach(function(l,li){lotByName[l.trim().toLowerCase()]=li;});
+    /* Quantos lotes de cada nome a obra já tem. A planilha pode ter o MESMO nome em mais de uma
+     * linha de propósito ("91" no SEG 1 e no SEG 2): cria-se o que faltar para a obra ter tantos
+     * lotes daquele nome quantas linhas a planilha tem. Reimportar o mesmo arquivo não duplica
+     * nada, porque aí a obra já tem a conta certa. */
+    var lotByName={}; LOTS.forEach(function(l){ var kl=l.trim().toLowerCase(); lotByName[kl]=(lotByName[kl]||0)+1; });
+    var vistoNome={};
     var rows=[];
     for(var j=1;j<lotAoa.length;j++){
       var row=lotAoa[j]; if(!row)continue;
@@ -28579,11 +29124,11 @@
       if(row[0]==null||row[0]==='')continue;
       var lname=String(row[0]).trim(); if(!lname)continue;
       var pacoteVal=(hasPacoteCol&&row[iPacote]!=null)?String(row[iPacote]).trim():null;
-      if(!lotByName.hasOwnProperty(lname.toLowerCase())){
+      var kNome=lname.toLowerCase();
+      vistoNome[kNome]=(vistoNome[kNome]||0)+1;
+      if(vistoNome[kNome]>(lotByName[kNome]||0)){
         await sbCreateLote(selectedObra.id,{nome:lname,ordem:LOTS.length+createdLot+1,pacote_contratual:pacoteVal||null});
-        // Marca como existente na hora: sem isso, lote repetido na planilha era CRIADO duas vezes
-        // na obra, e aí o nome passava a apontar pra dois registros.
-        lotByName[lname.toLowerCase()]=-1;
+        lotByName[kNome]=(lotByName[kNome]||0)+1;
         createdLot++;
       }
       rows.push(row);
