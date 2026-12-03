@@ -32576,23 +32576,26 @@
     return (f<=1?1:f<=2?2:f<=2.5?2.5:f<=5?5:10)*p;
   }
   function tcrMesRot(d){ return ['JAN','FEV','MAR','ABR','MAI','JUN','JUL','AGO','SET','OUT','NOV','DEZ'][d.getMonth()]+'/'+String(d.getFullYear()).slice(2); }
-  /** O quadro lotes × semanas. big = um serviço só, recortado: células maiores. */
-  function tcrMatrizSVG(cell,lots,wIni,wFim,big){
+  /** O quadro lotes × semanas, na resolução fixa: cada lote tem pelo menos TCR_CW unidades de
+   *  largura e cada semana TCR_CH de altura (no fator de escala do card, largura/1000), então
+   *  obra com muitos lotes ou muitas semanas não espreme o desenho — ele cresce e rola, com
+   *  todos os lotes e todas as semanas rotulados. Os rótulos ficam presos na borda (semanas à
+   *  esquerda, lotes embaixo) enquanto se rola. O tamanho em pixels é posto por tcrAjusta(). */
+  var TCR_CW=18, TCR_CH=12, TCR_BASE=1000;
+  function tcrMatrizSVG(cell,lots,wIni,wFim){
     var n=Math.max(1,lots.length), nW=Math.max(1,wFim-wIni+1);
-    var W=1000, labelW=52, labelH=6;
-    var cw=(W-labelW)/n, ch=Math.max(3,Math.min(big?26:12,Math.floor((big?560:520)/nW)));
+    var labelW=56, cw=Math.max(TCR_CW,(TCR_BASE-labelW)/n), ch=TCR_CH;
+    var gW=n*cw, gH=nW*ch;
     var lfs=Math.min(11,Math.max(5,Math.min(cw-1.5,ch+2))), rot=cw<lfs*4.5;
     var maxLot=0; lots.forEach(function(li){ maxLot=Math.max(maxLot,String(LOTS[li]||'').length); });
-    var footH=rot?Math.min(90,10+maxLot*lfs*0.62):lfs+10;
-    var H=labelH+nW*ch+footH;
-    var wkFs=Math.min(11,Math.max(5,ch-2)), stepW=Math.max(1,Math.ceil(7/Math.max(1,ch)));
-    var s='<rect x="'+labelW+'" y="'+labelH+'" width="'+(W-labelW)+'" height="'+(nW*ch)+'" fill="var(--elev)"/>';
-    var cells='';
+    var footH=rot?Math.min(140,10+maxLot*lfs*0.62):lfs+10;
+    var wkFs=Math.min(11,Math.max(5,ch-2));
+    var ys='', cells='<rect x="0" y="0" width="'+gW.toFixed(2)+'" height="'+gH+'" fill="var(--elev)"/>';
     for(var r=0;r<nW;r++){
-      var w=wFim-r, y=labelH+r*ch, rotW=rotSem(mondayOf(w));
-      if((wFim-w)%stepW===0)s+='<text class="axm" x="'+(labelW-4)+'" y="'+(y+ch*0.5+wkFs*0.35)+'" text-anchor="end" style="font-size:'+wkFs+'px">'+rotW+'</text>';
+      var w=wFim-r, y=r*ch, rotW=rotSem(mondayOf(w));
+      ys+='<text class="axm" x="'+(labelW-4)+'" y="'+(y+ch*0.5+wkFs*0.35).toFixed(2)+'" text-anchor="end" style="font-size:'+wkFs+'px">'+rotW+'</text>';
       for(var c=0;c<n;c++){
-        var li=lots[c], arr=cell[w+'::'+li], x=labelW+c*cw;
+        var li=lots[c], arr=cell[w+'::'+li], x=c*cw;
         if(!arr||!arr.length)continue;
         var sw=cw/arr.length;
         for(var j=0;j<arr.length;j++){
@@ -32601,14 +32604,38 @@
         }
       }
     }
-    var stepL=Math.max(1,Math.ceil(lfs*1.15/Math.max(1,cw)));
-    for(var c2=0;c2<n;c2+=stepL){
-      var cx=labelW+c2*cw+cw/2, nome=escAttr(LOTS[lots[c2]]);
-      s+=rot?('<text class="axm" transform="translate('+(cx+lfs*0.35).toFixed(2)+','+(labelH+nW*ch+4)+') rotate(90)" text-anchor="start" style="font-size:'+lfs+'px">'+nome+'</text>')
-            :('<text class="axm" x="'+cx.toFixed(2)+'" y="'+(labelH+nW*ch+lfs+4)+'" text-anchor="middle" style="font-size:'+lfs+'px">'+nome+'</text>');
+    var xs='';
+    for(var c2=0;c2<n;c2++){
+      var cx=c2*cw+cw/2, nome=escAttr(LOTS[lots[c2]]);
+      xs+=rot?('<text class="axm" transform="translate('+(cx+lfs*0.35).toFixed(2)+',4) rotate(90)" text-anchor="start" style="font-size:'+lfs+'px">'+nome+'</text>')
+             :('<text class="axm" x="'+cx.toFixed(2)+'" y="'+(lfs+4)+'" text-anchor="middle" style="font-size:'+lfs+'px">'+nome+'</text>');
     }
-    return '<svg class="chart" viewBox="0 0 '+W+' '+H+'" style="width:100%;height:auto">'+s+cells+'</svg>';
+    var sv=function(uw,uh,extra,body){
+      return '<svg data-tcru="'+uw.toFixed(2)+','+uh.toFixed(2)+'" viewBox="0 0 '+uw.toFixed(2)+' '+uh.toFixed(2)+'" width="'+uw.toFixed(0)+'" height="'+uh.toFixed(0)+'" style="display:block;'+extra+'">'+body+'</svg>';
+    };
+    var fixo='background:var(--surface);position:sticky;';
+    return '<div class="tcrWrap" style="overflow:auto;max-height:80vh;margin-top:6px">'+
+      '<div style="display:grid;grid-template-columns:auto auto;width:max-content">'+
+        sv(labelW,gH,fixo+'left:0;z-index:2',ys)+
+        sv(gW,gH,'',cells)+
+        '<div style="'+fixo+'left:0;bottom:0;z-index:3"></div>'+
+        sv(gW,footH,fixo+'bottom:0;z-index:2',xs)+
+      '</div></div>';
   }
+  /** Põe o quadro na escala do card (largura/1000, a mesma de antes) — some lotes a mais
+   *  viram rolagem em vez de células mais finas. */
+  function tcrAjusta(){
+    document.querySelectorAll('.tcrWrap').forEach(function(wrap){
+      var k=Math.max(0.5,(wrap.clientWidth||TCR_BASE)/TCR_BASE);
+      wrap.querySelectorAll('svg[data-tcru]').forEach(function(el){
+        var u=el.getAttribute('data-tcru').split(',');
+        el.setAttribute('width',(+u[0]*k).toFixed(1)); el.setAttribute('height',(+u[1]*k).toFixed(1));
+      });
+      // na primeira vez, abre no começo da obra (as semanas mais antigas ficam embaixo)
+      if(!wrap.getAttribute('data-tcrok')){ wrap.setAttribute('data-tcrok','1'); wrap.scrollTop=wrap.scrollHeight; }
+    });
+  }
+  var TCR_RESIZE=false;
   /** Barras da quantidade prevista por semana de trabalho, com a média do período tracejada. */
   function tcrProdSVG(ws,vals,cor,media,big){
     var n=Math.max(1,vals.length), W=big?1000:560, H=big?320:230, pl=54, pr=12, pt=22, pb=40, iw=W-pl-pr, ih=H-pt-pb;
@@ -32642,7 +32669,7 @@
     if(media>0){
       var ym=yy(media).toFixed(1);
       s+='<line x1="'+pl+'" y1="'+ym+'" x2="'+(W-pr)+'" y2="'+ym+'" stroke="var(--ink)" stroke-width="2.2" stroke-dasharray="8 6"/>'+
-         '<text x="'+(W-pr-2)+'" y="'+(+ym-6)+'" text-anchor="end" style="font-size:'+(big?13:11)+'px;font-weight:800;fill:var(--ink);paint-order:stroke;stroke:var(--card);stroke-width:3px">Média '+fmtBR(Math.round(media))+'</text>';
+         '<text x="'+(W-pr-2)+'" y="'+(+ym-6)+'" text-anchor="end" style="font-size:'+(big?13:11)+'px;font-weight:800;fill:var(--ink);paint-order:stroke;stroke:var(--surface);stroke-width:3px">Média '+fmtBR(Math.round(media))+'</text>';
     }
     return '<svg class="chart" viewBox="0 0 '+W+' '+H+'" style="width:100%;height:auto">'+s+'</svg>';
   }
@@ -32663,6 +32690,7 @@
         '<label style="font-size:12.5px;display:flex;gap:6px;align-items:center">Serviço '+svcSel+'</label>'+
         (TCR.svc?'<button class="btn" id="tcrTodos">← Ver todos</button>':'')+
         '</div><div class="note" style="margin-top:6px">O cenário escolhido aqui vale só para esta aba — a referência da obra (Curva S, histograma, relatórios) não muda. '+
+        'O quadro mostra todos os lotes em exibição e todas as semanas, sempre na mesma resolução: o que não couber na tela rola. '+
         'Escolhendo um serviço (ou clicando nele na legenda ou no gráfico), o quadro fica igual e só ele aparece; o gráfico de produção dele vem ampliado.</div></div>';
       // células e produção semana a semana (semana de trabalho, como a matriz)
       /* Com um serviço escolhido o quadro fica do MESMO tamanho (todos os lotes, todas as
@@ -32690,7 +32718,7 @@
         return '<span data-tcrsvc="'+escAttr(sv.id)+'" style="cursor:pointer;'+(siSel>=0&&i!==siSel?'opacity:.45;':'')+(tem?'':'opacity:.35;')+'" title="Ver '+escAttr(sv.n)+' ampliado">'+
           '<span class="swatch" style="background:'+svcColor(sv)+'"></span>'+escAttr(sv.n)+'</span>'; }).join('')+'</div>';
       var quadro='<div class="card" style="margin-bottom:12px"><div class="eyebrow">'+titulo+'</div>'+
-        (wIni?tcrMatrizSVG(cell,lotIdxs,wIni,wFim,false):'<div class="note">Nada previsto neste cenário'+(lotViewSet()?' nos lotes em exibição':'')+'.</div>')+
+        (wIni?tcrMatrizSVG(cell,lotIdxs,wIni,wFim):'<div class="note">Nada previsto neste cenário'+(lotViewSet()?' nos lotes em exibição':'')+'.</div>')+
         legend+'</div>';
       // gráficos de produção
       var lista=siSel>=0?[siSel]:SERV.map(function(_,i){ return i; }).filter(function(i){ return Object.keys(prod[i]).length>0; });
@@ -32719,6 +32747,8 @@
     });
   }
   function grafTcrWire(){
+    tcrAjusta();
+    if(!TCR_RESIZE){ TCR_RESIZE=true; window.addEventListener('resize',tcrAjusta); }
     var c=document.getElementById('tcrCen'), sv=document.getElementById('tcrSvc'), t=document.getElementById('tcrTodos');
     if(c)c.addEventListener('change',function(){ TCR.cen=c.value; go('cr-gantt'); });
     if(sv)sv.addEventListener('change',function(){ TCR.svc=sv.value; go('cr-gantt'); });
