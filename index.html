@@ -616,6 +616,8 @@
   .authbtns{display:flex;gap:8px;margin-top:6px}
   .authbtns .btn{flex:1;justify-content:center}
   .authnote{font-size:11px;color:var(--muted);margin-top:14px;text-align:center}
+  .authlink{display:block;margin:10px auto 0;background:none;border:0;color:var(--accent);font-size:12.5px;cursor:pointer;font-family:inherit;text-decoration:underline}
+  .authbox[hidden]{display:none}
   .obra-del{cursor:pointer;color:var(--muted);font-size:13px;padding:2px 6px;border-radius:6px}
   .obra-del:hover{background:var(--crit-bg);color:var(--crit)}
 
@@ -844,7 +846,18 @@
     <div class="authf"><label>Senha</label><input id="authPass" type="password" autocomplete="current-password" required></div>
     <div class="autherr" id="authErr" hidden></div>
     <div class="authbtns"><button type="submit" class="btn primary" id="authIn">Entrar</button><button type="button" class="btn" id="authUp">Criar conta</button></div>
+    <button type="button" class="authlink" id="authEsqueci">Esqueci minha senha</button>
     <div class="authnote">Conta só por convite: o planejador libera o seu e-mail em Cadastro &rarr; Acessos, e aí você cria a conta aqui com esse mesmo e-mail.</div>
+  </form>
+  <form class="authbox" id="authNova" hidden>
+    <div class="authbrand"><svg class="lpsmark" style="width:34px;height:34px" aria-hidden="true"><use href="#lpsmark"/></svg><div><b>LPS Tripoloni</b><br><span>Last Planner System</span></div></div>
+    <h2>Criar nova senha</h2>
+    <div class="authnote" id="authNovaQuem" style="text-align:left;margin:-6px 0 12px"></div>
+    <div class="authf"><label>Nova senha</label><input id="authNova1" type="password" autocomplete="new-password" minlength="6" required></div>
+    <div class="authf"><label>Repita a nova senha</label><input id="authNova2" type="password" autocomplete="new-password" minlength="6" required></div>
+    <div class="autherr" id="authNovaErr" hidden></div>
+    <div class="authbtns"><button type="submit" class="btn primary" id="authNovaOk">Salvar senha e entrar</button></div>
+    <div class="authnote">Mínimo de 6 caracteres.</div>
   </form>
 </div>
 
@@ -871,7 +884,7 @@
     setItem:function(k,v){_mem[k]=v;try{window.localStorage.setItem(k,v);}catch(e){}},
     removeItem:function(k){delete _mem[k];try{window.localStorage.removeItem(k);}catch(e){}}
   };
-  try{ if(window.supabase&&window.supabase.createClient) SB=window.supabase.createClient(SUPA_URL,SUPA_KEY,{auth:{storage:safeStore,storageKey:'lps-tripoloni-auth',persistSession:true,autoRefreshToken:true,detectSessionInUrl:false}}); }catch(e){ console.error('supabase init',e); }
+  try{ if(window.supabase&&window.supabase.createClient) SB=window.supabase.createClient(SUPA_URL,SUPA_KEY,{auth:{storage:safeStore,storageKey:'lps-tripoloni-auth',persistSession:true,autoRefreshToken:true,detectSessionInUrl:false,flowType:'implicit'}}); }catch(e){ console.error('supabase init',e); }
   var CUR=null; var PALVARS=['--c1','--c2','--c3','--c4','--c5','--c6'];
 
   async function sbRequireSession(){
@@ -1457,6 +1470,124 @@
     }
   }
   async function signOut(){ try{ if(SB)await SB.auth.signOut(); }catch(e){} location.reload(); }
+  /* ---------- Senha: esqueci / criar nova / trocar ----------
+   * Senha não se vê: o Supabase guarda só um resumo dela, sem volta. Quem esquece recebe por
+   * e-mail um link que abre esta tela já autenticado, e aí cria uma senha nova.
+   *
+   * O link volta com os tokens no "#" do endereço (fluxo implícito). É ele, e não o fluxo com
+   * código, porque o código só pode ser trocado no MESMO navegador que pediu — e quem pede no
+   * computador costuma abrir o e-mail no celular. */
+  function authAviso(el,txt,cor){ el.style.color='var(--'+(cor||'crit')+')'; el.textContent=txt; el.hidden=!txt; }
+  function authEndereco(){ return location.origin+location.pathname; }
+  async function authEsqueci(){
+    var em=(document.getElementById('authEmail').value||'').trim(), err=document.getElementById('authErr');
+    if(!SB){ authAviso(err,'Supabase não carregou. Verifique a internet e recarregue a página.'); return; }
+    if(!em||em.indexOf('@')<1){ authAviso(err,'Digite o seu e-mail no campo acima e clique de novo em "Esqueci minha senha".'); document.getElementById('authEmail').focus(); return; }
+    var b=document.getElementById('authEsqueci'); b.disabled=true;
+    try{
+      var r=await SB.auth.resetPasswordForEmail(em,{redirectTo:authEndereco()});
+      if(r.error)throw r.error;
+      /* Mesma resposta com ou sem conta: dizer "esse e-mail não tem conta" entregaria quem
+       * está cadastrado para qualquer um que tentasse. */
+      authAviso(err,'Se esse e-mail tiver conta, chega nele um link para criar uma senha nova. Abra o link (pode ser no celular) — confira também o spam.','good');
+    }catch(e){
+      var m=(e&&e.message)||String(e);
+      if(/rate|too many|security purposes|seconds/i.test(m))m='Muitos pedidos seguidos. Espere alguns minutos e tente de novo.';
+      else if(/not authorized|sending|smtp|email/i.test(m))m='O e-mail de recuperação não pôde ser enviado ('+m+'). Avise o planejador: o envio de e-mails do sistema precisa ser configurado.';
+      else m='Falha ao pedir o link: '+m;
+      authAviso(err,m);
+    }
+    b.disabled=false;
+  }
+  /** O endereço voltou do e-mail? {tipo:'recovery',access,refresh} · {erro:'...'} · null */
+  function authLeRetorno(){
+    var h=String(location.hash||'').replace(/^#/,''); if(!h||h.indexOf('=')<0)return null;
+    var p={};
+    h.split('&').forEach(function(kv){
+      var i=kv.indexOf('='); if(i<=0)return;
+      try{ p[decodeURIComponent(kv.slice(0,i))]=decodeURIComponent(kv.slice(i+1).replace(/\+/g,' ')); }catch(e){}
+    });
+    if(p.access_token&&p.type==='recovery')return {tipo:'recovery',access:p.access_token,refresh:p.refresh_token||''};
+    if(p.error||p.error_code)return {erro:p.error_description||p.error_code||p.error};
+    return null;
+  }
+  function authLimpaEndereco(){ try{ history.replaceState(null,'',location.pathname+location.search); }catch(e){} }
+  function authMostraNova(email){
+    showAuth();
+    document.getElementById('authForm').hidden=true;
+    document.getElementById('authNova').hidden=false;
+    document.getElementById('authNovaQuem').textContent=email?('Conta: '+email):'';
+    setTimeout(function(){ var i=document.getElementById('authNova1'); if(i)i.focus(); },50);
+  }
+  /** Valida as duas senhas; devolve a mensagem de erro ou ''. */
+  function authSenhaProblema(a,b){
+    if(!a||a.length<6)return 'A senha precisa ter pelo menos 6 caracteres.';
+    if(a!==b)return 'As duas senhas não são iguais.';
+    return '';
+  }
+  function authMsgTroca(e){
+    var m=(e&&e.message)||String(e);
+    if(/different from the old|same/i.test(m))return 'A senha nova precisa ser diferente da antiga.';
+    if(/weak|short|characters/i.test(m))return 'Senha fraca demais para o servidor: use mais caracteres, misturando letras e números.';
+    if(/reauthenticat/i.test(m))return 'O servidor pede para confirmar a identidade antes de trocar a senha. Saia, use "Esqueci minha senha" no login e crie a nova pelo link.';
+    if(/session|jwt|expired/i.test(m))return 'O link expirou. Volte ao login e peça outro em "Esqueci minha senha".';
+    return 'Falha ao salvar a senha: '+m;
+  }
+  async function authSalvaNova(){
+    var a=document.getElementById('authNova1').value, b=document.getElementById('authNova2').value, err=document.getElementById('authNovaErr');
+    var prob=authSenhaProblema(a,b); if(prob){ authAviso(err,prob); return; }
+    var bt=document.getElementById('authNovaOk'); bt.disabled=true;
+    try{
+      var r=await SB.auth.updateUser({password:a});
+      if(r.error)throw r.error;
+      document.getElementById('authNova').hidden=true;
+      document.getElementById('authForm').hidden=false;
+      document.getElementById('authNova1').value=''; document.getElementById('authNova2').value='';
+      hideAuth(); await enterApp();
+      toast('Senha nova salva. Use ela a partir de agora.');
+    }catch(e){ authAviso(err,authMsgTroca(e)); }
+    bt.disabled=false;
+  }
+  /** Avatar do topo: a conta. Antes o clique só oferecia sair; trocar a senha mora aqui. */
+  function contaMenu(){
+    var email=window._MEU_EMAIL||'';
+    var back=document.createElement('div'); back.className='segmenu-backdrop';
+    back.innerHTML='<div class="segmenu-panel card">'+
+      '<div class="eyebrow" style="margin-bottom:2px">Minha conta</div>'+
+      '<div class="note" style="margin-bottom:12px">'+escAttr(email)+'</div>'+
+      '<div id="contaTroca" hidden>'+
+        '<div class="authf"><label>Nova senha</label><input id="contaNova1" type="password" autocomplete="new-password" class="einp" style="width:100%"></div>'+
+        '<div class="authf"><label>Repita a nova senha</label><input id="contaNova2" type="password" autocomplete="new-password" class="einp" style="width:100%"></div>'+
+        '<div class="note" style="margin:0 0 8px">Mínimo de 6 caracteres.</div>'+
+      '</div>'+
+      '<div class="note" id="contaErr" style="margin:0 0 8px" hidden></div>'+
+      '<div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end">'+
+        '<button class="btn" id="contaFechar">Fechar</button>'+
+        '<button class="btn" id="contaSair">Sair da conta</button>'+
+        '<button class="btn primary" id="contaSenha">Trocar minha senha</button>'+
+      '</div></div>';
+    document.body.appendChild(back);
+    var fecha=function(){ back.remove(); };
+    var err=back.querySelector('#contaErr');
+    back.addEventListener('pointerdown',function(e){ if(e.target===back)fecha(); });
+    back.querySelector('#contaFechar').addEventListener('click',fecha);
+    back.querySelector('#contaSair').addEventListener('click',function(){ fecha(); signOut(); });
+    var bS=back.querySelector('#contaSenha'), aberto=false;
+    bS.addEventListener('click',async function(){
+      if(!aberto){
+        aberto=true; back.querySelector('#contaTroca').hidden=false; bS.textContent='Salvar senha nova';
+        back.querySelector('#contaNova1').focus(); return;
+      }
+      var a=back.querySelector('#contaNova1').value, b=back.querySelector('#contaNova2').value;
+      var prob=authSenhaProblema(a,b); if(prob){ authAviso(err,prob); return; }
+      bS.disabled=true;
+      try{
+        var r=await SB.auth.updateUser({password:a});
+        if(r.error)throw r.error;
+        fecha(); toast('Senha trocada. Use a nova no próximo login.');
+      }catch(e){ authAviso(err,authMsgTroca(e)); bS.disabled=false; }
+    });
+  }
   /** Avatar do topo: inicial do e-mail da conta logada (e o e-mail inteiro no tooltip) —
    *  antes era um "W" fixo no HTML, que não batia com quem estava logado. */
   async function refreshAvatar(){
@@ -1466,7 +1597,7 @@
     var ini=(email.trim().charAt(0)||'?').toUpperCase();
     document.querySelectorAll('.avatar').forEach(function(el){
       el.textContent=ini;
-      el.title=email?(email+' — clique pra sair da conta'):'Sair da conta';
+      el.title=email?(email+' — minha conta: trocar senha ou sair'):'Minha conta';
     });
   }
   async function enterApp(){
@@ -34392,7 +34523,9 @@
   // Login wiring
   var af=document.getElementById('authForm'); if(af)af.addEventListener('submit',function(e){e.preventDefault();doAuth('in');});
   var au=document.getElementById('authUp'); if(au)au.addEventListener('click',function(){doAuth('up');});
-  document.querySelectorAll('.avatar').forEach(function(el){el.style.cursor='pointer';if(!el.title||el.title==='Conta')el.title='Sair da conta';el.addEventListener('click',function(){if(confirm('Sair da conta?'))signOut();});});
+  document.querySelectorAll('.avatar').forEach(function(el){el.style.cursor='pointer';if(!el.title||el.title==='Conta')el.title='Minha conta';el.addEventListener('click',contaMenu);});
+  var aEsq=document.getElementById('authEsqueci'); if(aEsq)aEsq.addEventListener('click',authEsqueci);
+  var aNova=document.getElementById('authNova'); if(aNova)aNova.addEventListener('submit',function(e){ e.preventDefault(); authSalvaNova(); });
 
   // Boot: sessão
   /* ---------- Service worker ----------
@@ -34506,6 +34639,26 @@
 
   (async function boot(){
     if(!SB){ showAuth(); return; }
+    /* Voltando do link de "Esqueci minha senha": entra com o token do link e pede a senha
+     * nova antes de abrir o sistema. Link vencido ou já usado volta com erro no endereço. */
+    var ret=authLeRetorno();
+    if(ret){
+      authLimpaEndereco();
+      if(ret.tipo==='recovery'){
+        try{
+          var rs=await SB.auth.setSession({access_token:ret.access,refresh_token:ret.refresh});
+          if(rs.error)throw rs.error;
+          var u=rs.data&&rs.data.user;
+          authMostraNova(u&&u.email);
+          return;
+        }catch(e){
+          showAuth(); authAviso(document.getElementById('authErr'),'O link de recuperação não vale mais ('+((e&&e.message)||e)+'). Peça outro em "Esqueci minha senha".');
+          return;
+        }
+      }
+      showAuth(); authAviso(document.getElementById('authErr'),'O link do e-mail não vale mais (expirou ou já foi usado): '+ret.erro+'. Peça outro em "Esqueci minha senha".');
+      return;
+    }
     try{ var s=await SB.auth.getSession(); if(s&&s.data&&s.data.session){ hideAuth(); await enterApp(); } else { showAuth(); } }
     catch(e){ showAuth(); }
   })();
