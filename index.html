@@ -7719,7 +7719,8 @@
     var holidays=calHolidays(), rains=calRainPeriods();
     var hrows=holidays.map(function(h,hi){return '<div style="display:flex;align-items:center;gap:8px;margin-bottom:8px"><input class="einp" data-holi="'+hi+'" type="date" value="'+escAttr(h)+'" style="width:170px"><button class="iconbtn" data-delholi="'+hi+'">✕</button></div>';}).join('');
     var rrows=rains.map(rainRowHTML).join('');
-    return head('Calendário','Nome e início do projeto, semanas de paralisação total e períodos de baixa praticabilidade (clima).'+(CAL_DIRTY?' Há alterações não salvas.':''),impBtn()+'<button class="btn primary" id="saveCal"'+(CAL_DIRTY?'':' disabled')+'>💾 Salvar alterações</button>')+
+    return head('Calendário','Nome e início do projeto, semanas de paralisação total e períodos de baixa praticabilidade (clima).'+(CAL_DIRTY?' Há alterações não salvas.':''),impBtn()+(CENARIOS.length?'<button class="btn" id="calAplicar" title="Copia as semanas de paralisação e os períodos de chuva desta tela para a obra e/ou para os cenários que você escolher">📅 Aplicar em cenários…</button>':'')+
+      '<button class="btn primary" id="saveCal"'+(CAL_DIRTY?'':' disabled')+'>💾 Salvar alterações</button>')+
     '<div class="grid g2">'+
       '<div class="card"><div class="eyebrow">Início do projeto</div>'+
         '<div class="field"><label>Nome do projeto</label><input class="inp" id="calNome" value="'+escAttr(o.nome)+'"></div>'+
@@ -10437,6 +10438,58 @@
     window._OBRA=Object.assign({},window._OBRA,{feriados:obj});
     if(ACTIVE_CENARIO){ await saveIntoActiveCenario(); }
     else{ await sbUpdateObra(selectedObra.id,{feriados:obj}); }
+  }
+  /** Calendário (paralisações + chuva) de um retrato, em texto comparável. */
+  function calChave(f){
+    f=f||{};
+    var h=(f.holidayWeeks||[]).slice().sort();
+    var r=(f.rainPeriods||[]).map(function(p){ return JSON.stringify(p); }).sort();
+    return JSON.stringify([h,r]);
+  }
+  function calResumo(f){
+    f=f||{}; var h=(f.holidayWeeks||[]).length, r=(f.rainPeriods||[]).length;
+    return h+' semana'+(h===1?'':'s')+' de paralisação, '+r+' período'+(r===1?'':'s')+' de chuva';
+  }
+  /** Leva o calendário desta tela (semanas de paralisação e períodos de baixa praticabilidade)
+   *  para a obra e/ou para os cenários escolhidos. Cada cenário guarda o calendário dele no
+   *  retrato; antes, pra mudar o de um cenário era preciso abri-lo no editor e refazer à mão.
+   *  Nome e início da matriz são da obra, não do cenário: não entram. */
+  async function calAplicarEmCenarios(){
+    if(!selectedObra)return;
+    if(isReadOnly()){ toast('Seu perfil é só de visualização.'); return; }
+    var fer={holidayWeeks:calHolidays().slice(),rainPeriods:JSON.parse(JSON.stringify(calRainPeriods()))};
+    var chave=calChave(fer);
+    var dest=await escolheDestinoImport('Aplicar calendário',
+      'Copia o calendário desta tela — <b>'+calResumo(fer)+'</b>'+(CAL_DIRTY?' (inclusive o que ainda não foi salvo)':'')+' — para onde você marcar. '+
+      'O cronograma de cada destino passa a usar estas paralisações e chuvas. Nome e início da matriz não mudam.',
+      {pergunta:'Aplicar em:',botao:'Aplicar',nota:'',padrao:'_nenhum',nenhumMarcado:true,oQueNovo:'este calendário',oQueBase:'o calendário dela',
+       obraSub:ACTIVE_CENARIO?'O calendário da obra (fora dos cenários). Você está editando um cenário: a tela mostra o calendário dele.'
+                             :'O calendário da obra (fora dos cenários)'+' — é o desta tela.',
+       subCen:function(c){ var f=c.snap&&c.snap.feriados; return calChave(f)===chave?' · <b>já usa este calendário</b>':(' · hoje: '+calResumo(f)); }});
+    if(!dest)return;
+    cargaMais();
+    var feitos=[], falhas=[];
+    try{
+      if(dest.obra){
+        try{
+          await sbUpdateObra(selectedObra.id,{feriados:fer});
+          if(!ACTIVE_CENARIO){ window._OBRA=Object.assign({},window._OBRA,{feriados:fer}); }
+          feitos.push('obra');
+        }catch(e){ falhas.push('obra: '+((e&&e.message)||e)); }
+      }
+      for(var i=0;i<dest.cenarios.length;i++){
+        var id=dest.cenarios[i];
+        try{
+          var c=await gravaNoSnapCenario(id,function(snap){ snap.feriados=JSON.parse(JSON.stringify(fer)); });
+          if(CENARIO_VISTA&&CENARIO_VISTA.id===id)CENARIO_VISTA.snap=c.snap;
+          if(ACTIVE_CENARIO&&ACTIVE_CENARIO.id===id&&window._OBRA)window._OBRA=Object.assign({},window._OBRA,{feriados:JSON.parse(JSON.stringify(fer))});
+          feitos.push(c.tipo==='baseline'?('linha de base '+(c.revisao||c.nome)):('cenário "'+c.nome+'"'));
+        }catch(e){ falhas.push(id+': '+((e&&e.message)||e)); }
+      }
+    }finally{ cargaMenos(); }
+    go('cad-cal');
+    if(falhas.length)alert('Calendário aplicado em: '+(feitos.join(', ')||'nenhum')+'.'+String.fromCharCode(10,10)+'Falhou em:'+String.fromCharCode(10)+falhas.join(String.fromCharCode(10)));
+    else toast('Calendário aplicado em: '+feitos.join(', ')+'.');
   }
   async function saveCalendarAll(){
     if(!selectedObra||!CAL_DIRTY)return;
@@ -16832,6 +16885,8 @@
       if(addR)addR.addEventListener('click',addRain);
       var saveC=document.getElementById('saveCal');
       if(saveC)saveC.addEventListener('click',saveCalendarAll);
+      var calAp=document.getElementById('calAplicar');
+      if(calAp)calAp.addEventListener('click',calAplicarEmCenarios);
     }
     if(view==='cad-equipes'){
       var g=document.getElementById('gotoServ');if(g)g.addEventListener('click',function(){go('cad-serv');});
@@ -29864,15 +29919,16 @@
         var base=c.tipo==='baseline';
         var aberto=ACTIVE_CENARIO&&ACTIVE_CENARIO.id===c.id, visto=CENARIO_VISTA&&CENARIO_VISTA.id===c.id;
         var sub=base
-          ?('Linha de base '+escAttr(c.revisao||'')+(c.ativo?' (ativa)':'')+' — '+(podeBase?'congelada: mudar o saldo dela muda o previsto da obra':'congelada; só o desenvolvedor altera'))
+          ?('Linha de base '+escAttr(c.revisao||'')+(c.ativo?' (ativa)':'')+' — '+(podeBase?('congelada: mudar '+(opc.oQueBase||'o saldo dela')+' muda o previsto da obra'):'congelada; só o desenvolvedor altera'))
           :('Cenário'+(aberto?' — <b>aberto no editor agora</b>':(visto?' — <b>na tela agora</b>':'')));
-        if(opc.semSaldo){ if(!(c.snap&&c.snap.servicos&&c.snap.servicos.length))sub+=' · hoje usa os parâmetros da obra'; }
+        if(opc.subCen)sub+=opc.subCen(c);
+        else if(opc.semSaldo){ if(!(c.snap&&c.snap.servicos&&c.snap.servicos.length))sub+=' · hoje usa os parâmetros da obra'; }
         else if(!(c.snap&&c.snap.quantidades))sub+=' · hoje usa o saldo da obra';
         return linha(c.id,c.nome,sub,padrao===c.id,base&&!podeBase);
       });
       var obraHTML=linha('obra','Obra (cadastro)',(opc.obraSub!=null?opc.obraSub:('O saldo da obra em Lotes e quantidades — o que vale fora dos cenários.'+
         (autoGerado()?' O cronograma gerado fica desatualizado até você clicar em Gerar.':''))),padrao==='obra',false);
-      if(!algumMarcado)obraHTML=obraHTML.replace('data-impdest="obra"','data-impdest="obra" checked');
+      if(!algumMarcado&&!opc.nenhumMarcado)obraHTML=obraHTML.replace('data-impdest="obra"','data-impdest="obra" checked');
       var back=document.createElement('div'); back.className='segmenu-backdrop';
       back.innerHTML='<div class="segmenu-panel card" style="max-width:560px">'+
         '<div class="eyebrow" style="margin-bottom:2px">'+escAttr(titulo)+'</div>'+
@@ -29900,7 +29956,7 @@
         }
         var bases=CENARIOS.filter(function(c){ return c.tipo==='baseline'&&dest.cenarios.indexOf(c.id)>=0; });
         if(bases.length&&!confirm('Gravar também na linha de base ('+bases.map(function(c){ return c.revisao||c.nome; }).join(', ')+')?'+
-          String.fromCharCode(10,10)+'Ela é o previsto da obra: a Curva S, o histograma, a AVA e os relatórios passam a usar o saldo novo.'))return;
+          String.fromCharCode(10,10)+'Ela é o previsto da obra: a Curva S, o histograma, a AVA e os relatórios passam a usar '+(opc.oQueNovo||'o saldo novo')+'.'))return;
         fecha(dest);
       });
     });
