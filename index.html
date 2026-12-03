@@ -7780,7 +7780,7 @@
   // Classificação da mão de obra (característica da função, independente de onde está alocada):
   // 'todas'|'mod' (direta)|'moi' (indireta)|'sem' (função ainda sem classificação).
   var HIST_CLASSE='todas';   // mão de obra: todas|direto|indireto|terceirizado|sem
-  // Equipamentos: qual PARCELA do realizado mostrar (o previsto é sempre o geral).
+  // Qual PARCELA mostrar: própria ou de terceiro (previsto pela caixa Terceiro do dimensionamento).
   var HIST_CLASSE_EQ='todos'; // todos (total) | proprio | terceiro
   /* ---------------- Equipe típica por MACRO-GRUPO ----------------
    * A equipe típica do serviço acompanha as equipes ativas semana a semana. Em frentes como OAE
@@ -8248,7 +8248,8 @@
       var a=APOIO[ai], crew=((a.cfg&&a.cfg.crew)||[]).filter(function(c){ return !alvo[ai][c.resourceId]; });
       Object.keys(alvo[ai]).forEach(function(rid){
         var d=alvo[ai][rid], pk=0; Object.keys(d).forEach(function(k){ pk=Math.max(pk,d[k]); });
-        if(pk>0)crew.push({resourceId:rid,qtyPerTeam:pk,distTipo:tipo,dist:d});
+        var ant=((a.cfg&&a.cfg.crew)||[]).filter(function(c){ return c.resourceId===rid; })[0];
+        if(pk>0)crew.push(Object.assign({resourceId:rid,qtyPerTeam:pk,distTipo:tipo,dist:d},(ant&&ant.terc)?{terc:true}:{}));
       });
       a.cfg=Object.assign({},a.cfg,{crew:crew});
       APOIO_DIRTY[ai]=true;
@@ -8272,14 +8273,25 @@
   }
   /** As duas colunas de janela, iguais nas três tabelas (serviço, macro-grupo e apoio). */
   function janelaTds(attr,id,item,tw){
-    return '<td><select class="esel" data-'+attr+'="'+id+'" data-jcampo="mob" style="width:104px">'+semOpts(item&&item.mob,tw)+'</select></td>'+
+    return tercTd(attr,id,item)+
+           '<td><select class="esel" data-'+attr+'="'+id+'" data-jcampo="mob" style="width:104px">'+semOpts(item&&item.mob,tw)+'</select></td>'+
            '<td><select class="esel" data-'+attr+'="'+id+'" data-jcampo="demob" style="width:104px">'+semOpts(item&&item.demob,tw)+'</select></td>';
   }
-  var JANELA_TH='<th title="Antes desta semana o recurso não conta. Vazio = segue a regra automática.">Mobilização</th>'+
+  /** A caixa "Terceiro" do dimensionamento: marcada, o previsto deste recurso nesta equipe é
+   *  de terceiro (locado/subcontratado); desmarcada, é próprio. O realizado não muda: continua
+   *  apontado nas colunas Próp/Terc, pela origem de verdade. */
+  function tercTd(attr,id,item){
+    return '<td style="text-align:center"><input type="checkbox" data-'+attr+'="'+id+'" data-jcampo="terc"'+
+      (item&&item.terc?' checked':'')+' title="Marcado = recurso de terceiro (locado/subcontratado). Desmarcado = próprio."></td>';
+  }
+  var JANELA_TH='<th title="Marque o recurso que será de terceiro (locado/subcontratado). Desmarcado = próprio.">Terceiro</th>'+
+                '<th title="Antes desta semana o recurso não conta. Vazio = segue a regra automática.">Mobilização</th>'+
                 '<th title="Depois desta semana o recurso não conta. Vazio = segue a regra automática.">Desmobilização</th>';
   var JANELA_NOTA='<div class="note" style="margin-top:8px"><b>Mobilização</b> e <b>desmobilização</b> são opcionais e só cortam as pontas: '+
     'a conta continua sendo a automática, mas o recurso não aparece antes da primeira nem depois da segunda. '+
-    'Deixe em branco pra manter só a regra automática.</div>';
+    'Deixe em branco pra manter só a regra automática. '+
+    '<b>Terceiro</b>: marque o recurso que será de terceiro (locado/subcontratado); desmarcado, conta como próprio. '+
+    'Isso separa o previsto em próprio × terceiro — o realizado continua apontado nas colunas Próp/Terc.</div>';
   /* 'todos' ou o id de UM recurso: o grafico passa a mostrar so ele. Quando tem um recurso
    * escolhido, Tipo e Mao de obra nao se aplicam — o recurso ja e a escolha mais especifica,
    * e cruzar os dois so produzia grafico vazio sem explicar por que. */
@@ -8365,6 +8377,14 @@
    * cadastrados — constante em todas as semanas do cronograma, já que não tem equipes próprias).
    * O realizado apontado por recurso é rateado entre TODAS as linhas que o usam naquela semana
    * (serviços e apoio juntos), proporcional ao previsto de cada uma. */
+  /** Previsto de um recurso na semana (índice 0), por origem, na parte pedida: 'todos' (geral),
+   *  'terceiro' (o marcado Terceiro no dimensionamento) ou 'proprio' (o resto). */
+  function histPrevParte(hist,rid,i,parte){
+    var d=((hist.byResourceDireto||{})[rid]||[])[i]||0, ind=((hist.byResourceIndireto||{})[rid]||[])[i]||0;
+    if(parte!=='terceiro'&&parte!=='proprio')return {d:d,i:ind};
+    var dt=((hist.byResourceDiretoT||{})[rid]||[])[i]||0, it=((hist.byResourceIndiretoT||{})[rid]||[])[i]||0;
+    return parte==='terceiro'?{d:dt,i:it}:{d:Math.max(0,d-dt),i:Math.max(0,ind-it)};
+  }
   function computeServicePR(hist,tipoFilter,classeMO,parteEQ){
     tipoFilter=tipoFilter||'todos'; classeMO=classeMO||'todas'; parteEQ=parteEQ||'todos';
     function resMatch(r){
@@ -8373,6 +8393,8 @@
       return passaClasse(r,classeMO);
     }
     function crewMatch(item){
+      if(parteEQ==='terceiro'&&!item.terc)return false;
+      if(parteEQ==='proprio'&&item.terc)return false;
       if(tipoFilter==='todos'&&classeMO==='todas')return true;
       return resMatch(RECURSOS.filter(function(x){return x.id===item.resourceId;})[0]);
     }
@@ -8414,7 +8436,7 @@
       var d=calWeekDate(w).toISOString().slice(0,10);
       RECURSOS.forEach(function(r){
         if(!resMatch(r))return;
-        var rv=realRec(r.id,d,r.tipo==='equipamento'?parteEQ:'todos'); if(!rv)return;
+        var rv=realRec(r.id,d,parteEQ); if(!rv)return;
         var totalPrev=0, shares=[];
         SERV.forEach(function(s,si){
           var crew=((s.cfg&&s.cfg.crew)||[]).filter(crewMatch);
@@ -8442,12 +8464,12 @@
     var rows=(crew||[]).map(function(c){
       var r=RECURSOS.filter(function(x){return x.id===c.resourceId;})[0];
       if(!r||(tipoFilter&&tipoFilter!=='todos'&&r.tipo!==tipoFilter))return null;
-      return {r:r,q:+c.qtyPerTeam||0};
+      return {r:r,q:+c.qtyPerTeam||0,t:!!c.terc};
     }).filter(Boolean).sort(function(a,b){return (a.r.tipo+a.r.n).localeCompare(b.r.tipo+b.r.n);});
     if(!rows.length)return '<div class="note" style="padding:2px 0 6px">Nenhum recurso'+(tipoFilter&&tipoFilter!=='todos'?' desse tipo':'')+' na equipe típica.</div>';
     var nEq=Math.max(1,+eq||1), sumQ=0, sumT=0;
     var body=rows.map(function(x){ sumQ+=x.q; sumT+=x.q*nEq;
-      return '<tr><td>'+x.r.n+'</td><td class="note">'+(x.r.tipo==='funcao'?'Mão de obra':'Equipamento')+'</td><td class="r mono">'+fmtBR(x.q)+'</td>'+(nEq>1?'<td class="r mono">'+fmtBR(x.q*nEq)+'</td>':'')+'</tr>'; }).join('');
+      return '<tr><td>'+x.r.n+(x.t?' <span class="note" style="color:var(--warn)">· terceiro</span>':'')+'</td><td class="note">'+(x.r.tipo==='funcao'?'Mão de obra':'Equipamento')+'</td><td class="r mono">'+fmtBR(x.q)+'</td>'+(nEq>1?'<td class="r mono">'+fmtBR(x.q*nEq)+'</td>':'')+'</tr>'; }).join('');
     body+='<tr style="font-weight:700;background:var(--elev)"><td colspan="2">Total</td><td class="r mono">'+fmtBR(sumQ)+'</td>'+(nEq>1?'<td class="r mono">'+fmtBR(sumT)+'</td>':'')+'</tr>';
     return '<table class="edtbl crew-tbl"><thead><tr><th>Recurso</th><th>Tipo</th><th class="r">Qtd por equipe</th>'+(nEq>1?'<th class="r">Total ('+nEq+' equipes)</th>':'')+'</tr></thead><tbody>'+body+'</tbody></table>';
   }
@@ -8458,11 +8480,11 @@
       ((a.cfg&&a.cfg.crew)||[]).forEach(function(c){
         var r=RECURSOS.filter(function(x){return x.id===c.resourceId;})[0];
         if(!r||(tipoFilter&&tipoFilter!=='todos'&&r.tipo!==tipoFilter))return;
-        rows.push({item:[a.n1,a.n2,a.n3].filter(Boolean).join(' > '),r:r,q:+c.qtyPerTeam||0});
+        rows.push({item:[a.n1,a.n2,a.n3].filter(Boolean).join(' > '),r:r,q:+c.qtyPerTeam||0,t:!!c.terc});
       });
     });
     if(!rows.length)return '<div class="note" style="padding:2px 0 6px">Nenhum recurso'+(tipoFilter&&tipoFilter!=='todos'?' desse tipo':'')+' alocado no apoio.</div>';
-    var sum=0, body=rows.map(function(x){ sum+=x.q; return '<tr><td>'+escAttr(x.item)+'</td><td>'+x.r.n+'</td><td class="note">'+(x.r.tipo==='funcao'?'Mão de obra':'Equipamento')+'</td><td class="r mono">'+fmtBR(x.q)+'</td></tr>'; }).join('');
+    var sum=0, body=rows.map(function(x){ sum+=x.q; return '<tr><td>'+escAttr(x.item)+'</td><td>'+x.r.n+(x.t?' <span class="note" style="color:var(--warn)">· terceiro</span>':'')+'</td><td class="note">'+(x.r.tipo==='funcao'?'Mão de obra':'Equipamento')+'</td><td class="r mono">'+fmtBR(x.q)+'</td></tr>'; }).join('');
     body+='<tr style="font-weight:700;background:var(--elev)"><td colspan="3">Total</td><td class="r mono">'+fmtBR(sum)+'</td></tr>';
     return '<table class="edtbl crew-tbl"><thead><tr><th>Item de apoio</th><th>Recurso</th><th>Tipo</th><th class="r">Quantidade</th></tr></thead><tbody>'+body+'</tbody></table>';
   }
@@ -8603,9 +8625,9 @@
     // rateado proporcional ao previsto de cada lado — mesma regra do gráfico do histograma.
     var porRecurso=recs.map(function(r){
       var p=0, rv=0, terc=0, aD=hist.byResourceDireto[r.id]||[], aI=hist.byResourceIndireto[r.id]||[];
-      var parte=r.tipo==='equipamento'?REP_CLASSE_EQ:'todos';
+      var parte=REP_CLASSE_EQ;
       weeks.forEach(function(w){
-        var pd=aD[w-1]||0, pi=aI[w-1]||0, rTot=realRec(r.id,dateOf[w],parte), pv, rr;
+        var pp=histPrevParte(hist,r.id,w-1,parte), pd=pp.d, pi=pp.i, rTot=realRec(r.id,dateOf[w],parte), pv, rr;
         terc+=realRec(r.id,dateOf[w],'terceiro');
         if(REP_ORIGEM==='direto'){ pv=pd; rr=(pd+pi>0)?rTot*(pd/(pd+pi)):0; }
         else if(REP_ORIGEM==='indireto'){ pv=pi; rr=(pd+pi>0)?rTot*(pi/(pd+pi)):0; }
@@ -8650,8 +8672,9 @@
     });
     var linhas=recs.map(function(r){
       var aD=hist.byResourceDireto[r.id]||[], aI=hist.byResourceIndireto[r.id]||[];
-      var pdP=aD[prev-1]||0, piP=aI[prev-1]||0, pdR=aD[real-1]||0, piR=aI[real-1]||0;
-      var rTot=realRec(r.id,dReal,r.tipo==='equipamento'?REP_CLASSE_EQ:'todos'), p, rv;
+      var ppP=histPrevParte(hist,r.id,prev-1,REP_CLASSE_EQ), ppR=histPrevParte(hist,r.id,real-1,REP_CLASSE_EQ);
+      var pdP=ppP.d, piP=ppP.i, pdR=ppR.d, piR=ppR.i;
+      var rTot=realRec(r.id,dReal,REP_CLASSE_EQ), p, rv;
       if(REP_ORIGEM==='direto'){ p=pdP; rv=(pdR+piR>0)?rTot*(pdR/(pdR+piR)):0; }
       else if(REP_ORIGEM==='indireto'){ p=piP; rv=(pdR+piR>0)?rTot*(piR/(pdR+piR)):0; }
       else { p=pdP+piP; rv=rTot; }
@@ -8727,14 +8750,14 @@
     var classeBtnsR=[['todas','Todas'],['direto','Direto'],['indireto','Indireto'],['terceirizado','Terceirizada']].concat(nSemClasseR?[['sem','Sem classificação']]:[]).map(function(o){
       return '<button class="subtab'+(REP_CLASSE===o[0]?' active':'')+'" data-repclasse="'+o[0]+'">'+o[1]+'</button>';
     }).join('');
-    var classeEqBtnsR=[['todos','Total'],['proprio','Só Tripoloni'],['terceiro','Só terceiro']].map(function(o){
+    var classeEqBtnsR=[['todos','Total'],['proprio','Só próprio'],['terceiro','Só terceiro']].map(function(o){
       return '<button class="subtab'+(REP_CLASSE_EQ===o[0]?' active':'')+'" data-repclasseeq="'+o[0]+'">'+o[1]+'</button>';
     }).join('');
     var filtroTxt=[];
     if(REP_TIPO!=='todos')filtroTxt.push(REP_TIPO==='funcao'?'só mão de obra':'só equipamentos');
     if(REP_ORIGEM!=='todos')filtroTxt.push(REP_ORIGEM==='direto'?'só o alocado em serviços':'só o alocado no apoio');
     if(REP_CLASSE!=='todas')filtroTxt.push(REP_CLASSE==='sem'?'só funções sem classificação':'só mão de obra '+(REP_CLASSE==='direto'?'direta':(REP_CLASSE==='indireto'?'indireta':'terceirizada')));
-    if(REP_CLASSE_EQ!=='todos')filtroTxt.push('realizado de equipamento '+(REP_CLASSE_EQ==='proprio'?'só da frota Tripoloni':'só de terceiros'));
+    if(REP_CLASSE_EQ!=='todos')filtroTxt.push(REP_CLASSE_EQ==='proprio'?'só próprio':'só terceiro');
     var periodoTxt;
     if(mesR){
       var pA=perDaSemana(d.from), pB=perDaSemana(d.to);
@@ -8787,7 +8810,7 @@
         '<div style="display:flex;gap:2px;align-items:center"><span class="note" style="margin:0 6px 0 0">Tipo:</span>'+tipoBtns+'</div>'+
         '<div style="display:flex;gap:2px;align-items:center"><span class="note" style="margin:0 6px 0 0">Origem:</span>'+origemBtnsR+'</div>'+
         '<div style="display:flex;gap:2px;align-items:center"><span class="note" style="margin:0 6px 0 0">Mão de obra:</span>'+classeBtnsR+'</div>'+
-        '<div style="display:flex;gap:2px;align-items:center"><span class="note" style="margin:0 6px 0 0" title="Divide o realizado de equipamento entre frota própria e locada; o previsto é geral">Realizado de equipamento:</span>'+classeEqBtnsR+'</div>'+
+        '<div style="display:flex;gap:2px;align-items:center"><span class="note" style="margin:0 6px 0 0" title="Previsto: pela caixa Terceiro do dimensionamento. Realizado: pelas colunas Próp/Terc do apontamento">Próprio × terceiro:</span>'+classeEqBtnsR+'</div>'+
       '</div>';
     return '<div id="repCard">'+sectionCard('relatorio','Relatório do período',null,actions,body)+'</div>';
   }
@@ -8835,7 +8858,7 @@
       var rowsInner='';
       groups[cat].forEach(function(r){
         var cells='';
-        var serieP=hist.byResource[r.id]||[];
+        var serieP=hist.byResource[r.id]||[], serieTP=(hist.byResourceTerc||{})[r.id]||[];
         var sR=[],sT=[],sPr=[];
         for(var z=1;z<=tw;z++){ var dz=calWeekDate(z).toISOString().slice(0,10);
           sR[z-1]=realRec(r.id,dz,'todos'); sT[z-1]=realRec(r.id,dz,'terceiro'); sPr[z-1]=realRec(r.id,dz,'proprio');
@@ -8844,14 +8867,16 @@
         for(var ip=0;ip<nP;ip++){
           var pe=pers[ip];
           var d=mes?'':calWeekDate(pe.semanas[0]).toISOString().slice(0,10);
-          var p=valPer(serieP,pe), rv=valPer(sR,pe), rt=valPer(sT,pe), rp=valPer(sPr,pe);
+          var p=valPer(serieP,pe), rv=valPer(sR,pe), rt=valPer(sT,pe), rp=valPer(sPr,pe), pT=valPer(serieTP,pe);
           var bg=rv>p?'var(--crit-bg)':(rv<p?'var(--warn-bg)':'var(--good-bg)');
           var fg=rv>p?'var(--crit)':(rv<p?'var(--warn)':'var(--good)');
           var inpCel=function(campo,valor){
             if(mes)return '<td class="r mono" style="font-size:10.5px">'+(valor>0?fmtBR(valor):'—')+'</td>';
             return '<td><input class="einp" type="number" min="0" data-realres="'+r.id+'" data-realdate="'+d+'" data-realcampo="'+campo+'" value="'+(valor||0)+'" style="width:42px;background:transparent;border-color:transparent;color:var(--ink);text-align:right;padding:2px 3px;font-size:10.5px"></td>';
           };
-          cells+='<td class="r mono" style="color:var(--muted);font-size:10.5px">'+(p>0?fmtBR(p):'—')+'</td>'+
+          cells+='<td class="r mono" style="color:var(--muted);font-size:10.5px"'+
+            (pT>0?(' title="Previsto: '+fmtBR(Math.max(0,p-pT))+' próprio + '+fmtBR(pT)+' de terceiro"'):'')+'>'+
+            (p>0?fmtBR(p):'—')+(pT>0?'<sup style="color:var(--warn)">T</sup>':'')+'</td>'+
             inpCel('proprio',rp)+inpCel('terceiro',rt)+
             '<td class="r mono" style="background:'+bg+';color:'+fg+';font-weight:700;font-size:10.5px">'+(rv>0?fmtBR(rv):'—')+'</td>';
         }
@@ -8890,7 +8915,7 @@
     return sectionCard('realizado','Realizado (previsto × realizado)',
       (mes
         ? 'Visão <b>por mês</b>: cada coluna é o <b>pico do mês</b> — quantos recursos chegaram a estar mobilizados nele. Aqui a célula é só leitura, porque o apontamento é semanal: volte para <b>Período: Semana</b> no gráfico acima para lançar.'
-        : 'Cada semana tem <b>P</b> (previsto), <b>Próp</b> e <b>Terc</b> (realizado com recurso próprio e de terceiro — os dois editáveis) e <b>Total</b> (soma, comparada com o previsto: acima fica vermelho, abaixo amarelo, igual verde). O previsto é geral — no planejamento não se sabe o que será locado.')+(realDirty?' <b style="color:var(--warn)">Há apontamentos não salvos.</b>':''),
+        : 'Cada semana tem <b>P</b> (previsto), <b>Próp</b> e <b>Terc</b> (realizado com recurso próprio e de terceiro — os dois editáveis) e <b>Total</b> (soma, comparada com o previsto: acima fica vermelho, abaixo amarelo, igual verde). P com <sup style="color:var(--warn)">T</sup> tem parte prevista de terceiro (caixa Terceiro do dimensionamento) — passe o mouse pra ver quanto.')+(realDirty?' <b style="color:var(--warn)">Há apontamentos não salvos.</b>':''),
       filtBtns+'<button class="btn" id="histExp" title="Planilha com o quadro previsto × realizado, o fechamento por semana e por categoria, o previsto × realizado por serviço e os gráficos">↧ Exportar histograma</button><button class="btn" id="histRealImp">↥ Importar realizado</button><button class="btn" id="histDpCeqImp" title="Planilha de acompanhamento com as abas Dados EFETIVO DP e DADOS Realizado CEQ">↥ Importar DP + CEQ</button><button class="btn primary" id="saveRealizado"'+(realDirty?'':' disabled')+'>💾 Salvar apontamentos</button>',
       list.length?'<div class="tbl-wrap"><table class="edtbl" style="font-size:11px"><thead><tr>'+th+'</tr><tr>'+th2+'</tr></thead><tbody>'+rows+'</tbody></table></div>':'<div class="note">Nenhum recurso com previsto ou realizado apontado ainda.</div>'
     );
@@ -8955,7 +8980,7 @@
       '<button class="btn primary" id="saveRecursos"'+(recDirty?'':' disabled')+'>💾 Salvar alterações</button>',
       nFuncoes?'<div class="tbl-wrap"><table class="edtbl"><thead><tr>'+catHeadF+'</tr></thead><tbody>'+funcaoRows+'</tbody></table></div>'+classePorCat:'<div class="note">Nenhuma função cadastrada ainda.</div>'
     );
-    var catalogoEquip=sectionCard('catEquip','Equipamentos ('+nEquip+')','Equipamentos cadastrados — nome, categoria e unidade. Próprio × terceiro é apontado no realizado (o previsto é geral).',
+    var catalogoEquip=sectionCard('catEquip','Equipamentos ('+nEquip+')','Equipamentos cadastrados — nome, categoria e unidade. Próprio × terceiro: no previsto, pela caixa Terceiro da equipe típica/apoio; no realizado, pelas colunas Próp/Terc.',
       '<button class="btn" id="histModeloEquip">Modelo</button>'+
       '<button class="btn" id="histImportarEquip">↥ Importar Equipamentos</button>'+
       '<button class="btn" id="catEquipBtn" title="Cadastra os equipamentos padrão da construtora que ainda faltam nesta obra. Não altera nem apaga o que já existe.">▦ Catálogo padrão</button>'+
@@ -9127,8 +9152,9 @@
     var apoCrewRows=apoCrew.map(function(item){
       var r=RECURSOS.filter(function(x){return x.id===item.resourceId;})[0]; if(!r)return '';
       if(apoioTemDist(item))return '<tr><td>'+r.n+'</td><td class="note">'+(r.tipo==='funcao'?'Função':'Equipamento')+'</td>'+
-        '<td colspan="3" style="white-space:normal"><span class="note" style="margin:0">'+escAttr(apoioDistResumo(item))+'</span>'+
-        '<button class="btn" data-apoiodistfixa="'+r.id+'" style="margin-left:10px;padding:2px 8px" title="Troca a distribuição importada por uma quantidade fixa (o pico), com janela de mobilização">Usar quantidade fixa</button></td>'+
+        '<td style="white-space:normal"><span class="note" style="margin:0">'+escAttr(apoioDistResumo(item))+'</span></td>'+
+        tercTd('apoiocrewjan',r.id,item)+
+        '<td colspan="2"><button class="btn" data-apoiodistfixa="'+r.id+'" style="padding:2px 8px" title="Troca a distribuição importada por uma quantidade fixa (o pico), com janela de mobilização">Usar quantidade fixa</button></td>'+
         '<td><button class="iconbtn" data-apoiocrewdel="'+r.id+'">✕</button></td></tr>';
       return '<tr><td>'+r.n+'</td><td class="note">'+(r.tipo==='funcao'?'Função':'Equipamento')+'</td>'+
         '<td><input class="einp" type="number" step="0.5" min="0" data-apoiocrewres="'+r.id+'" value="'+(item.qtyPerTeam||0)+'" style="width:80px"></td>'+
@@ -9178,7 +9204,7 @@
         (!apoCrew.length?'<div class="note">Nenhum recurso alocado neste item ainda. Busque abaixo pra adicionar.</div>':
           '<div class="tbl-wrap"><table class="edtbl"><thead><tr><th>Recurso</th><th>Tipo</th><th>Quantidade</th>'+JANELA_TH+'<th></th></tr></thead><tbody>'+apoCrewRows+'</tbody></table></div>')
         +addApoioCrewCtl+
-        '<div class="note" style="margin-top:8px">Quantidade que muda ao longo da obra? Escolha <b>Mensal</b> ou <b>Semanal</b>, baixe o <b>Modelo distribuição</b> (já vem com a alocação atual), ajuste as quantidades de cada período e use <b>Importar distribuição</b>.</div>')
+        '<div class="note" style="margin-top:8px"><b>Terceiro</b>: marque o recurso que será de terceiro (locado/subcontratado); desmarcado, conta como próprio. Quantidade que muda ao longo da obra? Escolha <b>Mensal</b> ou <b>Semanal</b>, baixe o <b>Modelo distribuição</b> (já vem com a alocação atual), ajuste as quantidades de cada período e use <b>Importar distribuição</b>.</div>')
     );
 
     // Resumo curto na linha (nº de recursos da equipe); ao expandir, sub-linha com a tabela de composição.
@@ -9247,8 +9273,8 @@
       histSel('classe','Mão de obra',[['todas','Todas'],['direto','Direto'],['indireto','Indireto'],['terceirizado','Terceirizada']]
         .concat(nSemClasse?[['sem','Sem classificação ('+nSemClasse+')']]:[]),
         HIST_CLASSE,umRecurso?'Não se aplica com um recurso escolhido':'Classificação da categoria da função no cadastro',umRecurso)+
-      histSel('classeeq','Realizado de equip.',[['todos','Total'],['proprio','Só Tripoloni'],['terceiro','Só terceiro']],
-        HIST_CLASSE_EQ,'Divide o realizado de equipamento entre frota própria e locada; o previsto é geral')+
+      histSel('classeeq','Próprio × terceiro',[['todos','Total'],['proprio','Só próprio'],['terceiro','Só terceiro']],
+        HIST_CLASSE_EQ,'Previsto: pela caixa Terceiro do dimensionamento (equipe típica, macro e apoio). Realizado: pelas colunas Próp/Terc do apontamento')+
       histSel('modo','Contagem',[['continuo','Mobilização → desmobilização'],['execucao','Durante a execução']],
         HIST_MODO,'O que fazer com a semana em que a equipe está na obra mas sem frente liberada. Mobilização → desmobilização conta da primeira à última semana dela, inclusive as paradas entre frentes; Durante a execução conta só as semanas com serviço acontecendo.')+
       histSel('periodo','Período',[['semana','Semana'],['mes','Mês']],
@@ -9256,7 +9282,7 @@
       '</div>';
     var grafico=sectionCard('grafico','Histograma de recursos no tempo',null,
       histFiltrosHTML,
-      RECURSOS.length?'<div class="note" style="margin-bottom:8px">Quantitativo geral por semana — previsto (cinza) × realizado apontado (cor conforme comparação). <b>Origem</b> = onde o recurso está alocado (equipe típica de serviços × Apoio Administrativo). <b>Mão de obra</b> = classificação da categoria da função no cadastro (direto/indireto/terceirizada). <b>Realizado de equipamento</b> separa a parcela própria da locada dentro do realizado apontado — o previsto é sempre o geral, porque no planejamento não se sabe o que será locado — pra ver toda a mão de obra do apoio, use Origem "Alocado no apoio" com Mão de obra "Todas". <b>Contagem</b> decide a semana em que a equipe está na obra sem frente liberada: o padrão é <b>mobilização → desmobilização</b>, em que ela permanece até o fim do serviço. <b>Recurso</b> isola uma função ou equipamento — escolhendo um, Tipo e Mão de obra deixam de valer, porque o recurso já é a escolha mais específica. A exportação pergunta de novo, e aí dá pra gerar o relatório pelo outro critério sem mexer na tela.</div><div class="note" id="histJanela" style="margin-bottom:6px"></div><svg class="chart" id="histSvg" viewBox="0 0 900 290" style="max-height:56vh"></svg><div class="legend" id="histLeg" style="margin-top:8px"></div>':'<div class="note">Nenhum recurso pra exibir.</div>'
+      RECURSOS.length?'<div class="note" style="margin-bottom:8px">Quantitativo geral por semana — previsto (cinza) × realizado apontado (cor conforme comparação). <b>Origem</b> = onde o recurso está alocado (equipe típica de serviços × Apoio Administrativo). <b>Mão de obra</b> = classificação da categoria da função no cadastro (direto/indireto/terceirizada). <b>Próprio × terceiro</b> separa o que é de terceiro (locado/subcontratado): no previsto, pela caixa <b>Terceiro</b> marcada no dimensionamento; no realizado, pelas colunas Próp/Terc do apontamento — pra ver toda a mão de obra do apoio, use Origem "Alocado no apoio" com Mão de obra "Todas". <b>Contagem</b> decide a semana em que a equipe está na obra sem frente liberada: o padrão é <b>mobilização → desmobilização</b>, em que ela permanece até o fim do serviço. <b>Recurso</b> isola uma função ou equipamento — escolhendo um, Tipo e Mão de obra deixam de valer, porque o recurso já é a escolha mais específica. A exportação pergunta de novo, e aí dá pra gerar o relatório pelo outro critério sem mexer na tela.</div><div class="note" id="histJanela" style="margin-bottom:6px"></div><svg class="chart" id="histSvg" viewBox="0 0 900 290" style="max-height:56vh"></svg><div class="legend" id="histLeg" style="margin-top:8px"></div>':'<div class="note">Nenhum recurso pra exibir.</div>'
     );
 
     // Os quatro cards de cadastro (funções, equipamentos, equipe típica, apoio) ficam dentro de um
@@ -10391,6 +10417,7 @@
       var novoA={resourceId:resourceId,qtyPerTeam:qty};
       if(antigoA&&+antigoA.mob>0)novoA.mob=+antigoA.mob;
       if(antigoA&&+antigoA.demob>0)novoA.demob=+antigoA.demob;
+      if(antigoA&&antigoA.terc)novoA.terc=true;
       crew.push(novoA);
     }
     a.cfg=Object.assign({},a.cfg,{crew:crew});
@@ -16876,21 +16903,21 @@
       });
       document.querySelectorAll('[data-mcrewjan]').forEach(function(sel){
         sel.addEventListener('change',function(){
-          saveJanela('macro',HIST_MACRO,sel.getAttribute('data-mcrewjan'),sel.getAttribute('data-jcampo'),sel.value);
+          saveJanela('macro',HIST_MACRO,sel.getAttribute('data-mcrewjan'),sel.getAttribute('data-jcampo'),sel.type==='checkbox'?sel.checked:sel.value);
         });
       });
       document.querySelectorAll('[data-crewjan]').forEach(function(sel){
         sel.addEventListener('change',function(){
           var svcSel=HIST_SVC==null?(SERV.length?0:null):HIST_SVC;
           if(svcSel==null)return;
-          saveJanela('servico',svcSel,sel.getAttribute('data-crewjan'),sel.getAttribute('data-jcampo'),sel.value);
+          saveJanela('servico',svcSel,sel.getAttribute('data-crewjan'),sel.getAttribute('data-jcampo'),sel.type==='checkbox'?sel.checked:sel.value);
         });
       });
       document.querySelectorAll('[data-apoiocrewjan]').forEach(function(sel){
         sel.addEventListener('change',function(){
           var apoSel=window._histApoioSel==null?(APOIO.length?0:null):window._histApoioSel;
           if(apoSel==null)return;
-          saveJanela('apoio',apoSel,sel.getAttribute('data-apoiocrewjan'),sel.getAttribute('data-jcampo'),sel.value);
+          saveJanela('apoio',apoSel,sel.getAttribute('data-apoiocrewjan'),sel.getAttribute('data-jcampo'),sel.type==='checkbox'?sel.checked:sel.value);
         });
       });
       function wireMacroAdd(tipo,inputId,qtyId,btnId){
@@ -16979,7 +17006,7 @@
           var rid=b.getAttribute('data-apoiodistfixa');
           if(!confirm('Trocar a distribuição importada deste recurso por uma quantidade fixa (o pico, valendo a obra inteira)?\n\nA distribuição mês a mês se perde — dá pra importar de novo depois.'))return;
           var crew=((a.cfg&&a.cfg.crew)||[]).map(function(c){
-            return c.resourceId===rid?{resourceId:rid,qtyPerTeam:+c.qtyPerTeam||0}:c;
+            return c.resourceId===rid?Object.assign({resourceId:rid,qtyPerTeam:+c.qtyPerTeam||0},c.terc?{terc:true}:{}):c;
           });
           a.cfg=Object.assign({},a.cfg,{crew:crew});
           APOIO_DIRTY[apoSel]=true;
@@ -18816,8 +18843,8 @@
     for(var w=0;w<tw;w++){
       var d=calWeekDate(w+1).toISOString().slice(0,10), p=0, r=0;
       visRes.forEach(function(res){
-        var pd=(hist.byResourceDireto[res.id]||[])[w]||0, pi=(hist.byResourceIndireto[res.id]||[])[w]||0;
-        var rvTotal=realRec(res.id,d,res.tipo==='equipamento'?HIST_CLASSE_EQ:'todos');
+        var pp=histPrevParte(hist,res.id,w,HIST_CLASSE_EQ), pd=pp.d, pi=pp.i;
+        var rvTotal=realRec(res.id,d,HIST_CLASSE_EQ);
         if(HIST_ORIGEM==='direto'){ p+=pd; if(pd+pi>0)r+=rvTotal*(pd/(pd+pi)); }
         else if(HIST_ORIGEM==='indireto'){ p+=pi; if(pd+pi>0)r+=rvTotal*(pi/(pd+pi)); }
         else { p+=pd+pi; r+=rvTotal; }
@@ -20944,9 +20971,11 @@
   function computeHistogramVivo(modo){
     var atbw=activeTeamsByWeek(modo), tw=atbw.tw, teamsByService=atbw.teamsByService, isHoliday=atbw.isHoliday||[];
     var byResource={}, byResourceDireto={}, byResourceIndireto={};
+    // A parte de terceiro (caixa "Terceiro" do dimensionamento) dentro do direto e do indireto.
+    var byResourceDiretoT={}, byResourceIndiretoT={};
     RECURSOS.forEach(function(r){
-      byResource[r.id]=[]; byResourceDireto[r.id]=[]; byResourceIndireto[r.id]=[];
-      for(var w=0;w<tw;w++){ byResource[r.id].push(0); byResourceDireto[r.id].push(0); byResourceIndireto[r.id].push(0); }
+      byResource[r.id]=[]; byResourceDireto[r.id]=[]; byResourceIndireto[r.id]=[]; byResourceDiretoT[r.id]=[]; byResourceIndiretoT[r.id]=[];
+      for(var w=0;w<tw;w++){ byResource[r.id].push(0); byResourceDireto[r.id].push(0); byResourceIndireto[r.id].push(0); byResourceDiretoT[r.id].push(0); byResourceIndiretoT[r.id].push(0); }
     });
     var totalByService={}, totalByServiceResource={}, grandTotal=0;
     SERV.forEach(function(s,si){
@@ -20964,7 +20993,7 @@
         for(var i=0;i<arr.length;i++){
           if(i+1<j.ini||i+1>j.fim)continue;        // fora da janela de mobilização
           var v=(teams[i]||0)*(item.qtyPerTeam||0);
-          arr[i]+=v; arrD[i]+=v;
+          arr[i]+=v; arrD[i]+=v; if(item.terc)byResourceDiretoT[item.resourceId][i]+=v;
         }
       });
       totalByServiceResource[si]=perRes; totalByService[si]=svcTotal; grandTotal+=svcTotal;
@@ -21018,7 +21047,7 @@
         var j=janelaItem(item,tw);
         var de=Math.max(ini+1,j.ini), ate=Math.min(fim+1,j.fim);
         var arr=byResource[item.resourceId], arrD=byResourceDireto[item.resourceId];
-        for(var i=de;i<=ate&&i<=arr.length;i++){ var v=porEq?qty*(mult[i-1]||0):qty; arr[i-1]+=v; arrD[i-1]+=v; }
+        for(var i=de;i<=ate&&i<=arr.length;i++){ var v=porEq?qty*(mult[i-1]||0):qty; arr[i-1]+=v; arrD[i-1]+=v; if(item.terc)byResourceDiretoT[item.resourceId][i-1]+=v; }
       });
       totalByMacroResource[m]=perRes; totalByMacro[m]=mTotal; grandTotal+=mTotal;
     });
@@ -21051,7 +21080,7 @@
           var serie=apoioSerieDist(item,tw), pk=0, dd=0, aa=0;
           for(var i2=1;i2<=tw&&i2<=arr.length;i2++){
             var v2=serie[i2-1]; if(!(v2>0))continue;
-            arr[i2-1]+=v2; arrI[i2-1]+=v2; if(!dd)dd=i2; aa=i2; if(v2>pk)pk=v2;
+            arr[i2-1]+=v2; arrI[i2-1]+=v2; if(item.terc)byResourceIndiretoT[item.resourceId][i2-1]+=v2; if(!dd)dd=i2; aa=i2; if(v2>pk)pk=v2;
           }
           perRes[item.resourceId]=(perRes[item.resourceId]||0)+pk; apoTotal+=pk;
           var jd=janelaApoio[kj];
@@ -21070,13 +21099,15 @@
          * repetido no mesmo apoio alarga a janela em vez de sobrescrever. */
         var ja=janelaApoio[kj];
         janelaApoio[kj]=ja?{de:Math.min(ja.de,de),ate:Math.max(ja.ate,ate)}:{de:de,ate:ate};
-        for(var i=de;i<=ate&&i<=arr.length;i++){ arr[i-1]+=qty; arrI[i-1]+=qty; }
+        for(var i=de;i<=ate&&i<=arr.length;i++){ arr[i-1]+=qty; arrI[i-1]+=qty; if(item.terc)byResourceIndiretoT[item.resourceId][i-1]+=qty; }
       });
       totalByApoioResource[a.id]=perRes; totalByApoio[a.id]=apoTotal; grandTotalIndireto+=apoTotal;
     });
-    var peakByResource={};
-    RECURSOS.forEach(function(r){ var arr=byResource[r.id]||[]; peakByResource[r.id]=arr.reduce(function(m,v){return Math.max(m,v);},0); });
+    var peakByResource={}, byResourceTerc={};
+    RECURSOS.forEach(function(r){ var arr=byResource[r.id]||[]; peakByResource[r.id]=arr.reduce(function(m,v){return Math.max(m,v);},0);
+      byResourceTerc[r.id]=byResourceDiretoT[r.id].map(function(v,i){ return v+byResourceIndiretoT[r.id][i]; }); });
     return {isHoliday:isHoliday,byResource:byResource,byResourceDireto:byResourceDireto,byResourceIndireto:byResourceIndireto,
+      byResourceDiretoT:byResourceDiretoT,byResourceIndiretoT:byResourceIndiretoT,byResourceTerc:byResourceTerc,
       totalByService:totalByService,totalByServiceResource:totalByServiceResource,
       totalByApoio:totalByApoio,totalByApoioResource:totalByApoioResource,janelaApoio:janelaApoio,serieApoio:serieApoio,
       totalByMacro:totalByMacro,totalByMacroResource:totalByMacroResource,janelaMacro:janelaMacro,
@@ -21136,21 +21167,22 @@
       var novo={resourceId:resourceId,qty:qty};
       if(antigo&&+antigo.mob>0)novo.mob=+antigo.mob;
       if(antigo&&+antigo.demob>0)novo.demob=+antigo.demob;
+      if(antigo&&antigo.terc)novo.terc=true;
       c.crew.push(novo);
     }
     macroDirty(); go('cr-hist');
   }
   /** Grava mobilização/desmobilização de um recurso. onde = 'servico' | 'macro' | 'apoio'. */
   function saveJanela(onde,alvo,resourceId,campo,valor){
-    if(campo!=='mob'&&campo!=='demob')return;
-    var v=parseInt(valor,10); if(!(v>0))v=0;
+    if(campo!=='mob'&&campo!=='demob'&&campo!=='terc')return;
+    var v=campo==='terc'?(valor?1:0):parseInt(valor,10); if(!(v>0))v=0;
     var crew=null;
     if(onde==='macro'){ if(!alvo)return; crew=macroCfg(alvo).crew; }
     else if(onde==='servico'){ var s=SERV[alvo]; if(!s)return; crew=(s.cfg&&s.cfg.crew)||[]; }
     else { var a=APOIO[alvo]; if(!a)return; crew=(a.cfg&&a.cfg.crew)||[]; }
     var item=crew.filter(function(x){return x.resourceId===resourceId;})[0];
     if(!item)return;
-    if(v>0)item[campo]=v; else delete item[campo];
+    if(v>0)item[campo]=(campo==='terc')?true:v; else delete item[campo];
     if(onde==='macro')macroDirty();
     else if(onde==='servico'){ SERV[alvo].cfg=Object.assign({},SERV[alvo].cfg,{crew:crew}); SVC_DIRTY[alvo]=true; }
     else { APOIO[alvo].cfg=Object.assign({},APOIO[alvo].cfg,{crew:crew}); APOIO_DIRTY[alvo]=true; }
@@ -21165,6 +21197,7 @@
       var novo={resourceId:resourceId,qtyPerTeam:qty};   // mexer na quantidade não apaga a janela
       if(antigo&&+antigo.mob>0)novo.mob=+antigo.mob;
       if(antigo&&+antigo.demob>0)novo.demob=+antigo.demob;
+      if(antigo&&antigo.terc)novo.terc=true;
       crew.push(novo);
     }
     s.cfg=Object.assign({},s.cfg,{crew:crew});
@@ -21594,8 +21627,8 @@
     Servicos:['Nome','Unidade','Cor','Equipes','Produtividade','Lag','Predecessores','FilaDinamica','SemParalisacoes','ParaleloPredecessor',
       'SemanaInicio','SemanaAlvo','ProdutividadesEquipes','Grupo','EquipeCompartilhada','LimiteCompartilhado','CotaCompartilhada'],
     TempoCaminho:['Servico','Equipe','Lote','SemanaInicio','SemanaFim','Duracao','Quantidade','LoteOrdem','DataInicio','DataFim','DistribuicaoSemanal'],
-    Equipes:['Servico','Tipo','Recurso','Quantidade por equipe','Mobiliza (semana)','Desmobiliza (semana)'],
-    EquipesMacro:['Macro','TipoMacro','Ligado','PorEquipe','Tipo','Recurso','Quantidade','Mobiliza (semana)','Desmobiliza (semana)']
+    Equipes:['Servico','Tipo','Recurso','Quantidade por equipe','Mobiliza (semana)','Desmobiliza (semana)','Terceiro'],
+    EquipesMacro:['Macro','TipoMacro','Ligado','PorEquipe','Tipo','Recurso','Quantidade','Mobiliza (semana)','Desmobiliza (semana)','Terceiro']
   };
   function pacDataBR(d){ return d?(('0'+d.getDate()).slice(-2)+'/'+('0'+(d.getMonth()+1)).slice(-2)+'/'+d.getFullYear()):''; }
   function pacIsoBR(iso){ return iso?String(iso).slice(8,10)+'/'+String(iso).slice(5,7)+'/'+String(iso).slice(0,4):''; }
@@ -21676,10 +21709,10 @@
     if(!vazio)SERV.forEach(function(s){
       ((s.cfg&&s.cfg.crew)||[]).forEach(function(it){
         var r=recDe[it.resourceId]; if(!r)return;
-        eq.push([s.n,tipoTxt(r),r.n,+it.qtyPerTeam||0,(+it.mob>0)?+it.mob:'',(+it.demob>0)?+it.demob:'']);
+        eq.push([s.n,tipoTxt(r),r.n,+it.qtyPerTeam||0,(+it.mob>0)?+it.mob:'',(+it.demob>0)?+it.demob:'',it.terc?'sim':'']);
       });
     });
-    add('Equipes',eq,[34,12,40,12,10,10]);
+    add('Equipes',eq,[34,12,40,12,10,10,9]);
 
     var em=[PAC_CAB.EquipesMacro];
     if(!vazio)Object.keys(EQUIPE_MACRO).forEach(function(m){
@@ -21687,22 +21720,22 @@
       c.crew.forEach(function(it){
         var r=recDe[it.resourceId]; if(!r)return;
         em.push([macroRotulo(m),macroEhEap(m)?'Macrofluxo':'Macro-grupo',c.ativo?'sim':'não',macroPorEquipe(m)?'sim':'não',
-          tipoTxt(r),r.n,+it.qty||0,(+it.mob>0)?+it.mob:'',(+it.demob>0)?+it.demob:'']);
+          tipoTxt(r),r.n,+it.qty||0,(+it.mob>0)?+it.mob:'',(+it.demob>0)?+it.demob:'',it.terc?'sim':'']);
       });
     });
-    add('EquipesMacro',em,[26,12,7,9,12,40,10,10,10]);
+    add('EquipesMacro',em,[26,12,7,9,12,40,10,10,10,9]);
 
-    var ap=[APOIO_HEADER.concat(['Distribuicao'])];
+    var ap=[APOIO_HEADER.concat(['Distribuicao','Terceiro'])];
     if(!vazio)APOIO.forEach(function(a){
       var crew=(a.cfg&&a.cfg.crew)||[], foi=false;
       crew.forEach(function(it){
         var r=recDe[it.resourceId]; if(!r)return;
         foi=true;
-        ap.push([a.n1||'',a.n2||'',a.n3||'',tipoTxt(r),r.n,+it.qtyPerTeam||0,(+it.mob>0)?+it.mob:'',(+it.demob>0)?+it.demob:'',apoioDistTxt(it)]);
+        ap.push([a.n1||'',a.n2||'',a.n3||'',tipoTxt(r),r.n,+it.qtyPerTeam||0,(+it.mob>0)?+it.mob:'',(+it.demob>0)?+it.demob:'',apoioDistTxt(it),it.terc?'sim':'']);
       });
-      if(!foi)ap.push([a.n1||'',a.n2||'',a.n3||'','','','','','','']);   // o item existe, mesmo sem recurso
+      if(!foi)ap.push([a.n1||'',a.n2||'',a.n3||'','','','','','','','']);   // o item existe, mesmo sem recurso
     });
-    add('Apoio',ap,[22,22,26,12,36,10,10,10,30]);
+    add('Apoio',ap,[22,22,26,12,36,10,10,10,30,9]);
 
     if(!vazio){
       try{
@@ -21907,7 +21940,7 @@
         var aoa=sheetRows(aba('Equipes')); if(aoa.length<2)return;
         var col=pacCols(aoa[0]);
         var cS=col('Servico'), cT=col('Tipo'), cR=col('Recurso'), cQ=col('Quantidade por equipe','Quantidade'),
-            cM=col('Mobiliza (semana)','Mobiliza','Mobilizacao'), cD=col('Desmobiliza (semana)','Desmobiliza','Desmobilizacao');
+            cM=col('Mobiliza (semana)','Mobiliza','Mobilizacao'), cD=col('Desmobiliza (semana)','Desmobiliza','Desmobilizacao'), cTe=col('Terceiro');
         if(cS<0)cS=0; if(cT<0)cT=1; if(cR<0)cR=2; if(cQ<0)cQ=3;
         var toc={}, ordem=[];
         for(var i=1;i<aoa.length;i++){
@@ -21920,6 +21953,7 @@
           var it={resourceId:rec.id,qtyPerTeam:qty};
           var mob=parseInt(r[cM],10), dem=parseInt(r[cD],10);
           if(mob>0)it.mob=mob; if(dem>0)it.demob=dem;
+          if(pacSim(pacTxt(r,cTe),false))it.terc=true;
           toc[s.id].crew=toc[s.id].crew.filter(function(c){ return c.resourceId!==rec.id; }).concat([it]);
           res.equipes++;
         }
@@ -21932,7 +21966,7 @@
         var aoa=sheetRows(aba('EquipesMacro')); if(aoa.length<2)return;
         var col=pacCols(aoa[0]);
         var cN=col('Macro'), cTM=col('TipoMacro','Tipo do macro'), cL=col('Ligado'), cP=col('PorEquipe','Por equipe'),
-            cT=col('Tipo'), cR=col('Recurso'), cQ=col('Quantidade'), cM=col('Mobiliza (semana)','Mobiliza'), cD=col('Desmobiliza (semana)','Desmobiliza');
+            cT=col('Tipo'), cR=col('Recurso'), cQ=col('Quantidade'), cM=col('Mobiliza (semana)','Mobiliza'), cD=col('Desmobiliza (semana)','Desmobiliza'), cTe=col('Terceiro');
         if(cN<0)cN=0;
         var toc={};
         for(var i=1;i<aoa.length;i++){
@@ -21947,6 +21981,7 @@
           var it={resourceId:rec.id,qty:qty};
           var mob=parseInt(r[cM],10), dem=parseInt(r[cD],10);
           if(mob>0)it.mob=mob; if(dem>0)it.demob=dem;
+          if(pacSim(pacTxt(r,cTe),false))it.terc=true;
           c.crew=c.crew.filter(function(x){ return x.resourceId!==rec.id; }).concat([it]);
         }
         if(Object.keys(toc).length){ EQMACRO_DIRTY=true; await saveEquipeMacro(); }
@@ -21955,7 +21990,7 @@
         var aoa=sheetRows(aba('Apoio')); if(aoa.length<2)return;
         var col=pacCols(aoa[0]);
         var c1=col('Nivel 1'), c2=col('Nivel 2'), c3=col('Nivel 3'), cT=col('Tipo'), cR=col('Recurso'), cQ=col('Quantidade'),
-            cM=col('Mobiliza (semana)','Mobiliza'), cD=col('Desmobiliza (semana)','Desmobiliza'), cDi=col('Distribuicao');
+            cM=col('Mobiliza (semana)','Mobiliza'), cD=col('Desmobiliza (semana)','Desmobiliza'), cDi=col('Distribuicao'), cTe=col('Terceiro');
         if(c1<0)c1=0; if(c2<0)c2=1; if(c3<0)c3=2; if(cT<0)cT=3; if(cR<0)cR=4; if(cQ<0)cQ=5;
         var grupos={}, ordem=[];
         for(var i=1;i<aoa.length;i++){
@@ -21971,6 +22006,7 @@
           if(mob>0)it.mob=mob; if(dem>0)it.demob=dem;
           var dl=apoioDistLe(pacTxt(r,cDi));
           if(dl){ it.dist=dl.dist; it.distTipo=dl.distTipo; delete it.mob; delete it.demob; }
+          if(pacSim(pacTxt(r,cTe),false))it.terc=true;
           grupos[k].crew=grupos[k].crew.filter(function(x){ return x.resourceId!==rec.id; }).concat([it]);
           grupos[k].temRec=true;
         }
@@ -27754,14 +27790,14 @@
       return false;
     });
     var linhas=recs.map(function(r){
-      var a=hist.byResource[r.id]||[], P=[],PR=[],TE=[],TO=[];
+      var a=hist.byResource[r.id]||[], aT=(hist.byResourceTerc||{})[r.id]||[], P=[],PT=[],PR=[],TE=[],TO=[];
       for(var i=0;i<tw;i++){
-        P.push(a[semanas[i]-1]||0);
+        P.push(a[semanas[i]-1]||0); PT.push(aT[semanas[i]-1]||0);
         PR.push(realRec(r.id,datas[i],'proprio'));
         TE.push(realRec(r.id,datas[i],'terceiro'));
         TO.push(realRec(r.id,datas[i],'todos'));
       }
-      return {r:r,cat:r.cat||'Sem categoria',P:P,PR:PR,TE:TE,TO:TO,
+      return {r:r,cat:r.cat||'Sem categoria',P:P,PT:PT,PR:PR,TE:TE,TO:TO,
         somaP:P.reduce(function(x,y){return x+y;},0),somaR:TO.reduce(function(x,y){return x+y;},0),
         pico:P.reduce(function(m,v){return Math.max(m,v);},0)};
     });
@@ -28162,6 +28198,8 @@
       return w2;
     }
     gradeSimples('Previsto',function(L){ return L.P; });
+    if(D.linhas.some(function(L){ return L.PT.some(function(v){ return v>0; }); }))
+      gradeSimples('Previsto · terceiro',function(L){ return L.PT; });   // caixa Terceiro do dimensionamento
     gradeSimples('Realizado',function(L){ return L.TO; });
     gradeSimples('Realizado · terceiro',function(L){ return L.TE; });
 
@@ -28849,12 +28887,12 @@
   }
   function exportApoioWorkbook(){
     if(typeof XLSX==='undefined'){alert('Biblioteca de planilha não carregou.');return;}
-    var rows=[APOIO_HEADER.concat(['Distribuicao'])];
+    var rows=[APOIO_HEADER.concat(['Distribuicao','Terceiro'])];
     APOIO.forEach(function(a){
       ((a.cfg&&a.cfg.crew)||[]).forEach(function(item){
         var r=RECURSOS.filter(function(x){ return x.id===item.resourceId; })[0]; if(!r)return;
         rows.push([a.n1||'',a.n2||'',a.n3||'',r.tipo==='funcao'?'Função':'Equipamento',r.n,
-                   item.qtyPerTeam||0,(+item.mob>0)?+item.mob:'',(+item.demob>0)?+item.demob:'',apoioDistTxt(item)]);
+                   item.qtyPerTeam||0,(+item.mob>0)?+item.mob:'',(+item.demob>0)?+item.demob:'',apoioDistTxt(item),item.terc?'sim':'']);
       });
     });
     if(rows.length===1){ alert('Nenhum recurso alocado no apoio ainda.'); return; }
@@ -28875,6 +28913,7 @@
     var cab=(aoa[0]||[]).map(function(x){ return normName(x); });
     var temJanelaCols=cab.some(function(t){ return /MOBILIZ/.test(t); })&&cab.some(function(t){ return /DESMOBILIZ/.test(t); });
     var cDist=cab.findIndex(function(t){ return /DISTRIBUI/.test(t); });   // vem do "Exportar apoio": não editar
+    var cTerc=cab.findIndex(function(t){ return /^TERCEIR/.test(t); });   // sem a coluna, a marca que já existe fica
     var apoByKey={};
     APOIO.forEach(function(a,ai){ apoByKey[apoioChave(a.n1,a.n2,a.n3)]=ai; });
     var recByKey={}; RECURSOS.forEach(function(r){ recByKey[r.tipo+'::'+r.n.trim().toLowerCase()]=r; });
@@ -28934,6 +28973,7 @@
       }
       var dl=cDist>=0?apoioDistLe(row[cDist]):null;
       if(dl){ novo.dist=dl.dist; novo.distTipo=dl.distTipo; delete novo.mob; delete novo.demob; }
+      if(cTerc>=0?pacSim(row[cTerc],false):(anterior&&anterior.terc))novo.terc=true;
       crew.push(novo);
       a.cfg=Object.assign({},a.cfg,{crew:crew});
       APOIO_DIRTY[ai]=true;
@@ -28942,7 +28982,7 @@
     go('cr-hist');
     toast('Importado: '+aplicadas+' alocação(ões) em '+Object.keys(tocados).length+' item(ns) de apoio. Clique em "Salvar alterações" pra confirmar.');
   }
-  var EQUIPES_HEADER=['Servico','Tipo','Recurso','Quantidade por equipe'];
+  var EQUIPES_HEADER=['Servico','Tipo','Recurso','Quantidade por equipe','Terceiro'];
   function downloadEquipesModelo(){
     if(typeof XLSX==='undefined'){alert('Biblioteca de planilha não carregou.');return;}
     var wb=XLSX.utils.book_new();
@@ -28959,7 +28999,7 @@
     SERV.forEach(function(s){
       ((s.cfg&&s.cfg.crew)||[]).forEach(function(item){
         var r=RECURSOS.filter(function(x){return x.id===item.resourceId;})[0]; if(!r)return;
-        rows.push([s.n,r.tipo==='funcao'?'Função':'Equipamento',r.n,item.qtyPerTeam]);
+        rows.push([s.n,r.tipo==='funcao'?'Função':'Equipamento',r.n,item.qtyPerTeam,item.terc?'sim':'']);
       });
     });
     XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet(rows),'Equipes');
@@ -29346,6 +29386,9 @@
 
     if(!confirm('Importar essa planilha de equipes? Para cada serviço mencionado na planilha, a composição da equipe é SUBSTITUÍDA pela da planilha (serviços não mencionados não são tocados).'))return;
     var touchedSi={}, appliedRows=0;
+    /* Coluna Terceiro é opcional: sem ela, recurso que já estava marcado continua marcado. */
+    var cTercE=(aoa[0]||[]).map(normName).findIndex(function(t){ return /^TERCEIR/.test(t); });
+    var tercAntes={}; SERV.forEach(function(s,si){ ((s.cfg&&s.cfg.crew)||[]).forEach(function(c){ if(c.terc)tercAntes[si+'::'+c.resourceId]=true; }); });
     for(var i=0;i<rows.length;i++){
       var row=rows[i].row;
       var si=svcIdxByName[String(row[0]).trim().toLowerCase()];
@@ -29356,7 +29399,9 @@
       var s=SERV[si];
       if(!touchedSi[si]){ s.cfg=Object.assign({},s.cfg,{crew:[]}); touchedSi[si]=true; }
       var crew=s.cfg.crew.filter(function(c){return c.resourceId!==r.id;});
-      crew.push({resourceId:r.id,qtyPerTeam:qty});
+      var novoE={resourceId:r.id,qtyPerTeam:qty};
+      if(cTercE>=0?pacSim(row[cTercE],false):tercAntes[si+'::'+r.id])novoE.terc=true;
+      crew.push(novoE);
       s.cfg=Object.assign({},s.cfg,{crew:crew});
       SVC_DIRTY[si]=true;
       appliedRows++;
