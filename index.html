@@ -9404,11 +9404,40 @@
   /** destino: 'obra' grava o saldo em lote_servico; 'cenario' grava no cenário aberto.
    *  Sem destino, decide pelo estado — é o que o botão do topo usa. Nome do lote e pacote
    *  contratual vão sempre pra obra: não são de cenário. */
+  /** Depois de salvar o saldo: o que vai fazer a pessoa abrir o Tempo-Caminho e achar que
+   *  nada mudou, mesmo com o saldo gravado. São três casos, e nenhum é erro de gravação:
+   *    - o filtro de lotes do topo esconde os lotes alterados;
+   *    - no modo manual, lote × serviço sem bloco desenhado não aparece na matriz;
+   *    - gravou na obra com um cenário aberto: a tela mostra o cenário, que não mudou. */
+  function lotesAvisoPosSalvar(editados,destino){
+    var NL=String.fromCharCode(10), av=[];
+    if(destino==='obra'&&ACTIVE_CENARIO)
+      av.push('O saldo foi gravado NA OBRA. O Tempo-Caminho está mostrando o cenário "'+ACTIVE_CENARIO.nome+'", que continua com o saldo dele — para mudar o cenário, use "Salvar no cenário".');
+    var lis={}; editados.forEach(function(e){ lis[e.li]=true; });
+    var fora=Object.keys(lis).map(Number).filter(function(li){ return !lotInView(li); });
+    if(fora.length)
+      av.push(fora.length+' lote(s) alterado(s) estão FORA do filtro de lotes do topo ("'+((document.getElementById('lotViewName')||{}).textContent||'filtro')+'"): '+
+        fora.slice(0,6).map(function(li){ return LOTS[li]; }).join(', ')+(fora.length>6?'…':'')+
+        '. O Tempo-Caminho só mostra os lotes do filtro — troque para "Todos" para ver.');
+    if(tcManual()){
+      var semBloco=editados.filter(function(e){
+        if(!((QTY[e.li]||[])[e.si]>0))return false;
+        var o=ovrGet(e.li,e.si);
+        return !(o&&o.pinned&&Array.isArray(o.pins)&&o.pins.length);
+      });
+      if(semBloco.length)
+        av.push('O cronograma está no modo MANUAL: '+semBloco.length+' lote × serviço alterado(s) ainda não têm bloco desenhado na matriz ('+
+          semBloco.slice(0,4).map(function(e){ return LOTS[e.li]+' / '+(SERV[e.si]||{}).n; }).join('; ')+(semBloco.length>4?'…':'')+
+          '). No manual só aparece o que foi desenhado — use "Arrumar pendências" ou desenhe esses blocos.');
+    }
+    if(av.length)alert('Saldo salvo.'+NL+NL+av.join(NL+NL));
+  }
   async function saveLotesAll(destino){
     if(!destino)destino=ACTIVE_CENARIO?'cenario':'obra';
     if(destino==='cenario'&&!ACTIVE_CENARIO)destino='obra';
     var nameKeys=Object.keys(LOT_NAME_DIRTY).map(Number), qtyKeys=Object.keys(QTY_DIRTY), pacKeys=Object.keys(LOT_PACOTE_DIRTY).map(Number);
     if(!nameKeys.length&&!qtyKeys.length&&!pacKeys.length)return;
+    var editados=qtyKeys.map(function(k){ var p=k.split('::'); return {li:+p[0],si:+p[1]}; });
     try{
       for(var i=0;i<nameKeys.length;i++){
         var li=nameKeys[i], id=(window._LOTIDS||[])[li]; if(!id)continue;
@@ -9427,13 +9456,16 @@
       if(destino==='cenario'&&qtyKeys.length){
         await saveIntoActiveCenario();   // o saldo entra no snapshot do cenário
         LOT_NAME_DIRTY={}; LOT_PACOTE_DIRTY={};
-        go('cad-lotes'); return;
+        go('cad-lotes');
+        if(!Object.keys(QTY_DIRTY).length)lotesAvisoPosSalvar(editados,'cenario');   // só se gravou
+        return;
       }
       LOT_NAME_DIRTY={}; QTY_DIRTY={}; LOT_PACOTE_DIRTY={};
       go('cad-lotes');
       toast(destino==='obra'&&ACTIVE_CENARIO
         ? 'Saldo gravado NA OBRA — vale pro cronograma ao vivo e pra quem não tem saldo próprio.'
         : 'Lotes e quantidades salvos.');
+      lotesAvisoPosSalvar(editados,destino);
     }catch(e){ alert('Falha ao salvar: '+((e&&e.message)||e)); go('cad-lotes'); }
   }
   async function deleteLoteRow(li){
