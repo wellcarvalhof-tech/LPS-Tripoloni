@@ -7669,6 +7669,60 @@
     var e=(typeof retiEtapaDe==='function')?retiEtapaDe(sv.id):null;
     return !!(e&&e.nome===macroRotulo(m));
   }
+  /* ---------- Item do orçamento ligado a um MACROFLUXO ----------
+   * O vínculo de um item do orçamento (it.svc) pode ser um serviço ou um macrofluxo da EAP
+   * ('eap::TERRAPLENAGEM'). Macrofluxo não tem avanço próprio: ele é repartido entre os serviços
+   * dele pelo ESFORÇO planejado no Tempo-Caminho (semanas × equipes dos lotes em exibição). Assim
+   * o dinheiro do item vai para cada serviço na proporção do trabalho, e o avanço é a média dos
+   * serviços com esse mesmo peso — sem misturar m³ com m. Serviço do macrofluxo que não está no
+   * cronograma não pesa; se nenhum está, todos pesam igual. */
+  var _RATEIO=null;
+  function orcRateio(chave){
+    if(!chave)return [];
+    if(!macroEhEap(chave))return [{id:chave,w:1}];
+    if(!_RATEIO){ _RATEIO={}; setTimeout(function(){ _RATEIO=null; },0); }
+    if(_RATEIO[chave])return _RATEIO[chave];
+    var membros=SERV.filter(function(sv){ return macroTem(chave,sv); });
+    var esf={}, tot=0;
+    if(membros.length){
+      var porIdx={};
+      SERV.forEach(function(sv,si){ if(membros.indexOf(sv)>=0)porIdx[si]=sv.id; });
+      try{
+        buildSchedule().forEach(function(g){
+          var id=porIdx[g.si]; if(id==null||!lotInView(g.li))return;
+          var d=+g.dur||0; if(!(d>0))return;
+          esf[id]=(esf[id]||0)+d; tot+=d;
+        });
+      }catch(e){ tot=0; }
+    }
+    var out=tot>0
+      ? membros.filter(function(m){ return esf[m.id]>0; }).map(function(m){ return {id:m.id,w:esf[m.id]/tot}; })
+      : membros.map(function(m){ return {id:m.id,w:1/membros.length}; });
+    return (_RATEIO[chave]=out);
+  }
+  /** Nome do vínculo para a tela e para o Excel ("Macrofluxo: TERRAPLENAGEM" volta pelo
+   *  mesmo nome na importação). */
+  function orcVinculoNome(k){
+    if(!k)return '';
+    if(macroEhEap(k))return 'Macrofluxo: '+macroRotulo(k);
+    var sv=SERV.filter(function(x){ return x.id===k; })[0];
+    return sv?sv.n:'serviço removido';
+  }
+  /** A distribuição mensal (frações por mês) de um vínculo: a do serviço, ou a mistura dos
+   *  serviços do macrofluxo pelo mesmo peso do rateio. */
+  function orcPctMix(pctDe,k){
+    if(!k)return null;
+    if(!macroEhEap(k))return pctDe[k]||null;
+    var out=null, soma=0;
+    orcRateio(k).forEach(function(r){
+      var p=pctDe[r.id]; if(!p)return;
+      if(!out)out=p.map(function(){ return 0; });
+      for(var i=0;i<p.length;i++)out[i]+=r.w*p[i];
+      soma+=r.w;
+    });
+    if(!out||!(soma>0))return null;
+    return out.map(function(v){ return v/soma; });
+  }
   /** Macro-grupos que existem de fato: os quatro da lista mais qualquer um já gravado nos
    *  serviços (um valor vindo de importação não pode ficar sem onde ser configurado). */
   function macrosEmUso(){
@@ -16729,7 +16783,7 @@
     O.itens.forEach(function(it){
       if(temFilho[it.id]||!it.svc)return;
       var v=orcNum(it[base]); if(!(v>0))return;
-      rs[it.svc]=(rs[it.svc]||0)+v; algum=true;
+      orcRateio(it.svc).forEach(function(r){ rs[r.id]=(rs[r.id]||0)+v*r.w; algum=true; });
     });
     return algum?rs:null;
   }
@@ -17707,8 +17761,10 @@
         if(!n.filhos.length){
           /* Só folha vinculada entra. Folha sem serviço não tem como ter avanço, e contar
            * ela no denominador seguraria a curva do grupo em menos de 100% pra sempre. */
-          var si=svcIdx[n.it.svc];
-          if(si!=null&&n.peso>0){ pesos[si]=(pesos[si]||0)+n.peso; soma+=n.peso; }
+          if(n.peso>0)orcRateio(n.it.svc).forEach(function(r){
+            var si=svcIdx[r.id];
+            if(si!=null){ pesos[si]=(pesos[si]||0)+n.peso*r.w; soma+=n.peso*r.w; }
+          });
           return;
         }
         n.filhos.forEach(anda);
@@ -23667,6 +23723,7 @@
     novo.meses=colMes.map(function(x){ return x.mes; });
     var porSec={}, porChave={}, svcPorNome={};
     SERV.forEach(function(sv){ svcPorNome[chaveNomeServ(sv.n)]=sv.id; });
+    macrosDaEap().forEach(function(nm){ svcPorNome[chaveNomeServ('Macrofluxo: '+nm)]=macroChaveEap(nm); });
     var semServico=[];
     for(var r=alvo.cab+1;r<alvo.aoa.length;r++){
       var lin=alvo.aoa[r]||[];
@@ -24445,10 +24502,21 @@
     var pct=total>0?(100*no.peso/total):0;
     var uni=orcSvcSubarvore(no);
     var selId=temFilho?uni.svc:(it.svc||null);
+    var fluxos=macrosDaEap();
+    var optFluxo=fluxos.map(function(nm){
+      var k=macroChaveEap(nm);
+      return '<option value="'+escAttr(k)+'"'+(selId===k?' selected':'')+'>'+escAttr(nm)+'</option>';
+    }).join('');
+    /* Macrofluxo gravado que saiu da EAP (ou ficou sem serviço): continua na lista, marcado,
+     * em vez de o item aparecer como "—" e o vínculo sumir no próximo salvar. */
+    if(selId&&macroEhEap(selId)&&!fluxos.some(function(nm){ return macroChaveEap(nm)===selId; }))
+      optFluxo+='<option value="'+escAttr(selId)+'" selected>'+escAttr(macroRotulo(selId))+' (sem serviço na EAP)</option>';
     var svcOpts=(temFilho&&uni.misto?'<option value="" selected>— vários —</option>':'<option value=""'+(selId?'':' selected')+'>—</option>')+
+      '<optgroup label="Serviço">'+
       SERV.map(function(sv){
         return '<option value="'+sv.id+'"'+(selId===sv.id?' selected':'')+'>'+escAttr(sv.n)+'</option>';
-      }).join('');
+      }).join('')+'</optgroup>'+
+      (optFluxo?('<optgroup label="Macrofluxo da EAP (avanço pelos serviços dele no Tempo-Caminho)">'+optFluxo+'</optgroup>'):'');
     var html='<tr class="orc-n'+it.nivel+'" data-orcid="'+escAttr(it.id)+'">'+
       '<td style="padding-left:'+(6+(it.nivel-1)*16)+'px;white-space:nowrap">'+
         (temFilho?'<button class="iconbtn" data-orctog="'+escAttr(it.id)+'" style="margin-right:4px">'+(aberto?'▾':'▸')+'</button>':'<span style="display:inline-block;width:22px"></span>')+
@@ -24787,8 +24855,11 @@
       Object.keys(it.pm||{}).forEach(function(m){
         var val=orcNum(it.pm[m]); if(!val)return;
         if(h.meses.indexOf(m)<0)h.meses.push(m);
-        var k=it.svc+'::'+m;
-        h.prev[k]=(orcNum(h.prev[k])||0)+val; n++;
+        orcRateio(it.svc).forEach(function(r){
+          var k=r.id+'::'+m;
+          h.prev[k]=(orcNum(h.prev[k])||0)+val*r.w;
+        });
+        n++;
       });
     });
     h.meses.sort();
@@ -25230,6 +25301,14 @@
   }
   /** Avanço físico acumulado (fração 0..1) de um serviço do app até o fim do mês. */
   function avaAvancoServico(svcId,mes){
+    if(macroEhEap(svcId)){
+      var sV=0, sP=0;
+      orcRateio(svcId).forEach(function(r){
+        var v=avaAvancoServico(r.id,mes); if(v==null)return;
+        sV+=r.w*v; sP+=r.w;
+      });
+      return sP>0?sV/sP:null;
+    }
     var si=-1; SERV.forEach(function(s,i){ if(s.id===svcId)si=i; });
     if(si<0)return null;
     // Filtro de lotes dos DOIS lados: quantidade cadastrada e produção apontada. Filtrar só o
@@ -25285,7 +25364,8 @@
     Object.keys(arv.mapa).forEach(function(k){
       var no=arv.mapa[k];
       if(no.filhos.length)return;
-      if(no.it.svc)rs[no.it.svc]=(rs[no.it.svc]||0)+no.peso;
+      var rt=orcRateio(no.it.svc);
+      if(rt.length)rt.forEach(function(r){ rs[r.id]=(rs[r.id]||0)+no.peso*r.w; });
       else semVinc+=no.peso;
     });
     return {rs:rs,semVinc:semVinc};
@@ -25379,7 +25459,7 @@
       var pm=zeros();
       Object.keys(no.pm||{}).forEach(function(k){ if(idx[k]!=null)pm[idx[k]]+=orcNum(no.pm[k]); });
       if(!no.filhos.length){
-        var pct=pctDe[no.it.svc]||null;
+        var pct=orcPctMix(pctDe,no.it.svc);
         var rs=zeros(), qtd=zeros();
         if(pct)for(var i=0;i<N;i++){ rs[i]=no.peso*pct[i]; qtd[i]=orcNum(no.it.qtd)*pct[i]; }
         return {no:no,folha:true,temCurva:!!pct,rs:rs,qtd:qtd,pm:pm,
@@ -25433,10 +25513,7 @@
     if(avaManualNo(no))return {tipo:'manual',id:null,nome:''};
     var uni=orcSvcSubarvore(no);
     var id=no.filhos.length?uni.svc:(no.it.svc||null);
-    if(id){
-      var sv=SERV.filter(function(s){ return s.id===id; })[0];
-      return {tipo:'servico',id:id,nome:sv?sv.n:'serviço removido'};
-    }
+    if(id)return {tipo:'servico',id:id,nome:orcVinculoNome(id)};
     if(uni.misto)return {tipo:'misto',id:null,nome:'vários serviços'};
     return {tipo:'manual',id:null,nome:''};
   }
@@ -25838,7 +25915,8 @@
       var no=arv.mapa[k];
       if(no.filhos.length)return;
       var c=orcNum(no.it.custo), v=orcNum(no.it.venda);
-      if(no.it.svc){ custo[no.it.svc]=(custo[no.it.svc]||0)+c; venda[no.it.svc]=(venda[no.it.svc]||0)+v; }
+      var rt=orcRateio(no.it.svc);
+      if(rt.length)rt.forEach(function(r){ custo[r.id]=(custo[r.id]||0)+c*r.w; venda[r.id]=(venda[r.id]||0)+v*r.w; });
       else { sem.custo+=c; sem.venda+=v; }
     });
     return {custo:custo,venda:venda,sem:sem};
@@ -26001,7 +26079,7 @@
     var arv=orcArvore(), semVinc=0, out=[];
     function monta(no,nivel){
       if(!no.filhos.length){
-        var pct=pctDe[no.it.svc]||null;
+        var pct=orcPctMix(pctDe,no.it.svc);
         var venda=orcNum(no.it.venda);
         var v=zeros();
         if(pct)for(var i=0;i<N;i++)v[i]=venda*pct[i];
@@ -26390,9 +26468,12 @@
       nCasou++;
       var sid=it.svc||null;
       if(!sid&&x.sub){ sid=porNomeSvc[chaveNomeServ(x.sub)]||null; if(sid)porSubgrupo++; }
-      if(!sid){ semSvc.push(x); return; }
-      var a=porSvc[sid]||(porSvc[sid]={svc:sid,exec:0,contrato:0,itens:0});
-      a.exec+=x.exf; a.contrato+=x.vt; a.itens++;
+      var rt=orcRateio(sid);
+      if(!rt.length){ semSvc.push(x); return; }
+      rt.forEach(function(r){
+        var a=porSvc[r.id]||(porSvc[r.id]={svc:r.id,exec:0,contrato:0,itens:0});
+        a.exec+=x.exf*r.w; a.contrato+=x.vt*r.w; a.itens++;
+      });
     });
     var nSvc=0, execUsado=0, contratoUsado=0;
     Object.keys(porSvc).forEach(function(k){ nSvc++; execUsado+=porSvc[k].exec; contratoUsado+=porSvc[k].contrato; });
@@ -26957,9 +27038,8 @@
       [18,26,12,42,16,11,13,14,12,24]);
     D.linhas.forEach(function(L){
       var it=L.no.it, raiz=D.arv.mapa[it.sec+'|'+String(it.cod).split('.')[0]];
-      var sv=SERV.filter(function(s){ return s.id===it.svc; })[0];
       var r=wsA.addRow([orcSecaoNome(it.sec),raiz?raiz.it.nome:'',it.cod,it.nome,L.no.peso,100*L.w,
-        100*L.pv[D.corte],100*L.ev[D.corte],100*(L.ev[D.corte]-L.pv[D.corte])*L.w,sv?sv.n:'']);
+        100*L.pv[D.corte],100*L.ev[D.corte],100*(L.ev[D.corte]-L.pv[D.corte])*L.w,orcVinculoNome(it.svc)]);
       r.font={size:10};
       r.getCell(5).numFmt='#,##0.00';
       [6,7,8,9].forEach(function(c){ r.getCell(c).numFmt='0.00'; });
