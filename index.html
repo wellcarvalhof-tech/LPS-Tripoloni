@@ -7682,7 +7682,7 @@
     if(!macroEhEap(chave))return [{id:chave,w:1}];
     if(!_RATEIO){ _RATEIO={}; setTimeout(function(){ _RATEIO=null; },0); }
     if(_RATEIO[chave])return _RATEIO[chave];
-    var membros=SERV.filter(function(sv){ return macroTem(chave,sv); });
+    var membros=orcMembrosMacro(chave);
     var esf={}, tot=0;
     if(membros.length){
       var porIdx={};
@@ -7699,6 +7699,50 @@
       ? membros.filter(function(m){ return esf[m.id]>0; }).map(function(m){ return {id:m.id,w:esf[m.id]/tot}; })
       : membros.map(function(m){ return {id:m.id,w:1/membros.length}; });
     return (_RATEIO[chave]=out);
+  }
+  /** O macrofluxo da EAP PADRÃO da construtora em que um serviço mora, pelo nome dele — só
+   *  para o serviço que a EAP desta obra não liga a nenhum item. */
+  function orcMacroPadraoDe(sv){
+    var k=chaveNomeServ(sv&&sv.n), achado='';
+    if(!k)return '';
+    CAT_EAP.forEach(function(g){
+      if(achado)return;
+      g[1].forEach(function(it){ if(!achado&&chaveNomeServ(it[3]||it[0])===k)achado=g[0]; });
+    });
+    return achado;
+  }
+  /** Os serviços de um macrofluxo: os que a EAP da obra põe nele e, para serviço que a EAP não
+   *  liga a nada, o macrofluxo da EAP padrão pelo nome. */
+  function orcMembrosMacro(chave){
+    var nome=macroRotulo(chave);
+    return SERV.filter(function(sv){
+      if(macroTem(chave,sv))return true;
+      var e=(typeof retiEtapaDe==='function')?retiEtapaDe(sv.id):null;
+      return !e&&orcMacroPadraoDe(sv)===nome;
+    });
+  }
+  /** Os macrofluxos que a caixa do orçamento oferece: TODOS os grupos de nível 1 da EAP da obra
+   *  (mesmo sem serviço ligado ainda), mais os da EAP padrão que têm serviço nesta obra. Antes
+   *  só entrava macrofluxo com serviço já ligado na EAP — obra sem essas ligações não via
+   *  macrofluxo nenhum na lista. n = quantos serviços ele tem (0 = não mede avanço ainda). */
+  var _MACFL=null;
+  function orcMacrofluxos(){
+    if(_MACFL)return _MACFL;
+    var vistos={}, out=[];
+    var poe=function(nome){
+      nome=String(nome||'').trim();
+      if(!nome||vistos[nome])return;
+      vistos[nome]=true;
+      out.push({nome:nome,n:orcMembrosMacro(macroChaveEap(nome)).length});
+    };
+    if(EAP&&EAP.itens)EAP.itens.slice().sort(eapOrdena).forEach(function(it){ if(eapNivel(it.cod)===1)poe(it.nome); });
+    macrosDaEap().forEach(poe);
+    CAT_EAP.forEach(function(g){
+      if(vistos[g[0]])return;
+      if(SERV.some(function(sv){ return orcMacroPadraoDe(sv)===g[0]&&!((typeof retiEtapaDe==='function')&&retiEtapaDe(sv.id)); }))poe(g[0]);
+    });
+    _MACFL=out; setTimeout(function(){ _MACFL=null; },0);   // vale durante um desenho da tela
+    return out;
   }
   /** Nome do vínculo para a tela e para o Excel ("Macrofluxo: TERRAPLENAGEM" volta pelo
    *  mesmo nome na importação). */
@@ -23723,7 +23767,7 @@
     novo.meses=colMes.map(function(x){ return x.mes; });
     var porSec={}, porChave={}, svcPorNome={};
     SERV.forEach(function(sv){ svcPorNome[chaveNomeServ(sv.n)]=sv.id; });
-    macrosDaEap().forEach(function(nm){ svcPorNome[chaveNomeServ('Macrofluxo: '+nm)]=macroChaveEap(nm); });
+    orcMacrofluxos().forEach(function(f){ svcPorNome[chaveNomeServ('Macrofluxo: '+f.nome)]=macroChaveEap(f.nome); });
     var semServico=[];
     for(var r=alvo.cab+1;r<alvo.aoa.length;r++){
       var lin=alvo.aoa[r]||[];
@@ -24502,14 +24546,15 @@
     var pct=total>0?(100*no.peso/total):0;
     var uni=orcSvcSubarvore(no);
     var selId=temFilho?uni.svc:(it.svc||null);
-    var fluxos=macrosDaEap();
-    var optFluxo=fluxos.map(function(nm){
-      var k=macroChaveEap(nm);
-      return '<option value="'+escAttr(k)+'"'+(selId===k?' selected':'')+'>'+escAttr(nm)+'</option>';
+    var fluxos=orcMacrofluxos();
+    var optFluxo=fluxos.map(function(f){
+      var k=macroChaveEap(f.nome);
+      return '<option value="'+escAttr(k)+'"'+(selId===k?' selected':'')+'>'+escAttr(f.nome)+
+        (f.n?'':' (nenhum serviço ligado)')+'</option>';
     }).join('');
     /* Macrofluxo gravado que saiu da EAP (ou ficou sem serviço): continua na lista, marcado,
      * em vez de o item aparecer como "—" e o vínculo sumir no próximo salvar. */
-    if(selId&&macroEhEap(selId)&&!fluxos.some(function(nm){ return macroChaveEap(nm)===selId; }))
+    if(selId&&macroEhEap(selId)&&!fluxos.some(function(f){ return macroChaveEap(f.nome)===selId; }))
       optFluxo+='<option value="'+escAttr(selId)+'" selected>'+escAttr(macroRotulo(selId))+' (sem serviço na EAP)</option>';
     var svcOpts=(temFilho&&uni.misto?'<option value="" selected>— vários —</option>':'<option value=""'+(selId?'':' selected')+'>—</option>')+
       '<optgroup label="Serviço">'+
@@ -34850,7 +34895,8 @@
 
 
 
-  (async function boot(){
+    var _reti0=retiEtapaDe;
+(async function boot(){
     if(!SB){ showAuth(); return; }
     /* Voltando do link de "Esqueci minha senha": entra com o token do link e pede a senha
      * nova antes de abrir o sistema. Link vencido ou já usado volta com erro no endereço. */
