@@ -8013,6 +8013,249 @@
     return {ini:Math.max(1,mob),fim:Math.min(tw,dem)};
   }
   function temJanela(item){ return !!(item&&((+item.mob>0)||(+item.demob>0))); }
+  /* ---------- Distribuição do apoio mês a mês / semana a semana ----------
+   * Um recurso do apoio pode ter, no lugar de quantidade fixa com janela, a quantidade de CADA
+   * mês (distTipo 'mes', dist {'2026-05':3,...}) ou de CADA semana (distTipo 'semana', dist
+   * {'2026-05-04':3,...}, chave = segunda-feira). Vem de "Importar distribuição". qtyPerTeam
+   * fica com o PICO, pra quem só lê "quantidade" (tabelas de composição, resumos).
+   * Semana entra no mês em que cai a quinta-feira dela (a mesma regra da semana ISO): a semana
+   * de 29/jun a 05/jul conta como julho. */
+  function apoioTemDist(item){ return !!(item&&item.dist&&typeof item.dist==='object'&&Object.keys(item.dist).length); }
+  function apoioP2(n){ return ('0'+n).slice(-2); }
+  function apoioDataLocal(d){ return d.getFullYear()+'-'+apoioP2(d.getMonth()+1)+'-'+apoioP2(d.getDate()); }
+  function apoioSegundaLocal(iso){
+    var d=new Date(iso+'T00:00:00'); d.setDate(d.getDate()-((d.getDay()+6)%7));
+    return apoioDataLocal(d);
+  }
+  /** O período (mês 'AAAA-MM' ou segunda 'AAAA-MM-DD') da semana de calendário w do histograma. */
+  function apoioChavePer(w,tipo){
+    var d=calWeekDate(w);
+    if(tipo==='semana')return apoioDataLocal(d);
+    d.setDate(d.getDate()+3);
+    return apoioDataLocal(d).slice(0,7);
+  }
+  /** Quantidade semana a semana (1..tw) de um recurso com distribuição. */
+  function apoioSerieDist(item,tw){
+    var tipo=item.distTipo==='semana'?'semana':'mes', out=[];
+    for(var w=1;w<=tw;w++)out.push(Math.max(0,+item.dist[apoioChavePer(w,tipo)]||0));
+    return out;
+  }
+  /** Quantidade semana a semana de QUALQUER recurso do apoio: distribuição, ou fixa na janela. */
+  function apoioSerieItem(item,tw){
+    if(apoioTemDist(item))return apoioSerieDist(item,tw);
+    var j=janelaItem(item,tw), q=+item.qtyPerTeam||0, out=[];
+    for(var w=1;w<=tw;w++)out.push((w>=j.ini&&w<=j.fim)?q:0);
+    return out;
+  }
+  function apoioRotPer(k,tipo){
+    return tipo==='semana'?rotSem(new Date(k+'T00:00:00')):orcMesLabel(k);
+  }
+  function apoioDistResumo(item){
+    var tipo=item.distTipo==='semana'?'semana':'mes';
+    var ks=Object.keys(item.dist).filter(function(k){ return +item.dist[k]>0; }).sort();
+    if(!ks.length)return 'Distribuição importada, sem quantidade';
+    var pk=0; ks.forEach(function(k){ pk=Math.max(pk,+item.dist[k]); });
+    return '📅 Distribuição '+(tipo==='semana'?'semanal':'mensal')+' · pico '+fmtBR(pk)+' · '+
+      apoioRotPer(ks[0],tipo)+(ks.length>1?(' → '+apoioRotPer(ks[ks.length-1],tipo)):'')+
+      ' · '+ks.length+(tipo==='semana'?(ks.length>1?' semanas':' semana'):(ks.length>1?' meses':' mês'));
+  }
+  /** A distribuição em texto, pra ir e voltar nas planilhas de exportação. */
+  function apoioDistTxt(item){
+    return apoioTemDist(item)?JSON.stringify({tipo:item.distTipo==='semana'?'semana':'mes',v:item.dist}):'';
+  }
+  function apoioDistLe(txt){
+    var t=String(txt==null?'':txt).trim(); if(!t||t.charAt(0)!=='{')return null;
+    try{
+      var o=JSON.parse(t), v={}, n=0;
+      Object.keys((o&&o.v)||{}).forEach(function(k){
+        var q=+o.v[k];
+        if(q>0&&/^\d{4}-\d{2}(-\d{2})?$/.test(k)){ v[k]=q; n++; }
+      });
+      return n?{distTipo:o.tipo==='semana'?'semana':'mes',dist:v}:null;
+    }catch(e){ return null; }
+  }
+  var APO_MES={JAN:1,FEV:2,FEB:2,MAR:3,ABR:4,APR:4,MAI:5,MAY:5,JUN:6,JUL:7,AGO:8,AUG:8,SET:9,SEP:9,OUT:10,OCT:10,NOV:11,DEZ:12,DEC:12};
+  /** Lê o cabeçalho de uma coluna de período da planilha de distribuição:
+   *  {tipo:'mes',k:'2026-05'} | {tipo:'semana',k:'2026-05-04'} | {tipo:'data',iso} | null.
+   *  'data' é data solta (célula de data, 04/05/2026): decide-se depois, olhando todas as
+   *  colunas, se é mês (todas no dia 1 e um mês entre elas) ou semana. */
+  function apoioLePeriodo(h){
+    if(h==null||h==='')return null;
+    var ano=function(a){ a=+a; return a<100?2000+a:a; };
+    var mes=function(a,m){ m=+m; return (m>=1&&m<=12&&ano(a)>1990)?{tipo:'mes',k:ano(a)+'-'+apoioP2(m)}:null; };
+    if(h instanceof Date)return {tipo:'data',iso:apoioDataLocal(h)};
+    if(typeof h==='number')return (h>20000&&h<80000)?{tipo:'data',iso:excelDateToIso(h)}:null;
+    var t=normName(h), m;
+    if((m=/^(\d{4})-(\d{1,2})-(\d{1,2})/.exec(t)))return {tipo:'data',iso:m[1]+'-'+apoioP2(+m[2])+'-'+apoioP2(+m[3])};
+    if((m=/^(\d{1,2})\/(\d{1,2})\/(\d{2}|\d{4})$/.exec(t)))return {tipo:'data',iso:ano(m[3])+'-'+apoioP2(+m[2])+'-'+apoioP2(+m[1])};
+    if((m=/^(\d{4})-(\d{1,2})$/.exec(t)))return mes(m[1],m[2]);
+    if((m=/^(\d{1,2})[\/\-.](\d{4})$/.exec(t)))return mes(m[2],m[1]);
+    if((m=/^([A-Z]{3})[A-Z]*[\/\-. ]*(?:DE )?(\d{2}|\d{4})$/.exec(t))&&APO_MES[m[1]])return mes(m[2],APO_MES[m[1]]);
+    if((m=/^S(?:EM(?:ANA)?)?\.? ?(\d{1,2})[\-\/ ](\d{2}|\d{4})$/.exec(t))){   // S19-26: semana ISO 19 de 2026
+      var j4=new Date(ano(m[2]),0,4); j4.setDate(j4.getDate()-((j4.getDay()+6)%7)+7*(+m[1]-1));
+      return (+m[1]>=1&&+m[1]<=53)?{tipo:'semana',k:apoioDataLocal(j4)}:null;
+    }
+    if((m=/^SEM(?:ANA)? ?(\d{1,3})$/.exec(t))&&+m[1]>=1)return {tipo:'semana',k:apoioDataLocal(calWeekDate(+m[1]))};   // semana N da obra
+    return null;
+  }
+  function downloadApoioDistModelo(){
+    if(typeof XLSX==='undefined'){alert('Biblioteca de planilha não carregou.');return;}
+    var tipo=window._apoioDistPer==='semana'?'semana':'mes';
+    var tw=1; try{ tw=activeTeamsByWeek().tw||1; }catch(e){}
+    var pers=[], idx={}, perDaSem=[];
+    for(var w=1;w<=tw;w++){
+      var k=apoioChavePer(w,tipo);
+      if(idx[k]==null){ idx[k]=pers.length; pers.push(k); }
+      perDaSem.push(idx[k]);
+    }
+    var rot=function(k){ var p=k.split('-'); return tipo==='semana'?(p[2]+'/'+p[1]+'/'+p[0]):(p[1]+'/'+p[0]); };
+    var rows=[['Nivel 1','Nivel 2','Nivel 3','Tipo','Recurso'].concat(pers.map(rot))];
+    APOIO.forEach(function(a){
+      ((a.cfg&&a.cfg.crew)||[]).forEach(function(item){
+        var r=RECURSOS.filter(function(x){ return x.id===item.resourceId; })[0]; if(!r)return;
+        var se=apoioSerieItem(item,tw), v=pers.map(function(){ return 0; });
+        se.forEach(function(q,i){ v[perDaSem[i]]=Math.max(v[perDaSem[i]],q); });   // o período leva o pico das semanas dele
+        rows.push([a.n1||'',a.n2||'',a.n3||'',r.tipo==='funcao'?'Função':'Equipamento',r.n].concat(v.map(function(q){ return q||''; })));
+      });
+    });
+    if(rows.length===1){
+      var a0=APOIO[window._histApoioSel||0]||APOIO[0]||{n1:'Escritório de obra',n2:'Engenharia',n3:'Planejamento'};
+      rows.push([a0.n1||'',a0.n2||'',a0.n3||'','Função','Engenheiro de planejamento'].concat(pers.map(function(){ return 1; })));
+    }
+    var guia=[['Como preencher'],[''],
+      ['Uma linha por recurso de cada item de apoio. Nível 1/2/3 iguais aos de Apoio Administrativo; Tipo = Função ou Equipamento; Recurso = nome igual ao do catálogo.'],
+      ['Uma coluna por '+(tipo==='semana'?'semana (a data da segunda-feira, dd/mm/aaaa)':'mês (mm/aaaa)')+'. A célula é a quantidade mobilizada naquele período. Em branco = 0.'],
+      ['Também vale montar a planilha por '+(tipo==='semana'?'mês (colunas mm/aaaa ou mai/26)':'semana (colunas com a data da segunda-feira)')+': o app reconhece pelo cabeçalho.'],
+      ['Sem as colunas de Nível, tudo vai para o item de apoio que estiver selecionado na tela.'],
+      ['Recurso citado passa a seguir a planilha; recurso que não aparece fica como está. Linha toda zerada retira o recurso do item.'],
+      ['Já preenchido com a alocação atual da obra'+(tipo==='mes'?' (o mês leva o maior valor das semanas dele)':'')+'.']];
+    var wb=XLSX.utils.book_new();
+    var ws=XLSX.utils.aoa_to_sheet(rows);
+    ws['!cols']=[{wch:22},{wch:22},{wch:24},{wch:12},{wch:30}].concat(pers.map(function(){ return {wch:tipo==='semana'?11:9}; }));
+    XLSX.utils.book_append_sheet(wb,ws,'Distribuicao');
+    XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet(guia),'Como preencher');
+    XLSX.writeFile(wb,'modelo-apoio-distribuicao-'+(tipo==='semana'?'semanal':'mensal')+'.xlsx');
+    toast('Modelo exportado.');
+  }
+  function importApoioDistWorkbook(wb){
+    if(!selectedObra){alert('Abra uma obra antes de importar.');return;}
+    if(isReadOnly()){ toast('Seu perfil é só de visualização.'); return; }
+    var NL=String.fromCharCode(10);
+    /* A aba: a que se chama "Distribuição", senão a primeira com cabeçalho que tenha "Recurso"
+     * e pelo menos uma coluna de período. */
+    var nomes=(wb.SheetNames||[]).slice().sort(function(a,b){
+      return (/DISTRIBU/.test(normName(b))?1:0)-(/DISTRIBU/.test(normName(a))?1:0); });
+    var T=null;
+    nomes.some(function(sn){
+      var aoa=sheetRows(wb.Sheets[sn]);
+      for(var i=0;i<Math.min(aoa.length,20);i++){
+        var cab=aoa[i]||[], cR=-1;
+        for(var c=0;c<cab.length;c++)if(normName(cab[c])==='RECURSO')cR=c;
+        if(cR<0)continue;
+        var per=[];
+        for(var c2=0;c2<cab.length;c2++){ if(c2===cR)continue; var p=apoioLePeriodo(cab[c2]); if(p)per.push({c:c2,p:p}); }
+        if(per.length){ T={aba:sn,aoa:aoa,lin:i,cab:cab.map(normName),cR:cR,per:per}; return true; }
+      }
+      return false;
+    });
+    if(!T){
+      alert('Não achei a tabela de distribuição nesta planilha.'+NL+NL+
+        'Ela precisa de uma linha de cabeçalho com a coluna "Recurso" e uma coluna por mês (ex.: 05/2026, mai/26) '+
+        'ou por semana (a data da segunda-feira, ex.: 04/05/2026). Baixe o "Modelo distribuição" pra ver o formato.');
+      return;
+    }
+    /* Data solta: mês se todas caem no dia 1 com um mês entre elas; senão, semana. */
+    var datas=T.per.filter(function(x){ return x.p.tipo==='data'; });
+    if(datas.length){
+      var isos=datas.map(function(x){ return x.p.iso; }).sort(), gap=1e9;
+      for(var g=1;g<isos.length;g++)gap=Math.min(gap,(new Date(isos[g])-new Date(isos[g-1]))/864e5);
+      var comoMes=datas.every(function(x){ return x.p.iso.slice(8)==='01'; })&&(isos.length===1||gap>=28);
+      datas.forEach(function(x){
+        x.p=comoMes?{tipo:'mes',k:x.p.iso.slice(0,7)}:{tipo:'semana',k:apoioSegundaLocal(x.p.iso)};
+      });
+    }
+    var tipos={}; T.per.forEach(function(x){ tipos[x.p.tipo]=true; });
+    if(tipos.mes&&tipos.semana){
+      alert('A planilha mistura colunas de mês e de semana. Use só um dos dois: uma coluna por mês (05/2026) ou uma por semana (data da segunda-feira). Nada foi importado.');
+      return;
+    }
+    var tipo=tipos.semana?'semana':'mes', vistoK={}, dup=[];
+    T.per.forEach(function(x){ if(vistoK[x.p.k])dup.push(apoioRotPer(x.p.k,tipo)); vistoK[x.p.k]=true; });
+    if(dup.length){
+      alert('Duas colunas da planilha são o mesmo '+(tipo==='semana'?'período (semana)':'mês')+': '+dup.join(', ')+'. Nada foi importado.');
+      return;
+    }
+    var col=function(re){ for(var i=0;i<T.cab.length;i++)if(re.test(T.cab[i]))return i; return -1; };
+    var c1=col(/^NIVEL ?1$/), c2=col(/^NIVEL ?2$/), c3=col(/^NIVEL ?3$/), cT=col(/^TIPO/);
+    var temNiv=c1>=0||c2>=0||c3>=0;
+    var apoSel=window._histApoioSel==null?(APOIO.length?0:null):window._histApoioSel;
+    if(!temNiv&&(apoSel==null||!APOIO[apoSel])){ alert('A planilha não tem as colunas Nível 1/2/3 e não há item de apoio selecionado na tela.'); return; }
+    var apoByKey={}; APOIO.forEach(function(a,ai){ apoByKey[apoioChave(a.n1,a.n2,a.n3)]=ai; });
+    var txt=function(r,c){ return (c<0||!r||r[c]==null)?'':String(r[c]).trim(); };
+    var alvo={}, ordem=[], probA=[], probR=[], vistoA={}, vistoR={}, ultimo=null;
+    for(var li=T.lin+1;li<T.aoa.length;li++){
+      var r=T.aoa[li]||[], nomeR=txt(r,T.cR), linha=li+1;
+      if(!nomeR||/^TOTAL/.test(normName(nomeR)))continue;
+      var ai;
+      if(temNiv){
+        var n1=txt(r,c1), n2=txt(r,c2), n3=txt(r,c3);
+        if(!n1&&!n2&&!n3)ai=ultimo;                         // célula mesclada: segue o item de cima
+        else{
+          var k=apoioChave(n1,n2,n3); ai=apoByKey[k];
+          if(ai==null&&!vistoA[k]){ vistoA[k]=true; probA.push('Linha '+linha+': "'+[n1,n2,n3].filter(Boolean).join(' › ')+'"'); }
+        }
+        ultimo=ai;
+        if(ai==null)continue;
+      }else ai=apoSel;
+      var tp=txt(r,cT), rec=null, nk=nomeR.toLowerCase();
+      var cands=RECURSOS.filter(function(x){ return x.n.trim().toLowerCase()===nk; });
+      if(tp){ var tt=tp.toLowerCase().indexOf('eq')===0?'equipamento':'funcao'; cands=cands.filter(function(x){ return x.tipo===tt; }); }
+      if(cands.length===1)rec=cands[0];
+      else if(!vistoR[nk]){
+        vistoR[nk]=true;
+        probR.push('Linha '+linha+': "'+nomeR+'"'+(cands.length?' existe como função e como equipamento — preencha a coluna Tipo':' não está no catálogo de Funções/Equipamentos'));
+      }
+      if(!rec)continue;
+      if(!alvo[ai]){ alvo[ai]={}; }
+      var d=alvo[ai][rec.id];
+      if(!d){ d=alvo[ai][rec.id]={}; ordem.push(ai+'|'+rec.id); }
+      T.per.forEach(function(x){ var q=numPlanilha(r[x.c]); if(q>0)d[x.p.k]=(d[x.p.k]||0)+q; });   // linha repetida soma
+    }
+    if(probA.length||probR.length){
+      var msg='A planilha tem nomes que não batem com o cadastro desta obra (o nome precisa ser igual, sem contar maiúsculas). Nada foi importado.'+NL;
+      if(probA.length)msg+=NL+'ITENS DE APOIO não encontrados:'+NL+probA.slice(0,15).join(NL)+(probA.length>15?NL+'…e mais '+(probA.length-15):'')+NL;
+      if(probR.length)msg+=NL+'RECURSOS com problema:'+NL+probR.slice(0,15).join(NL)+(probR.length>15?NL+'…e mais '+(probR.length-15):'');
+      alert(msg); return;
+    }
+    if(!ordem.length){ alert('Nenhuma linha com recurso na planilha.'); return; }
+    var tw=1; try{ tw=activeTeamsByWeek().tw||1; }catch(e){}
+    var noHoriz={}; for(var w=1;w<=tw;w++)noHoriz[apoioChavePer(w,tipo)]=true;
+    var fora={}, zerados=0, itens={};
+    ordem.forEach(function(x){
+      var p=x.split('|'), d=alvo[p[0]][p[1]]; itens[p[0]]=true;
+      var ks=Object.keys(d); if(!ks.length)zerados++;
+      ks.forEach(function(k){ if(!noHoriz[k])fora[k]=true; });
+    });
+    var ksPer=T.per.map(function(x){ return x.p.k; }).sort();
+    var foraL=Object.keys(fora).sort();
+    if(!confirm('Importar a distribuição '+(tipo==='semana'?'SEMANAL':'MENSAL')+' do apoio?'+NL+NL+
+      'Aba "'+T.aba+'": '+ksPer.length+(tipo==='semana'?' semana(s)':' mês(es)')+', de '+apoioRotPer(ksPer[0],tipo)+' a '+apoioRotPer(ksPer[ksPer.length-1],tipo)+'.'+NL+
+      ordem.length+' recurso(s) em '+Object.keys(itens).length+' item(ns) de apoio'+(temNiv?'':' (todos no item selecionado na tela)')+'.'+NL+NL+
+      'Cada recurso citado passa a seguir a quantidade de cada '+(tipo==='semana'?'semana':'mês')+' da planilha, no lugar da quantidade fixa e da janela. Recurso não citado não muda.'+
+      (zerados?NL+NL+zerados+' recurso(s) com a linha toda zerada saem do item.':'')+
+      (foraL.length?NL+NL+'Atenção: '+foraL.length+' período(s) com quantidade ficam fora do horizonte do cronograma ('+foraL.slice(0,6).map(function(k){ return apoioRotPer(k,tipo); }).join(', ')+(foraL.length>6?'…':'')+') — ficam guardados, mas não aparecem no histograma enquanto o cronograma não chegar lá.':'')))return;
+    Object.keys(alvo).forEach(function(ai){
+      var a=APOIO[ai], crew=((a.cfg&&a.cfg.crew)||[]).filter(function(c){ return !alvo[ai][c.resourceId]; });
+      Object.keys(alvo[ai]).forEach(function(rid){
+        var d=alvo[ai][rid], pk=0; Object.keys(d).forEach(function(k){ pk=Math.max(pk,d[k]); });
+        if(pk>0)crew.push({resourceId:rid,qtyPerTeam:pk,distTipo:tipo,dist:d});
+      });
+      a.cfg=Object.assign({},a.cfg,{crew:crew});
+      APOIO_DIRTY[ai]=true;
+    });
+    go('cr-hist');
+    toast('Distribuição importada: '+ordem.length+' recurso(s) em '+Object.keys(itens).length+' item(ns) de apoio. Clique em "Salvar alterações" pra confirmar.');
+  }
   /** Rótulo curto da janela, pra tabela e para o aviso. */
   function janelaTxt(item){
     if(!temJanela(item))return '';
@@ -8150,12 +8393,14 @@
       });
       realizado[key]=zeros();
     });
-    var arrApoio=zeros(); previstoRes.apoio={}; realizadoRes.apoio={};
+    var arrApoio=zeros(), serieApo={}; previstoRes.apoio={}; realizadoRes.apoio={};
     APOIO.forEach(function(a){
       ((a.cfg&&a.cfg.crew)||[]).filter(crewMatch).forEach(function(item){
         var pr=previstoRes.apoio[item.resourceId]||(previstoRes.apoio[item.resourceId]=zeros());
         if(!realizadoRes.apoio[item.resourceId])realizadoRes.apoio[item.resourceId]=zeros();
-        for(var w4=0;w4<tw;w4++){ arrApoio[w4]+=(item.qtyPerTeam||0); pr[w4]+=(item.qtyPerTeam||0); }
+        var se=apoioTemDist(item)?apoioSerieDist(item,tw):null;   // distribuição importada: semana a semana
+        if(se)serieApo[a.id+'::'+item.resourceId]=se;
+        for(var w4=0;w4<tw;w4++){ var q4=se?se[w4]:(item.qtyPerTeam||0); arrApoio[w4]+=q4; pr[w4]+=q4; }
       });
     });
     previsto.apoio=arrApoio;
@@ -8181,7 +8426,7 @@
         var apoioP=0;
         APOIO.forEach(function(a){
           var item=((a.cfg&&a.cfg.crew)||[]).filter(crewMatch).filter(function(c){return c.resourceId===r.id;})[0];
-          if(item)apoioP+=item.qtyPerTeam||0;
+          if(item){ var se5=serieApo[a.id+'::'+item.resourceId]; apoioP+=se5?(se5[w-1]||0):(item.qtyPerTeam||0); }
         });
         if(apoioP>0){shares.push({key:'apoio',p:apoioP}); totalPrev+=apoioP;}
         if(totalPrev<=0){ realizado.semprev[w-1]+=rv; if(!realizadoRes.semprev[r.id]){realizadoRes.semprev[r.id]=zeros();previstoRes.semprev[r.id]=zeros();} realizadoRes.semprev[r.id][w-1]+=rv; return; }
@@ -8881,6 +9126,10 @@
     var apoCrew=apo?((apo.cfg&&apo.cfg.crew)||[]):[];
     var apoCrewRows=apoCrew.map(function(item){
       var r=RECURSOS.filter(function(x){return x.id===item.resourceId;})[0]; if(!r)return '';
+      if(apoioTemDist(item))return '<tr><td>'+r.n+'</td><td class="note">'+(r.tipo==='funcao'?'Função':'Equipamento')+'</td>'+
+        '<td colspan="3" style="white-space:normal"><span class="note" style="margin:0">'+escAttr(apoioDistResumo(item))+'</span>'+
+        '<button class="btn" data-apoiodistfixa="'+r.id+'" style="margin-left:10px;padding:2px 8px" title="Troca a distribuição importada por uma quantidade fixa (o pico), com janela de mobilização">Usar quantidade fixa</button></td>'+
+        '<td><button class="iconbtn" data-apoiocrewdel="'+r.id+'">✕</button></td></tr>';
       return '<tr><td>'+r.n+'</td><td class="note">'+(r.tipo==='funcao'?'Função':'Equipamento')+'</td>'+
         '<td><input class="einp" type="number" step="0.5" min="0" data-apoiocrewres="'+r.id+'" value="'+(item.qtyPerTeam||0)+'" style="width:80px"></td>'+
         janelaTds('apoiocrewjan',r.id,item,(hist.tw||1))+
@@ -8916,12 +9165,20 @@
       '<button class="btn" id="gotoApoio">Cadastrar itens →</button>'+
       '<button class="btn" id="apoioModelo">Modelo apoio</button>'+
       '<button class="btn" id="apoioImportar">↥ Importar apoio</button>'+
-      '<button class="btn" id="apoioExportar">↧ Exportar apoio</button>',
+      '<button class="btn" id="apoioExportar">↧ Exportar apoio</button>'+
+      '<span style="display:inline-flex;gap:6px;align-items:center;margin-left:6px;padding-left:10px;border-left:1px solid var(--line)">'+
+        '<select class="esel" id="apoioDistPer" title="Período do modelo de distribuição">'+
+          '<option value="mes"'+(window._apoioDistPer==='semana'?'':' selected')+'>Mensal</option>'+
+          '<option value="semana"'+(window._apoioDistPer==='semana'?' selected':'')+'>Semanal</option></select>'+
+        '<button class="btn" id="apoioDistModelo" title="Planilha com uma coluna por mês (ou semana) do cronograma, já preenchida com a alocação atual">Modelo distribuição</button>'+
+        '<button class="btn" id="apoioDistImportar" title="Importa a quantidade de cada recurso mês a mês ou semana a semana">↥ Importar distribuição</button>'+
+      '</span>',
       (!APOIO.length?'<div class="note">Nenhum item cadastrado ainda em Apoio Administrativo. Clique em "Cadastrar itens" pra adicionar (manualmente ou importando uma planilha).</div>':
         '<div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:10px">'+apoioSelHtml+'</div>'+
         (!apoCrew.length?'<div class="note">Nenhum recurso alocado neste item ainda. Busque abaixo pra adicionar.</div>':
-          '<div class="tbl-wrap"><table class="edtbl"><thead><tr><th>Recurso</th><th>Tipo</th><th>Quantidade</th><th></th></tr></thead><tbody>'+apoCrewRows+'</tbody></table></div>')
-        +addApoioCrewCtl)
+          '<div class="tbl-wrap"><table class="edtbl"><thead><tr><th>Recurso</th><th>Tipo</th><th>Quantidade</th>'+JANELA_TH+'<th></th></tr></thead><tbody>'+apoCrewRows+'</tbody></table></div>')
+        +addApoioCrewCtl+
+        '<div class="note" style="margin-top:8px">Quantidade que muda ao longo da obra? Escolha <b>Mensal</b> ou <b>Semanal</b>, baixe o <b>Modelo distribuição</b> (já vem com a alocação atual), ajuste as quantidades de cada período e use <b>Importar distribuição</b>.</div>')
     );
 
     // Resumo curto na linha (nº de recursos da equipe); ao expandir, sub-linha com a tabela de composição.
@@ -16704,6 +16961,31 @@
             .catch(function(err){ alert('Falha ao ler o arquivo: '+((err&&err.message)||err)); });
         });
       });
+      var distPer=document.getElementById('apoioDistPer');
+      if(distPer)distPer.addEventListener('change',function(){ window._apoioDistPer=distPer.value; });
+      var distMod=document.getElementById('apoioDistModelo');
+      if(distMod)distMod.addEventListener('click',downloadApoioDistModelo);
+      var distImp=document.getElementById('apoioDistImportar');
+      if(distImp)distImp.addEventListener('click',function(){
+        pickExcelFile(function(file){
+          readWorkbookFile(file).then(importApoioDistWorkbook)
+            .catch(function(err){ alert('Falha ao ler o arquivo: '+((err&&err.message)||err)); });
+        });
+      });
+      document.querySelectorAll('[data-apoiodistfixa]').forEach(function(b){
+        b.addEventListener('click',function(){
+          var apoSel=window._histApoioSel==null?(APOIO.length?0:null):window._histApoioSel;
+          var a=APOIO[apoSel]; if(!a)return;
+          var rid=b.getAttribute('data-apoiodistfixa');
+          if(!confirm('Trocar a distribuição importada deste recurso por uma quantidade fixa (o pico, valendo a obra inteira)?\n\nA distribuição mês a mês se perde — dá pra importar de novo depois.'))return;
+          var crew=((a.cfg&&a.cfg.crew)||[]).map(function(c){
+            return c.resourceId===rid?{resourceId:rid,qtyPerTeam:+c.qtyPerTeam||0}:c;
+          });
+          a.cfg=Object.assign({},a.cfg,{crew:crew});
+          APOIO_DIRTY[apoSel]=true;
+          go('cr-hist');
+        });
+      });
       var apoioSelEl=document.getElementById('histApoioSel');
       if(apoioSelEl)apoioSelEl.addEventListener('change',function(){window._histApoioSel=+apoioSelEl.value; go('cr-hist');});
       document.querySelectorAll('[data-apoiocrewres]').forEach(function(inp){
@@ -20756,21 +21038,37 @@
       }
     });
     if(apoIni<0){ apoIni=0; apoFim=tw-1; }   // sem serviço nenhum: não há janela pra cortar
-    var totalByApoio={}, totalByApoioResource={}, grandTotalIndireto=0, janelaApoio={};
+    var totalByApoio={}, totalByApoioResource={}, grandTotalIndireto=0, janelaApoio={}, serieApoio={};
     APOIO.forEach(function(a){
       var crew=(a.cfg&&a.cfg.crew)||[], apoTotal=0, perRes={};
       crew.forEach(function(item){
         if(!byResource[item.resourceId])return;
+        var arr=byResource[item.resourceId], arrI=byResourceIndireto[item.resourceId];
+        var kj=a.id+'::'+item.resourceId;
+        if(apoioTemDist(item)){
+          /* Distribuição importada mês a mês / semana a semana: a planilha já diz quando e
+           * quanto, então não passa pelo corte do intervalo dos lotes nem pela janela. */
+          var serie=apoioSerieDist(item,tw), pk=0, dd=0, aa=0;
+          for(var i2=1;i2<=tw&&i2<=arr.length;i2++){
+            var v2=serie[i2-1]; if(!(v2>0))continue;
+            arr[i2-1]+=v2; arrI[i2-1]+=v2; if(!dd)dd=i2; aa=i2; if(v2>pk)pk=v2;
+          }
+          perRes[item.resourceId]=(perRes[item.resourceId]||0)+pk; apoTotal+=pk;
+          var jd=janelaApoio[kj];
+          janelaApoio[kj]=dd?((jd&&jd.ate>=jd.de)?{de:Math.min(jd.de,dd),ate:Math.max(jd.ate,aa)}:{de:dd,ate:aa}):(jd||{de:1,ate:0});
+          var sa=serieApoio[kj]||(serieApoio[kj]=[]);
+          for(var i3=0;i3<tw;i3++)sa[i3]=(sa[i3]||0)+(serie[i3]||0);
+          return;
+        }
         var qty=item.qtyPerTeam||0; // sem "equipes" pro apoio — a quantidade já é o total mobilizado
         perRes[item.resourceId]=(perRes[item.resourceId]||0)+qty;
         apoTotal+=qty;
-        var arr=byResource[item.resourceId], arrI=byResourceIndireto[item.resourceId];
         var j=janelaItem(item,tw);
         var de=Math.max(apoIni+1,j.ini), ate=Math.min(apoFim+1,j.fim);
         /* A janela JÁ RECORTADA pela da obra é o que vale de verdade, e quem exporta precisa
          * dela: a janela crua do cadastro diria uma coisa e o gráfico mostraria outra. Item
          * repetido no mesmo apoio alarga a janela em vez de sobrescrever. */
-        var kj=a.id+'::'+item.resourceId, ja=janelaApoio[kj];
+        var ja=janelaApoio[kj];
         janelaApoio[kj]=ja?{de:Math.min(ja.de,de),ate:Math.max(ja.ate,ate)}:{de:de,ate:ate};
         for(var i=de;i<=ate&&i<=arr.length;i++){ arr[i-1]+=qty; arrI[i-1]+=qty; }
       });
@@ -20780,7 +21078,7 @@
     RECURSOS.forEach(function(r){ var arr=byResource[r.id]||[]; peakByResource[r.id]=arr.reduce(function(m,v){return Math.max(m,v);},0); });
     return {isHoliday:isHoliday,byResource:byResource,byResourceDireto:byResourceDireto,byResourceIndireto:byResourceIndireto,
       totalByService:totalByService,totalByServiceResource:totalByServiceResource,
-      totalByApoio:totalByApoio,totalByApoioResource:totalByApoioResource,janelaApoio:janelaApoio,
+      totalByApoio:totalByApoio,totalByApoioResource:totalByApoioResource,janelaApoio:janelaApoio,serieApoio:serieApoio,
       totalByMacro:totalByMacro,totalByMacroResource:totalByMacroResource,janelaMacro:janelaMacro,
       equipesMacro:equipesMacro,picoEquipesMacro:picoEquipesMacro,
       peakByResource:peakByResource,grandTotal:grandTotal+grandTotalIndireto,grandTotalDireto:grandTotal,grandTotalIndireto:grandTotalIndireto,tw:tw};
@@ -21394,17 +21692,17 @@
     });
     add('EquipesMacro',em,[26,12,7,9,12,40,10,10,10]);
 
-    var ap=[APOIO_HEADER];
+    var ap=[APOIO_HEADER.concat(['Distribuicao'])];
     if(!vazio)APOIO.forEach(function(a){
       var crew=(a.cfg&&a.cfg.crew)||[], foi=false;
       crew.forEach(function(it){
         var r=recDe[it.resourceId]; if(!r)return;
         foi=true;
-        ap.push([a.n1||'',a.n2||'',a.n3||'',tipoTxt(r),r.n,+it.qtyPerTeam||0,(+it.mob>0)?+it.mob:'',(+it.demob>0)?+it.demob:'']);
+        ap.push([a.n1||'',a.n2||'',a.n3||'',tipoTxt(r),r.n,+it.qtyPerTeam||0,(+it.mob>0)?+it.mob:'',(+it.demob>0)?+it.demob:'',apoioDistTxt(it)]);
       });
-      if(!foi)ap.push([a.n1||'',a.n2||'',a.n3||'','','','','','']);   // o item existe, mesmo sem recurso
+      if(!foi)ap.push([a.n1||'',a.n2||'',a.n3||'','','','','','','']);   // o item existe, mesmo sem recurso
     });
-    add('Apoio',ap,[22,22,26,12,36,10,10,10]);
+    add('Apoio',ap,[22,22,26,12,36,10,10,10,30]);
 
     if(!vazio){
       try{
@@ -21657,7 +21955,7 @@
         var aoa=sheetRows(aba('Apoio')); if(aoa.length<2)return;
         var col=pacCols(aoa[0]);
         var c1=col('Nivel 1'), c2=col('Nivel 2'), c3=col('Nivel 3'), cT=col('Tipo'), cR=col('Recurso'), cQ=col('Quantidade'),
-            cM=col('Mobiliza (semana)','Mobiliza'), cD=col('Desmobiliza (semana)','Desmobiliza');
+            cM=col('Mobiliza (semana)','Mobiliza'), cD=col('Desmobiliza (semana)','Desmobiliza'), cDi=col('Distribuicao');
         if(c1<0)c1=0; if(c2<0)c2=1; if(c3<0)c3=2; if(cT<0)cT=3; if(cR<0)cR=4; if(cQ<0)cQ=5;
         var grupos={}, ordem=[];
         for(var i=1;i<aoa.length;i++){
@@ -21671,6 +21969,8 @@
           var it={resourceId:rec.id,qtyPerTeam:qty};
           var mob=parseInt(r[cM],10), dem=parseInt(r[cD],10);
           if(mob>0)it.mob=mob; if(dem>0)it.demob=dem;
+          var dl=apoioDistLe(pacTxt(r,cDi));
+          if(dl){ it.dist=dl.dist; it.distTipo=dl.distTipo; delete it.mob; delete it.demob; }
           grupos[k].crew=grupos[k].crew.filter(function(x){ return x.resourceId!==rec.id; }).concat([it]);
           grupos[k].temRec=true;
         }
@@ -27964,6 +28264,8 @@
         var q=+item.qtyPerTeam||0;
         var j=(D.hist.janelaApoio||{})[a.id+'::'+item.resourceId];
         var sem=(j&&j.ate>=j.de)?(j.ate-j.de+1):0, rs=q*sem;
+        var sd=(D.hist.serieApoio||{})[a.id+'::'+item.resourceId];
+        if(sd)rs=sd.reduce(function(t,v){ return t+(+v||0); },0);   // distribuição: q é o pico; a soma é a série
         apoTotQ+=q; apoTotRS+=rs;
         /* Janela vazia é janela que começa depois do fim da obra (ou acaba antes do começo):
          * esse apoio não entra no gráfico, e escrever "de S49 até S48" só confundiria. */
@@ -27984,7 +28286,8 @@
     wsA.addRow([]);
     var notaA=wsA.addRow(['O apoio não trabalha por frente: a quantidade já é o total mobilizado, sem multiplicar por equipes. '+
       'A janela é a do cadastro recortada pelo período em que a obra tem serviço — é ela que o gráfico usa. '+
-      'Recurso × semana = quantidade × semanas da janela, e soma com o indireto das outras abas.']);
+      'Recurso × semana = quantidade × semanas da janela, e soma com o indireto das outras abas. '+
+      'Recurso com distribuição importada (mês a mês ou semana a semana): Qtd mobilizada é o pico, e Recurso × semana é a soma das semanas.']);
     notaA.font={size:9,italic:true};
 
     /* ---- Gráficos ---- */
@@ -28546,12 +28849,12 @@
   }
   function exportApoioWorkbook(){
     if(typeof XLSX==='undefined'){alert('Biblioteca de planilha não carregou.');return;}
-    var rows=[APOIO_HEADER];
+    var rows=[APOIO_HEADER.concat(['Distribuicao'])];
     APOIO.forEach(function(a){
       ((a.cfg&&a.cfg.crew)||[]).forEach(function(item){
         var r=RECURSOS.filter(function(x){ return x.id===item.resourceId; })[0]; if(!r)return;
         rows.push([a.n1||'',a.n2||'',a.n3||'',r.tipo==='funcao'?'Função':'Equipamento',r.n,
-                   item.qtyPerTeam||0,(+item.mob>0)?+item.mob:'',(+item.demob>0)?+item.demob:'']);
+                   item.qtyPerTeam||0,(+item.mob>0)?+item.mob:'',(+item.demob>0)?+item.demob:'',apoioDistTxt(item)]);
       });
     });
     if(rows.length===1){ alert('Nenhum recurso alocado no apoio ainda.'); return; }
@@ -28571,6 +28874,7 @@
     /* As colunas de janela são opcionais: o cabeçalho decide se a planilha manda nelas. */
     var cab=(aoa[0]||[]).map(function(x){ return normName(x); });
     var temJanelaCols=cab.some(function(t){ return /MOBILIZ/.test(t); })&&cab.some(function(t){ return /DESMOBILIZ/.test(t); });
+    var cDist=cab.findIndex(function(t){ return /DISTRIBUI/.test(t); });   // vem do "Exportar apoio": não editar
     var apoByKey={};
     APOIO.forEach(function(a,ai){ apoByKey[apoioChave(a.n1,a.n2,a.n3)]=ai; });
     var recByKey={}; RECURSOS.forEach(function(r){ recByKey[r.tipo+'::'+r.n.trim().toLowerCase()]=r; });
@@ -28628,6 +28932,8 @@
         if(+anterior.mob>0)novo.mob=+anterior.mob;
         if(+anterior.demob>0)novo.demob=+anterior.demob;
       }
+      var dl=cDist>=0?apoioDistLe(row[cDist]):null;
+      if(dl){ novo.dist=dl.dist; novo.distTipo=dl.distTipo; delete novo.mob; delete novo.demob; }
       crew.push(novo);
       a.cfg=Object.assign({},a.cfg,{crew:crew});
       APOIO_DIRTY[ai]=true;
