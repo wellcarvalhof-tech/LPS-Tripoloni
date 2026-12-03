@@ -112,6 +112,7 @@
     background:transparent;border-color:transparent;color:var(--ink-2);opacity:1;cursor:default}
   body.ro .tcm-seg{cursor:default}
   body.ro .tcm-grip{display:none}
+  body.ro [data-lotgrip]{visibility:hidden}
   /* Matriz da linha de base: retrato, não prancheta. Sem alça de arrasto e sem cursor de mão. */
   .tc-soleitura .tcm-grip{display:none}
   .tc-soleitura .tcm-seg{cursor:default}
@@ -1021,6 +1022,159 @@
     sbPresencaPing().then(presRefresh);
     PRES_TIMER=setInterval(function(){ sbPresencaPing().then(presRefresh); },60000);
   }
+  /* ---------- Trava de edição por tela (migração 43) ----------
+   * Duas pessoas na mesma tela de edição da mesma obra gravavam uma por cima da outra. Agora
+   * quem abre a tela primeiro fica com a edição; quem chega depois vê quem está editando e a
+   * tela abre em modo de visualização (o mesmo do perfil visualizador: campos desligados,
+   * botões de gravar escondidos). A trava é POR TELA — Lotes & Quantidades travado não impede
+   * outra pessoa de mexer no Orçamento — e telas que gravam o MESMO dado dividem a mesma
+   * trava (Matriz e Oficina mexem no mesmo Tempo-Caminho). Cenário aberto tem trava própria:
+   * editar o Cenário 2 não briga com quem edita a obra.
+   *
+   * Sinal de vida a cada 30 s. A trava cai sozinha 2 min depois que a pessoa sai (fechou o
+   * navegador) ou 15 min sem mexer — menos com alteração não salva, que segura a trava pra
+   * ninguém assumir em cima de trabalho não gravado. Planejador e desenvolvedor podem assumir.
+   * Sem a migração 43 rodada, tudo isso fica quieto e o app funciona como antes. */
+  var TRAVA_AREAS={'cad-obra':'obra','cad-eap':'eap','cad-orc':'orcamento','ac-ava':'orcamento',
+    'cad-apoio':'apoio','cad-quant':'lotes','cad-lotes':'lotes','cad-serv':'servicos','cr-prod':'servicos',
+    'cad-equipes':'equipes','cad-cal':'calendario','cr-matriz':'tc','cr-oficina':'tc',
+    'cr-lb':'linha-balanco','cr-massas':'massas'};
+  var TRAVA={ok:true,chave:'',obra:null,area:'',minha:false,dono:null,email:'',desde:null,
+    pendenteOutro:false,timer:null,ultimaAtiv:Date.now(),token:'',pedindo:false};
+  function travaBaseSoLeitura(){ return OFFLINE_MODE||(!IS_APP_ADMIN&&MY_ROLE.papel==='visualizador'); }
+  /** A área travável da tela (com o cenário aberto, se houver), ou '' quando não se trava. */
+  function travaAreaDe(view){
+    var a=TRAVA_AREAS[view];
+    if(!a||!TRAVA.ok||!SB||!selectedObra||travaBaseSoLeitura()||CENARIO_VISTA)return '';
+    return a+(ACTIVE_CENARIO?('@'+ACTIVE_CENARIO.id):'');
+  }
+  /** A tela atual está com outra pessoa? Entra no isReadOnly(). */
+  function travaBloqueia(){ return !!(TRAVA.chave&&TRAVA.dono&&!TRAVA.minha); }
+  function travaSoltar(obra,area,naSaida){
+    if(!obra||!area||!SB)return;
+    if(naSaida){
+      /* Fechando a aba: a requisição normal morre junto com a página. keepalive a deixa ir. */
+      if(!TRAVA.token)return;
+      try{ fetch(SUPA_URL+'/rest/v1/rpc/trava_soltar',{method:'POST',keepalive:true,
+        headers:{'apikey':SUPA_KEY,'Authorization':'Bearer '+TRAVA.token,'Content-Type':'application/json'},
+        body:JSON.stringify({_obra_id:obra,_area:area})}); }catch(e){}
+      return;
+    }
+    try{ SB.rpc('trava_soltar',{_obra_id:obra,_area:area}).then(function(){},function(){}); }catch(e){}
+  }
+  /** Chamada no começo de cada go(): troca de tela, de obra ou de cenário solta a trava antiga
+   *  e pede a nova. A tela abre editável e, se a resposta disser que outra pessoa está nela,
+   *  é redesenhada em visualização (meio segundo, no máximo). */
+  function travaSync(view){
+    var area=travaAreaDe(view), obra=selectedObra?selectedObra.id:null;
+    var chave=area?(obra+'|'+area):'';
+    if(chave===TRAVA.chave)return;
+    if(TRAVA.chave&&TRAVA.minha)travaSoltar(TRAVA.obra,TRAVA.area);
+    TRAVA.chave=chave; TRAVA.obra=obra; TRAVA.area=area;
+    TRAVA.minha=false; TRAVA.dono=null; TRAVA.email=''; TRAVA.desde=null; TRAVA.pendenteOutro=false;
+    if(chave)setTimeout(function(){ travaPedir(false); },0);
+    travaTimer();
+  }
+  async function travaPedir(forcar){
+    if(!TRAVA.chave||!SB)return;
+    if(TRAVA.pedindo&&!forcar)return;
+    var chave=TRAVA.chave, obra=TRAVA.obra, area=TRAVA.area;
+    TRAVA.pedindo=true;
+    try{
+      var sess=await SB.auth.getSession();
+      var se=sess&&sess.data&&sess.data.session; if(!se)return;
+      TRAVA.token=se.access_token||'';
+      var pend=!!(TRAVA.minha&&hasAnyDirty());
+      var ativo=(Date.now()-TRAVA.ultimaAtiv)<60000;
+      var r=await SB.rpc('trava_pegar',{_obra_id:obra,_area:area,_email:(se.user&&se.user.email)||'',
+        _ativo:ativo,_pendente:pend,_forcar:!!forcar});
+      if(chave!==TRAVA.chave)return;                 // trocou de tela enquanto esperava
+      if(r.error){
+        var msg=String((r.error.message||'')+' '+(r.error.code||''));
+        if(/trava_pegar|PGRST202|42883|does not exist|schema cache/i.test(msg))TRAVA.ok=false;   // migração 43 não rodou
+        return;
+      }
+      var d=(r.data||[])[0]; if(!d)return;
+      var tinha=TRAVA.minha, estavaBloq=travaBloqueia();
+      TRAVA.minha=!!d.minha;
+      TRAVA.dono=d.minha?null:d.dono;
+      TRAVA.email=d.dono_email||''; TRAVA.desde=d.dono_desde||null; TRAVA.pendenteOutro=!!d.dono_pendente;
+      var bloq=travaBloqueia();
+      if(bloq&&!estavaBloq){
+        go(current);
+        if(tinha)alert((TRAVA.email||'Outra pessoa')+' assumiu a edição desta tela.\n\nA tela passou para modo de visualização.'+
+          (hasAnyDirty()?' O que você alterou e ainda não tinha salvo ficou só na sua tela e não pode mais ser gravado.':''));
+        else toast('🔒 '+escAttr(TRAVA.email||'Outra pessoa')+' está editando esta tela — você está em modo de visualização.');
+      }else if(!bloq&&estavaBloq){
+        go(current);
+        toast(forcar?'Você assumiu a edição desta tela.':'A edição desta tela foi liberada — agora você pode editar.');
+      }else if(bloq)travaFaixa();
+    }catch(e){
+    }finally{ TRAVA.pedindo=false; }
+  }
+  function travaTimer(){
+    if(TRAVA.timer)return;
+    TRAVA.timer=setInterval(function(){
+      if(!TRAVA.chave)return;
+      if(!selectedObra||selectedObra.id!==TRAVA.obra){   // saiu da obra sem passar por go()
+        if(TRAVA.minha)travaSoltar(TRAVA.obra,TRAVA.area);
+        TRAVA.chave=''; TRAVA.minha=false; TRAVA.dono=null;
+        return;
+      }
+      /* Com a trava: renova. Bloqueado: tenta pegar — mas só quem está mexendo na tela, senão
+       * uma aba esquecida aberta pegaria a edição assim que ela vagasse e seguraria 15 min. */
+      if(TRAVA.minha||(Date.now()-TRAVA.ultimaAtiv)<120000)travaPedir(false);
+    },30000);
+  }
+  /** A faixa no topo da tela travada: quem está editando, desde quando e o que fazer. */
+  function travaFaixa(){
+    var c=document.getElementById('content'); if(!c)return;
+    var f=document.getElementById('travaFaixa');
+    if(!travaBloqueia()){ if(f)f.remove(); return; }
+    if(!f){ f=document.createElement('div'); f.id='travaFaixa'; f.className='vendo-faixa';
+      f.style.cssText='border-color:var(--warn);background:var(--warn-bg)'; }
+    if(c.firstChild!==f)c.insertBefore(f,c.firstChild);
+    var hora=TRAVA.desde?new Date(TRAVA.desde).toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'}):'';
+    f.innerHTML='<span>🔒 <b>'+escAttr(TRAVA.email||'Outra pessoa')+'</b> está editando esta tela'+(hora?(' desde '+hora):'')+
+      '. Você está em <b>modo de visualização</b>: a edição libera sozinha quando essa pessoa sair da tela'+
+      (TRAVA.pendenteOutro?' (ela tem alterações ainda não salvas)':' ou ficar 15 min sem mexer')+'.</span>'+
+      (isPlanejador()?'<button class="btn" id="travaAssumir" style="margin-left:auto" title="A outra pessoa passa a ver esta tela só em leitura">Assumir a edição</button>':'');
+    var b=f.querySelector('#travaAssumir');
+    if(b)b.addEventListener('click',function(){
+      if(!confirm('Assumir a edição desta tela?\n\n'+(TRAVA.email||'A outra pessoa')+' passa a ver só em leitura'+
+        (TRAVA.pendenteOutro?' e PERDE as alterações que ainda não salvou':'')+'.'))return;
+      TRAVA.ultimaAtiv=Date.now();
+      travaPedir(true);
+    });
+  }
+  (function(){
+    var marca=function(){ TRAVA.ultimaAtiv=Date.now(); };
+    ['pointerdown','keydown','wheel','mousemove','touchstart'].forEach(function(ev){
+      document.addEventListener(ev,marca,{passive:true,capture:true});
+    });
+    window.addEventListener('pagehide',function(){ if(TRAVA.minha)travaSoltar(TRAVA.obra,TRAVA.area,true); });
+    /* Rede de segurança: o modo de visualização desliga campos e botões, mas uma tela ou outra
+     * tem jeito próprio de gravar (arrastar lote, por exemplo). Enquanto a tela estiver com
+     * outra pessoa, toda escrita no banco é recusada aqui, com o motivo — a leitura segue
+     * normal. Presença e a própria trava passam. */
+    if(!SB||!SB.from)return;
+    var LIVRE={presenca:1,edicao_travas:1,sugestoes:1};
+    var recusa=function(){
+      var res={data:null,error:{message:'Esta tela está sendo editada por '+(TRAVA.email||'outra pessoa')+' — você está em modo de visualização e nada foi gravado.',code:'LPS_TRAVA'}};
+      var p=new Proxy(function(){},{
+        get:function(_,k){ if(k==='then')return function(ok,er){ return Promise.resolve(res).then(ok,er); }; return function(){ return p; }; },
+        apply:function(){ return p; }
+      });
+      return p;
+    };
+    var from0=SB.from.bind(SB);
+    SB.from=function(t){
+      var q=from0(t);
+      if(LIVRE[t]||!travaBloqueia())return q;
+      ['insert','update','upsert','delete'].forEach(function(m){ q[m]=recusa; });
+      return q;
+    };
+  })();
   async function sbLoadMyRole(obraId){
     var uid=await sbMyUserId(); if(!uid)return null;
     var r=await SB.from('obra_membros').select('papel,permissoes').eq('obra_id',obraId).eq('user_id',uid).maybeSingle();
@@ -1695,7 +1849,7 @@
   /* Sem sinal o app abre pelo retrato guardado. Como não dá pra gravar, ele entra em só
    * leitura — melhor avisar do que deixar digitar algo que se perderia. */
   var OFFLINE_MODE=false, OFFLINE_EM='';
-  function isReadOnly(){ return OFFLINE_MODE||(!IS_APP_ADMIN&&MY_ROLE.papel==='visualizador'); }
+  function isReadOnly(){ return OFFLINE_MODE||(!IS_APP_ADMIN&&MY_ROLE.papel==='visualizador')||travaBloqueia(); }
 
   /* ================= Desfazer / refazer =================
    * Um histórico só, trocando de contexto conforme a tela. O retrato é do estado inteiro daquela
@@ -1838,6 +1992,7 @@
    *  editáveis e o arraste da matriz — pra não parecer que dá pra mexer. Roda depois de cada
    *  render. Filtros de visualização (selects com id, checkboxes de comparação) continuam ativos. */
   function applyReadOnly(){
+    travaFaixa();
     document.body.classList.toggle('ro',isReadOnly());
     /* Vendo um cenário a tela inteira é leitura, e não só a matriz (que já era bloqueada):
      * digitar num cadastro aqui gravaria NA OBRA enquanto a tela mostra o cenário — a troca
@@ -1961,6 +2116,7 @@
       }
     };
     current=view;
+    travaSync(view);
     // Antes de montar o HTML: os botões de desfazer são desenhados junto com a tela, e trocar o
     // contexto depois deixava "Refazer" aceso com o histórico da tela anterior.
     undoInit(undoContexto());

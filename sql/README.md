@@ -41,6 +41,7 @@ Rodar em ordem, uma vez cada, no SQL Editor do Supabase (projeto `vmseakjzavkqrk
 | `35_add_historico_obra.sql` | Coluna `obras.historico` — o que a obra já tinha executado ANTES do plano desta plataforma (contrato e executado por serviço, com data de corte); sem ela as curvas medem o avanço contra o saldo, como se a obra começasse do zero na semana 1 | ⚠️ novo — rodar pra importar o histórico da obra |
 
 | `36_equipe_macro.sql` | Coluna `obras.equipe_macro` — equipe típica dimensionada por macro-grupo (Duplicação, Restauração, OAE, Serviços diversos): a equipe responde por todos os serviços do grupo e permanece do início do primeiro ao fim do último | ⚠️ novo — rodar pra dimensionar equipe por macro-grupo |
+| `43_travas_edicao.sql` | Tabela `edicao_travas` + funções `trava_pegar`/`trava_soltar` — trava de edição por tela: quem abre uma tela de edição da obra fica com ela, quem chega depois entra em modo de visualização; cai sozinha 2 min depois de sair ou 15 min sem mexer; planejador/desenvolvedor podem assumir | ⚠️ novo — rodar pra ligar a trava de edição |
 
 Pra saber **o que já rodou neste banco**, cole `CHECK_migracoes.sql` no SQL Editor do Supabase: ele lista cada migração com rodou/falta, sem alterar nada.
 
