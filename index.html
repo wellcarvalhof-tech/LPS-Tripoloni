@@ -16394,6 +16394,7 @@
       });
       if(GRAF_TAB==='gantt')ganttWire();
       if(GRAF_TAB==='prod')grafProdWire();
+      if(GRAF_TAB==='tcr')grafTcrWire();
       var gls=document.getElementById('grafLbSvc');
       if(gls)gls.addEventListener('change',function(){ lbRoot().servicoSel=gls.value; go('cr-gantt'); });
       document.querySelectorAll('[data-nav]').forEach(function(a){
@@ -32477,6 +32478,202 @@
     if(ps)ps.addEventListener('change',function(){ window._torrePer=+ps.value; renderTorreDesempenho(); });
     renderTorreDesempenho();
   }
+  /* ---------- Tempo-caminho resumido + produção prevista por semana ----------
+   * O quadro do relatório executivo (lotes × semanas, cor = serviço) trazido pra cá, com duas
+   * escolhas que o relatório não tem:
+   *   cenário — qual plano ler: a referência atual, o rascunho em edição, uma linha de base ou
+   *             qualquer cenário salvo. Só muda esta aba: não troca a referência da obra.
+   *   serviço — "todos" ou UM: com um só, o quadro recorta nos lotes e semanas dele (fica
+   *             grande, legível) e o gráfico de produção dele vem em tamanho cheio.
+   * Embaixo, por serviço, a quantidade prevista em cada semana de trabalho com a MÉDIA do
+   * período — quantidade ÷ semanas em que o serviço produz, a mesma "média efetiva" do
+   * relatório executivo: semana de recesso não entra no eixo, e espera entre lotes não achata
+   * a média. Respeita o filtro de lotes do topo. */
+  var TCR={cen:'',svc:''};
+  function tcrOpcoes(){
+    var o=[{v:'',rot:'Referência atual — '+refRotulo()}];
+    if(refAtiva())o.push({v:'vivo',rot:'Rascunho em edição (cronograma ao vivo)'});
+    CENARIOS.forEach(function(c){
+      if(CENARIO_VISTA&&CENARIO_VISTA.id===c.id&&!refAtiva())return;
+      o.push({v:c.id,rot:c.tipo==='baseline'
+        ?('Linha de base '+(c.revisao||'')+(c.nome?' — '+c.nome:'')+(c.ativo?' (ativa)':''))
+        :('Cenário: '+c.nome+(ACTIVE_CENARIO&&ACTIVE_CENARIO.id===c.id?' (em edição)':''))});
+    });
+    return o;
+  }
+  /** Roda fn(build) com o plano escolhido valendo: dentro dele SERV, saldo, calendário e motor
+   *  são os do cenário, então rótulo de semana e cor saem certos. build() devolve os segmentos. */
+  function tcrNoCenario(fn){
+    var v=TCR.cen, c=null;
+    if(v&&v!=='vivo'){ c=CENARIOS.filter(function(x){ return x.id===v; })[0]; if(!c){ TCR.cen=''; v=''; } }
+    if(v==='vivo'||(c&&ACTIVE_CENARIO&&ACTIVE_CENARIO.id===c.id)){
+      // o rascunho / o cenário aberto no editor É o estado ao vivo, inclusive o não salvo
+      REF_DENTRO++;
+      try{ return fn(buildScheduleVivo); } finally{ REF_DENTRO--; }
+    }
+    if(c)return withSnapshot(c.snap,function(){ return fn(buildScheduleVivo); });
+    return fn(buildSchedule);
+  }
+  function tcrNice(v){
+    if(!(v>0))return 1;
+    var p=Math.pow(10,Math.floor(Math.log10(v))), f=v/p;
+    return (f<=1?1:f<=2?2:f<=2.5?2.5:f<=5?5:10)*p;
+  }
+  function tcrMesRot(d){ return ['JAN','FEV','MAR','ABR','MAI','JUN','JUL','AGO','SET','OUT','NOV','DEZ'][d.getMonth()]+'/'+String(d.getFullYear()).slice(2); }
+  /** O quadro lotes × semanas. big = um serviço só, recortado: células maiores. */
+  function tcrMatrizSVG(cell,lots,wIni,wFim,big){
+    var n=Math.max(1,lots.length), nW=Math.max(1,wFim-wIni+1);
+    var W=1000, labelW=52, labelH=6;
+    var cw=(W-labelW)/n, ch=Math.max(3,Math.min(big?26:12,Math.floor((big?560:520)/nW)));
+    var lfs=Math.min(11,Math.max(5,Math.min(cw-1.5,ch+2))), rot=cw<lfs*4.5;
+    var maxLot=0; lots.forEach(function(li){ maxLot=Math.max(maxLot,String(LOTS[li]||'').length); });
+    var footH=rot?Math.min(90,10+maxLot*lfs*0.62):lfs+10;
+    var H=labelH+nW*ch+footH;
+    var wkFs=Math.min(11,Math.max(5,ch-2)), stepW=Math.max(1,Math.ceil(7/Math.max(1,ch)));
+    var s='<rect x="'+labelW+'" y="'+labelH+'" width="'+(W-labelW)+'" height="'+(nW*ch)+'" fill="var(--elev)"/>';
+    var cells='';
+    for(var r=0;r<nW;r++){
+      var w=wFim-r, y=labelH+r*ch, rotW=rotSem(mondayOf(w));
+      if((wFim-w)%stepW===0)s+='<text class="axm" x="'+(labelW-4)+'" y="'+(y+ch*0.5+wkFs*0.35)+'" text-anchor="end" style="font-size:'+wkFs+'px">'+rotW+'</text>';
+      for(var c=0;c<n;c++){
+        var li=lots[c], arr=cell[w+'::'+li], x=labelW+c*cw;
+        if(!arr||!arr.length)continue;
+        var sw=cw/arr.length;
+        for(var j=0;j<arr.length;j++){
+          cells+='<rect x="'+(x+j*sw).toFixed(2)+'" y="'+y+'" width="'+Math.max(0.5,sw-0.4).toFixed(2)+'" height="'+(ch-0.6)+'" fill="'+svcColor(SERV[arr[j]])+'">'+
+            '<title>'+escAttr(LOTS[li])+' · '+rotW+' · '+escAttr(SERV[arr[j]].n)+'</title></rect>';
+        }
+      }
+    }
+    var stepL=Math.max(1,Math.ceil(lfs*1.15/Math.max(1,cw)));
+    for(var c2=0;c2<n;c2+=stepL){
+      var cx=labelW+c2*cw+cw/2, nome=escAttr(LOTS[lots[c2]]);
+      s+=rot?('<text class="axm" transform="translate('+(cx+lfs*0.35).toFixed(2)+','+(labelH+nW*ch+4)+') rotate(90)" text-anchor="start" style="font-size:'+lfs+'px">'+nome+'</text>')
+            :('<text class="axm" x="'+cx.toFixed(2)+'" y="'+(labelH+nW*ch+lfs+4)+'" text-anchor="middle" style="font-size:'+lfs+'px">'+nome+'</text>');
+    }
+    return '<svg class="chart" viewBox="0 0 '+W+' '+H+'" style="width:100%;height:auto">'+s+cells+'</svg>';
+  }
+  /** Barras da quantidade prevista por semana de trabalho, com a média do período tracejada. */
+  function tcrProdSVG(ws,vals,cor,media,big){
+    var n=Math.max(1,vals.length), W=big?1000:560, H=big?320:230, pl=54, pr=12, pt=22, pb=40, iw=W-pl-pr, ih=H-pt-pb;
+    var mx=0; vals.forEach(function(v){ mx=Math.max(mx,v); });
+    var topo=Math.max(mx,media)*1.08, step=tcrNice(topo/4), nG=Math.max(1,Math.ceil(topo/step)), ymax=step*nG;
+    var yy=function(v){ return pt+ih-ih*v/ymax; }, slot=iw/n, bw=Math.max(1,slot*0.7);
+    var s='';
+    for(var g=0;g<=nG;g++){
+      var v=step*g;
+      s+='<line x1="'+pl+'" y1="'+yy(v).toFixed(1)+'" x2="'+(W-pr)+'" y2="'+yy(v).toFixed(1)+'" stroke="var(--line)"/>'+
+         '<text class="axm" x="'+(pl-6)+'" y="'+(yy(v)+3).toFixed(1)+'" text-anchor="end">'+fmtBR(Math.round(v))+'</text>';
+    }
+    var fsS=Math.min(10,Math.max(6,slot*0.42)), stepX=Math.max(1,Math.ceil(fsS*2.2/slot));
+    var meses=[];
+    ws.forEach(function(w,i){
+      var d=mondayOf(w), x=pl+slot*i, h=ih*vals[i]/ymax;
+      if(vals[i]>0)s+='<rect x="'+(x+(slot-bw)/2).toFixed(1)+'" y="'+yy(vals[i]).toFixed(1)+'" width="'+bw.toFixed(1)+'" height="'+Math.max(0.5,h).toFixed(1)+'" fill="'+cor+'">'+
+        '<title>'+rotSem(d)+' ('+fmtDate(d)+') · '+fmtBR(Math.round(vals[i]))+'</title></rect>';
+      if(i%stepX===0)s+='<text class="axm" x="'+(x+slot/2).toFixed(1)+'" y="'+(pt+ih+12)+'" text-anchor="middle" style="font-size:'+fsS+'px">S'+isoWeek(d)+'</text>';
+      var m=tcrMesRot(d);
+      if(!meses.length||meses[meses.length-1].m!==m)meses.push({m:m,i0:i,i1:i}); else meses[meses.length-1].i1=i;
+    });
+    var yb=pt+ih+16;
+    meses.forEach(function(mm,k){
+      var x0=pl+slot*mm.i0, x1=pl+slot*(mm.i1+1);
+      if(k>0)s+='<line x1="'+x0.toFixed(1)+'" y1="'+(pt+ih)+'" x2="'+x0.toFixed(1)+'" y2="'+(H-2)+'" stroke="var(--line)"/>';
+      var rm=(x1-x0>=44)?mm.m:((x1-x0>=24)?mm.m.slice(0,3):'');   // mês curto no eixo: só o nome, ou nada
+      if(rm)s+='<text class="axm" x="'+((x0+x1)/2).toFixed(1)+'" y="'+(yb+14)+'" text-anchor="middle" style="font-size:9.5px;font-weight:600"><title>'+mm.m+'</title>'+rm+'</text>';
+    });
+    s+='<line x1="'+pl+'" y1="'+(pt+ih)+'" x2="'+(W-pr)+'" y2="'+(pt+ih)+'" stroke="var(--muted)"/>';
+    if(media>0){
+      var ym=yy(media).toFixed(1);
+      s+='<line x1="'+pl+'" y1="'+ym+'" x2="'+(W-pr)+'" y2="'+ym+'" stroke="var(--ink)" stroke-width="2.2" stroke-dasharray="8 6"/>'+
+         '<text x="'+(W-pr-2)+'" y="'+(+ym-6)+'" text-anchor="end" style="font-size:'+(big?13:11)+'px;font-weight:800;fill:var(--ink);paint-order:stroke;stroke:var(--card);stroke-width:3px">Média '+fmtBR(Math.round(media))+'</text>';
+    }
+    return '<svg class="chart" viewBox="0 0 '+W+' '+H+'" style="width:100%;height:auto">'+s+'</svg>';
+  }
+  function grafTcrHTML(){
+    var opts=tcrOpcoes();
+    if(!opts.some(function(o){ return o.v===TCR.cen; }))TCR.cen='';
+    var cenSel='<select class="esel" id="tcrCen" style="min-width:280px">'+opts.map(function(o){
+      return '<option value="'+escAttr(o.v)+'"'+(o.v===TCR.cen?' selected':'')+'>'+escAttr(o.rot)+'</option>'; }).join('')+'</select>';
+    return tcrNoCenario(function(build){
+      var segs=viewSegs(build()||[]).filter(function(g){ return g.dur>0; });
+      var lotIdxs=viewLotIdxs();
+      var siSel=-1; if(TCR.svc)SERV.forEach(function(sv,i){ if(sv.id===TCR.svc)siSel=i; });
+      if(TCR.svc&&siSel<0)TCR.svc='';
+      var svcSel='<select class="esel" id="tcrSvc" style="min-width:220px"><option value="">Todos os serviços</option>'+
+        SERV.map(function(sv){ return '<option value="'+escAttr(sv.id)+'"'+(sv.id===TCR.svc?' selected':'')+'>'+escAttr(sv.n)+'</option>'; }).join('')+'</select>';
+      var ctl='<div class="card" style="margin-bottom:12px"><div style="display:flex;gap:14px;flex-wrap:wrap;align-items:center">'+
+        '<label style="font-size:12.5px;display:flex;gap:6px;align-items:center">Cenário da análise '+cenSel+'</label>'+
+        '<label style="font-size:12.5px;display:flex;gap:6px;align-items:center">Serviço '+svcSel+'</label>'+
+        (TCR.svc?'<button class="btn" id="tcrTodos">← Ver todos</button>':'')+
+        '</div><div class="note" style="margin-top:6px">O cenário escolhido aqui vale só para esta aba — a referência da obra (Curva S, histograma, relatórios) não muda. '+
+        'Clique num serviço da legenda ou num gráfico para vê-lo ampliado.</div></div>';
+      // células e produção semana a semana (semana de trabalho, como a matriz)
+      var cell={}, prod=SERV.map(function(){ return {}; });
+      segs.forEach(function(sg){
+        if(!SERV[sg.si])return;
+        for(var i=0;i<sg.dur;i++){
+          var q=+((sg.wq||[])[i])||0; if(!(q>0))continue;
+          var w=sg.start+i;
+          prod[sg.si][w]=(prod[sg.si][w]||0)+q;
+          if(siSel>=0&&sg.si!==siSel)continue;
+          var k=w+'::'+sg.li, arr=cell[k]||(cell[k]=[]); if(arr.indexOf(sg.si)<0)arr.push(sg.si);
+        }
+      });
+      var wIni=0, wFim=0, temLote={};
+      Object.keys(cell).forEach(function(k){
+        var p=k.split('::'), w=+p[0]; temLote[p[1]]=true;
+        if(!wIni||w<wIni)wIni=w; if(w>wFim)wFim=w;
+      });
+      var lotsQ=siSel>=0?lotIdxs.filter(function(li){ return temLote[li]; }):lotIdxs;
+      var titulo=siSel>=0?('Tempo-caminho — '+escAttr(SERV[siSel].n)+' ('+lotsQ.length+' lote'+(lotsQ.length===1?'':'s')+', '+(wFim-wIni+1)+' semanas)')
+                         :'Tempo-caminho resumido — lotes × semanas (cores = serviços)';
+      var legend='<div class="legend" style="margin-top:8px">'+SERV.map(function(sv,i){
+        var tem=Object.keys(prod[i]).length>0;
+        return '<span data-tcrsvc="'+escAttr(sv.id)+'" style="cursor:pointer;'+(siSel>=0&&i!==siSel?'opacity:.45;':'')+(tem?'':'opacity:.35;')+'" title="Ver '+escAttr(sv.n)+' ampliado">'+
+          '<span class="swatch" style="background:'+svcColor(sv)+'"></span>'+escAttr(sv.n)+'</span>'; }).join('')+'</div>';
+      var quadro='<div class="card" style="margin-bottom:12px"><div class="eyebrow">'+titulo+'</div>'+
+        (wIni?tcrMatrizSVG(cell,lotsQ,wIni,wFim,siSel>=0):'<div class="note">Nada previsto '+(siSel>=0?'para este serviço ':'')+'neste cenário'+(lotViewSet()?' nos lotes em exibição':'')+'.</div>')+
+        legend+'</div>';
+      // gráficos de produção
+      var lista=siSel>=0?[siSel]:SERV.map(function(_,i){ return i; }).filter(function(i){ return Object.keys(prod[i]).length>0; });
+      var big=siSel>=0;
+      var graf=lista.map(function(si){
+        var sv=SERV[si], ks=Object.keys(prod[si]).map(Number).sort(function(a,b){ return a-b; });
+        if(!ks.length)return '<div class="card"><div class="note">'+escAttr(sv.n)+': nada previsto neste cenário.</div></div>';
+        var ws=[]; for(var w=ks[0];w<=ks[ks.length-1];w++)ws.push(w);
+        var vals=ws.map(function(w){ return prod[si][w]||0; });
+        var tot=0, nProd=0, pico=0; vals.forEach(function(v){ tot+=v; if(v>0)nProd++; pico=Math.max(pico,v); });
+        var media=nProd?tot/nProd:0, cor=svcColor(sv), un=sv.u||'un';
+        var per=tcrMesRot(mondayOf(ws[0])).toLowerCase()+(ws.length>1?(' a '+tcrMesRot(mondayOf(ws[ws.length-1])).toLowerCase()):'');
+        return '<div class="card" data-tcrgraf="'+escAttr(sv.id)+'" style="'+(big?'':'cursor:pointer')+'"'+(big?'':' title="Clique para ver ampliado"')+'>'+
+          '<div style="font-size:'+(big?17:14)+'px;margin-bottom:2px"><b style="color:'+cor+'">'+escAttr(sv.n)+' previsto</b>'+
+          '<span style="color:var(--muted)">, '+escAttr(un)+' por semana, '+per+'</span></div>'+
+          '<div class="note" style="margin:0 0 4px">Total '+fmtBR(Math.round(tot))+' '+escAttr(un)+' · '+nProd+' semana'+(nProd===1?'':'s')+' com produção'+
+            (nProd<ws.length?(' (de '+ws.length+' no período)'):'')+' · média '+fmtBR(Math.round(media))+' · pico '+fmtBR(Math.round(pico))+'</div>'+
+          tcrProdSVG(ws,vals,cor,media,big)+'</div>';
+      }).join('');
+      var grade=big?graf:('<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(460px,1fr));gap:12px">'+graf+'</div>');
+      return ctl+quadro+
+        '<div class="eyebrow" style="margin:4px 0 8px">Produção prevista por semana'+(big?'':' — clique num gráfico para ampliar')+'</div>'+
+        (lista.length?grade:'<div class="card"><div class="note">Nenhum serviço com produção prevista neste cenário.</div></div>')+
+        '<div class="note" style="margin-top:8px">Semanas de trabalho do cronograma (recesso e semana paralisada ficam fora do eixo, como na matriz). '+
+        'A <b>média</b> é a quantidade do período ÷ semanas com produção — semana em que o serviço espera entre lotes não puxa a média pra baixo.</div>';
+    });
+  }
+  function grafTcrWire(){
+    var c=document.getElementById('tcrCen'), sv=document.getElementById('tcrSvc'), t=document.getElementById('tcrTodos');
+    if(c)c.addEventListener('change',function(){ TCR.cen=c.value; go('cr-gantt'); });
+    if(sv)sv.addEventListener('change',function(){ TCR.svc=sv.value; go('cr-gantt'); });
+    if(t)t.addEventListener('click',function(){ TCR.svc=''; go('cr-gantt'); });
+    document.querySelectorAll('[data-tcrsvc],[data-tcrgraf]').forEach(function(el){
+      el.addEventListener('click',function(){
+        var id=el.getAttribute('data-tcrsvc')||el.getAttribute('data-tcrgraf');
+        if(TCR.svc===id&&el.hasAttribute('data-tcrgraf'))return;
+        TCR.svc=(TCR.svc===id)?'':id; go('cr-gantt'); window.scrollTo(0,0);
+      });
+    });
+  }
   function grafTabsHTML(){
     var b=function(v,rot,dica){
       return '<button class="subtab'+(GRAF_TAB===v?' active':'')+'" data-graftab="'+v+'" title="'+escAttr(dica)+'">'+rot+'</button>';
@@ -32485,6 +32682,7 @@
       b('gantt','Gantt','Barras por tarefa: início, término e duração')+
       b('lb','Gráfico da linha de balanço','As etapas de um serviço marchando pelos lotes')+
       b('tc','Gráfico de tempo-caminho','Todas as frentes no mesmo par de eixos: tempo × lote')+
+      b('tcr','Tempo-caminho resumido','Lotes × semanas com a cor de cada serviço, e a produção prevista por semana com a média — por cenário')+
       b('prod','Produção dos serviços','Previsto do cronograma × apontado na Produção Diária')+
     '</div>';
   }
@@ -32497,11 +32695,13 @@
     if(!LOTS.length||!SERV.length)
       return head('Gráficos do cronograma','',null)+'<div class="card"><div class="note">Cadastre os serviços e os lotes da obra primeiro (Tempo Caminho &rarr; Serviços / Lotes &amp; Quantidades).</div></div>';
     var sub=(GRAF_TAB==='prod')?'O que o cronograma previu e o que a obra apontou, serviço por serviço.'
+           :(GRAF_TAB==='tcr')?'Lotes × semanas por serviço e a produção prevista de cada semana, com a média do período — no cenário que você escolher.'
            :(GRAF_TAB==='lb')?'As etapas de um serviço marchando pelos lotes.'
            :(GRAF_TAB==='tc')?'Tempo no eixo horizontal, lotes no vertical: cada linha é uma frente andando pela obra.'
            :'Cronograma em barras: tarefa, início, término e duração.';
     var corpo;
     if(GRAF_TAB==='prod')corpo=grafProdHTML();
+    else if(GRAF_TAB==='tcr')corpo=grafTcrHTML();
     else if(GRAF_TAB==='gantt')corpo=ganttCardHTML();
     else if(GRAF_TAB==='tc')corpo='<div class="card">'+tcLinhasCtlHTML()+tcLinhasSVG()+
       '<div class="note" style="margin-top:8px">'+
