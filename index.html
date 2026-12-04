@@ -21216,7 +21216,39 @@
       Object.keys(ativo).forEach(function(c){ if(out[eq.si])out[eq.si][+c-1]+=1; });
       porEquipe.push({si:eq.si,team:eq.team,sem:Object.keys(ativo).map(Number)});
     });
-    return {teamsByService:out,tw:twCal,isHoliday:isHoliday,porEquipe:porEquipe};
+    /* Equipe compartilhada: é UMA equipe física fazendo mais de um serviço — a equipe 2 do
+     * conjunto que trabalha no aterro e no CFT na mesma semana é a mesma gente, e conta uma vez.
+     * A semana fica com um serviço só (o de composição maior; empate, o primeiro), e é por ele
+     * que ela entra no histograma. Na leitura "mobilização → desmobilização" a equipe também não
+     * desmobiliza no vão entre um serviço e outro do conjunto: segue contando pelo último que fez.
+     * O bruto (sem isso) continua disponível para quem quer saber quantas equipes passaram em
+     * cada serviço. Serviço sob macro-grupo ligado fica de fora: lá quem conta é o macro. */
+    var bruto={}; Object.keys(out).forEach(function(k){ bruto[k]=out[k].slice(); });
+    var pesoSv=function(si){ var t=0; (((SERV[si].cfg||{}).crew)||[]).forEach(function(it){ t+=+it.qtyPerTeam||0; }); return t; };
+    var porGrupo={};   // "g::equipe" -> {semana de calendário: [si...]}
+    porEquipe.forEach(function(eq){
+      var sv=SERV[eq.si], ec=ecDe(sv);
+      if(!ec||servicoSobMacro(sv))return;
+      var gk=ec.g+'::'+eq.team, m=porGrupo[gk]||(porGrupo[gk]={});
+      eq.sem.forEach(function(c){ (m[c]||(m[c]=[])).push(eq.si); });
+    });
+    Object.keys(porGrupo).forEach(function(gk){
+      var m=porGrupo[gk], sems=Object.keys(m).map(Number).sort(function(a,b){ return a-b; }), dono={};
+      sems.forEach(function(c){
+        var lista=m[c], v=lista[0];
+        lista.forEach(function(si){ if(pesoSv(si)>pesoSv(v)||(pesoSv(si)===pesoSv(v)&&si<v))v=si; });
+        dono[c]=v;
+        lista.forEach(function(si){ if(si!==v&&out[si])out[si][c-1]-=1; });
+      });
+      for(var i=1;i<sems.length;i++){
+        var a=sems[i-1], b=sems[i];
+        if(b-a<=1)continue;
+        var preenche=continuo;
+        if(!preenche){ preenche=true; for(var c2=a+1;c2<b;c2++)if(!isHoliday[c2-1]){ preenche=false; break; } }
+        if(preenche)for(var c3=a+1;c3<b;c3++)if(out[dono[a]])out[dono[a]][c3-1]+=1;
+      }
+    });
+    return {teamsByService:out,teamsBruto:bruto,tw:twCal,isHoliday:isHoliday,porEquipe:porEquipe};
   }
   /** Demanda de recursos por semana = equipes ativas do serviço × qtd/equipe cadastrada (direto)
    * + composição de Apoio Administrativo, constante em todas as semanas do cronograma já que
@@ -21262,7 +21294,7 @@
       var ini=-1, fim=-1;
       SERV.forEach(function(s,si){
         if(!macroTem(m,s))return;
-        var teams=teamsByService[si]||[];
+        var teams=(atbw.teamsBruto||teamsByService)[si]||[];
         for(var i=0;i<teams.length;i++){
           if(!(teams[i]>0))continue;
           if(ini<0||i<ini)ini=i;
@@ -28839,7 +28871,7 @@
         var pr=k.split('::'); if(+pr[2]!==si)return;
         var w4=+pr[0]; if(w4<=tw)real[w4]+=realSem[k];
       });
-      var times=(atbw.teamsByService&&atbw.teamsByService[si])||[];
+      var times=((atbw.teamsBruto||atbw.teamsByService||{})[si])||[];
       for(var w5=1;w5<=tw;w5++){
         if(!(prev[w5]>0||lb[w5]>0||real[w5]>0))continue;
         var r=wsP.addRow([relGrupo(sv),sv.n,relSigla(sv),sv.u,w5,relRotSem(w5),fmtDate(mondayOf(w5)),relMes(w5),
