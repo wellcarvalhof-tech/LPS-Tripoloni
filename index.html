@@ -33756,7 +33756,7 @@
    *  todos os lotes e todas as semanas rotulados. Os rótulos ficam presos na borda (semanas à
    *  esquerda, lotes embaixo) enquanto se rola. O tamanho em pixels é posto por tcrAjusta(). */
   var TCR_CW=18, TCR_CH=12, TCR_BASE=1000;
-  function tcrMatrizSVG(cell,lots,wIni,wFim){
+  function tcrMatrizSVG(cell,lots,wIni,wFim,umSo){
     var n=Math.max(1,lots.length), nW=Math.max(1,wFim-wIni+1);
     var labelW=56, cw=Math.max(TCR_CW,(TCR_BASE-labelW)/n), ch=TCR_CH;
     var gW=n*cw, gH=nW*ch;
@@ -33783,6 +33783,12 @@
       var cx=c2*cw+cw/2, nome=escAttr(LOTS[lots[c2]]);
       xs+=rot?('<text class="axm" transform="translate('+(cx+lfs*0.35).toFixed(2)+',4) rotate(90)" text-anchor="start" style="font-size:'+lfs+'px">'+nome+'</text>')
              :('<text class="axm" x="'+cx.toFixed(2)+'" y="'+(lfs+4)+'" text-anchor="middle" style="font-size:'+lfs+'px">'+nome+'</text>');
+    }
+    if(umSo){
+      // impressão: um SVG só, que escala inteiro pro tamanho da folha
+      var TW=labelW+gW, TH=gH+footH;
+      return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 '+TW.toFixed(2)+' '+TH.toFixed(2)+'" class="tcrPrint">'+
+        '<g>'+ys+'</g><g transform="translate('+labelW+',0)">'+cells+'</g><g transform="translate('+labelW+','+gH+')">'+xs+'</g></svg>';
     }
     var sv=function(uw,uh,extra,body){
       return '<svg data-tcru="'+uw.toFixed(2)+','+uh.toFixed(2)+'" viewBox="0 0 '+uw.toFixed(2)+' '+uh.toFixed(2)+'" width="'+uw.toFixed(0)+'" height="'+uh.toFixed(0)+'" style="display:block;'+extra+'">'+body+'</svg>';
@@ -33863,6 +33869,9 @@
         '<label style="font-size:12.5px;display:flex;gap:6px;align-items:center">Cenário da análise '+cenSel+'</label>'+
         '<label style="font-size:12.5px;display:flex;gap:6px;align-items:center">Serviço '+svcSel+'</label>'+
         (TCR.svc?'<button class="btn" id="tcrTodos">← Ver todos</button>':'')+
+        '<span style="flex:1"></span>'+
+        '<button class="btn" id="tcrXls" title="O quadro com as cores dos serviços, a produção semana a semana e os gráficos — do jeito que está na tela (cenário, serviço e serviços marcados)">↧ Exportar Excel</button>'+
+        '<button class="btn" id="tcrPdf" title="Abre a impressão: escolha Salvar como PDF">⎙ PDF</button>'+
         '</div><div class="note" style="margin-top:6px">O cenário escolhido aqui vale só para esta aba — a referência da obra (Curva S, histograma, relatórios) não muda. '+
         'O quadro mostra todos os lotes em exibição e todas as semanas, sempre na mesma resolução: o que não couber na tela rola. '+
         'Marque ou desmarque os serviços acima do quadro para escolher quais aparecem (no quadro e nos gráficos de produção). '+
@@ -33871,18 +33880,7 @@
       /* Com um serviço escolhido o quadro fica do MESMO tamanho (todos os lotes, todas as
        * semanas do plano): só os outros serviços somem. Assim dá pra ver onde ele cai no
        * desenho inteiro da obra, sem o eixo mudar de escala entre uma escolha e outra. */
-      var cell={}, prod=SERV.map(function(){ return {}; }), wIni=0, wFim=0;
-      segs.forEach(function(sg){
-        if(!SERV[sg.si])return;
-        for(var i=0;i<sg.dur;i++){
-          var q=+((sg.wq||[])[i])||0; if(!(q>0))continue;
-          var w=sg.start+i;
-          prod[sg.si][w]=(prod[sg.si][w]||0)+q;
-          if(!wIni||w<wIni)wIni=w; if(w>wFim)wFim=w;
-          if(siSel>=0?sg.si!==siSel:!!TCR.oc[SERV[sg.si].id])continue;
-          var k=w+'::'+sg.li, arr=cell[k]||(cell[k]=[]); if(arr.indexOf(sg.si)<0)arr.push(sg.si);
-        }
-      });
+      var CP=tcrCelulas(segs,siSel), cell=CP.cell, prod=CP.prod, wIni=CP.wIni, wFim=CP.wFim;
       var temLote={};
       Object.keys(cell).forEach(function(k){ temLote[k.split('::')[1]]=true; });
       var nLotSel=lotIdxs.filter(function(li){ return temLote[li]; }).length;
@@ -33932,10 +33930,236 @@
         'A <b>média</b> é a quantidade do período ÷ semanas com produção — semana em que o serviço espera entre lotes não puxa a média pra baixo.</div>';
     });
   }
+  /** Células do quadro (lote × semana → serviços) e produção por serviço e semana. Os
+   *  serviços ocultos (ou todos menos o escolhido) somem do quadro mas seguem na produção. */
+  function tcrCelulas(segs,siSel){
+    var cell={}, prod=SERV.map(function(){ return {}; }), wIni=0, wFim=0;
+    segs.forEach(function(sg){
+      if(!SERV[sg.si])return;
+      for(var i=0;i<sg.dur;i++){
+        var q=+((sg.wq||[])[i])||0; if(!(q>0))continue;
+        var w=sg.start+i;
+        prod[sg.si][w]=(prod[sg.si][w]||0)+q;
+        if(!wIni||w<wIni)wIni=w; if(w>wFim)wFim=w;
+        if(siSel>=0?sg.si!==siSel:!!TCR.oc[SERV[sg.si].id])continue;
+        var k=w+'::'+sg.li, arr=cell[k]||(cell[k]=[]); if(arr.indexOf(sg.si)<0)arr.push(sg.si);
+      }
+    });
+    return {cell:cell,prod:prod,wIni:wIni,wFim:wFim};
+  }
+  /* ---------- Exportar o tempo-caminho resumido (Excel e PDF) ----------
+   * Sai o que está na tela: o cenário, o serviço escolhido e os serviços marcados. Tudo que
+   * depende do cenário (nomes, cores, rótulos de semana, os SVGs) é resolvido DENTRO dele e
+   * vira dado simples — a gravação do Excel é assíncrona e já roda fora do cenário. */
+  function tcrDados(comSVG){
+    var cenRot=(tcrOpcoes().filter(function(o){ return o.v===TCR.cen; })[0]||{rot:''}).rot;
+    return tcrNoCenario(function(build){
+      var segs=viewSegs(build()||[]).filter(function(g){ return g.dur>0; });
+      var lotIdxs=viewLotIdxs();
+      var siSel=-1; if(TCR.svc)SERV.forEach(function(sv,i){ if(sv.id===TCR.svc)siSel=i; });
+      var CP=tcrCelulas(segs,siSel);
+      if(!CP.wIni)return null;
+      var sig=svcSiglas();
+      var svs=SERV.map(function(sv,i){
+        var ks=Object.keys(CP.prod[i]).map(Number).sort(function(a,b){ return a-b; });
+        var tot=0, nP=0, pico=0; ks.forEach(function(w){ var v=CP.prod[i][w]; tot+=v; if(v>0)nP++; pico=Math.max(pico,v); });
+        return {i:i,id:sv.id,n:sv.n,u:sv.u||'un',cor:svcColor(sv),sig:sig[i]||'',
+          vis:siSel>=0?i===siSel:!TCR.oc[sv.id],tot:tot,nP:nP,media:nP?tot/nP:0,pico:pico,
+          w0:ks.length?ks[0]:0,w1:ks.length?ks[ks.length-1]:0};
+      });
+      var sem=[]; for(var w=CP.wIni;w<=CP.wFim;w++){ var d=mondayOf(w); sem.push({w:w,rot:rotSem(d),data:d,mes:tcrMesRot(d)}); }
+      var lotes=lotIdxs.map(function(li){ return {li:li,nome:String(LOTS[li]||'')}; });
+      var out={cen:cenRot,svs:svs,sem:sem,lotes:lotes,cell:CP.cell,prod:CP.prod,wIni:CP.wIni,wFim:CP.wFim,siSel:siSel,
+        rotW:{}};
+      sem.forEach(function(x){ out.rotW[x.w]=x.rot; });
+      if(comSVG){
+        out.matriz=tcrMatrizSVG(CP.cell,lotIdxs,CP.wIni,CP.wFim,true);
+        out.graf=svs.filter(function(x){ return x.vis&&x.nP>0; }).map(function(x){
+          var ws=[]; for(var w2=x.w0;w2<=x.w1;w2++)ws.push(w2);
+          var vals=ws.map(function(w3){ return CP.prod[x.i][w3]||0; });
+          return {x:x,per:tcrMesRot(mondayOf(ws[0])).toLowerCase()+(ws.length>1?(' a '+tcrMesRot(mondayOf(ws[ws.length-1])).toLowerCase()):''),
+            nW:ws.length,svg:tcrProdSVG(ws,vals,x.cor,x.media,false)};
+        });
+      }
+      return out;
+    });
+  }
+  function tcrNomeArq(ext){
+    var nome=((window._OBRA&&window._OBRA.nome)||'obra').replace(/[\\/:*?"<>|]+/g,'_').trim()||'obra';
+    return 'tempo-caminho-resumido_'+nome+'_'+new Date().toISOString().slice(0,10)+'.'+ext;
+  }
+  async function tcrExcel(){
+    if(typeof ExcelJS==='undefined'){ alert('Biblioteca de planilha (ExcelJS) não carregou.'); return; }
+    var T=tcrDados(false);
+    if(!T){ alert('Nada previsto neste cenário pra exportar.'); return; }
+    var argb=function(hex){ return 'FF'+String(hex||'#888888').replace('#','').slice(0,6).toUpperCase(); };
+    var wb=new ExcelJS.Workbook(); wb.creator='LPS Tripoloni'; wb.created=new Date();
+    var vis=T.svs.filter(function(x){ return x.vis; });
+    var wsR=wb.addWorksheet('Resumo');   // a capa é a primeira aba; o conteúdo entra no fim
+
+    /* ---- o quadro: uma linha por semana (a mais recente em cima, como na tela), uma coluna por lote ---- */
+    var ws=wb.addWorksheet('Tempo-caminho',{views:[{state:'frozen',xSplit:2,ySplit:1}]});
+    ws.columns=[{width:10},{width:11}].concat(T.lotes.map(function(){ return {width:3.6}; }));
+    var cab=ws.addRow(['Semana','Início'].concat(T.lotes.map(function(l){ return l.nome; })));
+    cab.height=Math.min(160,Math.max(40,7*Math.max.apply(null,T.lotes.map(function(l){ return l.nome.length; }).concat([4]))));
+    cab.eachCell(function(c,ci){
+      c.font={bold:true,size:8,color:{argb:'FFFFFFFF'}};
+      c.fill={type:'pattern',pattern:'solid',fgColor:{argb:'FF1F3A4D'}};
+      c.alignment=ci>2?{textRotation:90,vertical:'bottom',horizontal:'center'}:{vertical:'bottom'};
+    });
+    for(var k=T.sem.length-1;k>=0;k--){
+      var S=T.sem[k];
+      var r=ws.addRow([S.rot,S.data]);
+      r.height=12; r.font={size:8};
+      r.getCell(2).numFmt='dd/mm/yy';
+      T.lotes.forEach(function(l,ci){
+        var arr=T.cell[S.w+'::'+l.li]; if(!arr||!arr.length)return;
+        var c=r.getCell(3+ci), sv0=T.svs[arr[0]];
+        c.value=arr.map(function(si){ return T.svs[si].sig; }).join('/');
+        c.fill={type:'pattern',pattern:'solid',fgColor:{argb:argb(sv0.cor)}};
+        c.font={size:6,color:{argb:argb(pickFont(sv0.cor))}};
+        c.alignment={horizontal:'center',vertical:'middle',shrinkToFit:true};
+        c.border={top:{style:'hair',color:{argb:'FFFFFFFF'}},bottom:{style:'hair',color:{argb:'FFFFFFFF'}},
+                  left:{style:'hair',color:{argb:'FFFFFFFF'}},right:{style:'hair',color:{argb:'FFFFFFFF'}}};
+        if(arr.length>1)c.note=arr.map(function(si){ return T.svs[si].n; }).join(' + ');
+      });
+    }
+    ws.addRow([]);
+    ws.addRow(['Cada célula é um lote numa semana, na cor do serviço, com a sigla dele. Mais de um serviço na mesma célula: as siglas aparecem juntas, a cor é a do primeiro, e o comentário da célula traz os nomes.']).font={size:8,italic:true};
+
+    /* ---- os serviços: legenda e resumo ---- */
+    var wsS=wb.addWorksheet('Serviços');
+    relCabecalho(wsS,['Cor','Sigla','Serviço','Unidade','No quadro','Total previsto','Semanas com produção','Média por semana','Pico semanal','Primeira semana','Última semana'],
+      [6,9,36,9,10,15,12,14,13,13,13]);
+    T.svs.forEach(function(x){
+      var r=wsS.addRow(['',x.sig,x.n,x.u,x.vis?'sim':'não',x.tot,x.nP,x.media,x.pico,x.nP?T.rotW[x.w0]:'',x.nP?T.rotW[x.w1]:'']);
+      r.font={size:10,color:x.vis?undefined:{argb:'FF8A949E'}};
+      r.getCell(1).fill={type:'pattern',pattern:'solid',fgColor:{argb:argb(x.cor)}};
+      [6,8,9].forEach(function(c){ r.getCell(c).numFmt='#,##0'; });
+    });
+    wsS.addRow([]);
+    wsS.addRow(['','','Média = total ÷ semanas com produção (semana em que o serviço espera entre lotes não entra).']).font={size:9,italic:true};
+
+    /* ---- produção semana a semana, e um gráfico por serviço ---- */
+    var comProd=vis.filter(function(x){ return x.nP>0; });
+    var wsP=wb.addWorksheet('Produção semanal',{views:[{state:'frozen',xSplit:3,ySplit:1}]});
+    relCabecalho(wsP,['Semana','Início','Mês'].concat(comProd.map(function(x){ return x.n+' ('+x.u+')'; })),
+      [10,11,9].concat(comProd.map(function(){ return 16; })));
+    var linhaDe={};
+    T.sem.forEach(function(S){
+      var r=wsP.addRow([S.rot,S.data,S.mes].concat(comProd.map(function(x){ return T.prod[x.i][S.w]||0; })));
+      linhaDe[S.w]=r.number; r.font={size:10};
+      r.getCell(2).numFmt='dd/mm/yy';
+      for(var c=4;c<=3+comProd.length;c++)r.getCell(c).numFmt='#,##0';
+    });
+    var rodape=[['Total',function(x){ return x.tot; }],['Semanas com produção',function(x){ return x.nP; }],
+                ['Média por semana',function(x){ return x.media; }],['Pico',function(x){ return x.pico; }]];
+    rodape.forEach(function(p,ip){
+      var r=wsP.addRow([p[0],'',''].concat(comProd.map(p[1])));
+      r.font={size:10,bold:true};
+      if(ip===0)r.eachCell(function(c){ c.border={top:{style:'thin'}}; });
+      for(var c=4;c<=3+comProd.length;c++)r.getCell(c).numFmt='#,##0';
+    });
+    var graficos=[];
+    if(comProd.length){
+      wb.addWorksheet('Gráficos');
+      var abP='Produção semanal';
+      comProd.forEach(function(x,j){
+        var col=gxColLetra(3+j), l1=linhaDe[x.w0], l2=linhaDe[x.w1];
+        graficos.push({tipo:'bar',titulo:x.n+' — '+x.u+' por semana (média '+fmtBR(Math.round(x.media))+')',numFmt:'#,##0',
+          cat:gxFaixa(abP,'A',l1,'A',l2),
+          series:[{nomeRef:gxFaixa(abP,col,1),val:gxFaixa(abP,col,l1,col,l2),cor:String(x.cor).replace('#','').toUpperCase()}]});
+      });
+    }
+
+    /* ---- capa ---- */
+    wsR.columns=[{width:30},{width:70}];
+    wsR.addRow(['Tempo-caminho resumido']).font={bold:true,size:14};
+    wsR.addRow([]);
+    [['Obra',(window._OBRA&&window._OBRA.nome)||'—'],['Cenário',T.cen],
+     ['Período',T.sem[0].rot+' ('+fmtDate(T.sem[0].data)+') a '+T.sem[T.sem.length-1].rot+' ('+fmtDate(T.sem[T.sem.length-1].data)+')'],
+     ['Lotes no quadro',T.lotes.length+''],
+     ['Serviços no quadro',T.siSel>=0?('só '+T.svs[T.siSel].n):(vis.length+' de '+T.svs.length)],
+     ['Filtro de lotes',filtroLotesTexto()||'todos os lotes'],
+     ['Gerado em',new Date().toLocaleString('pt-BR')]].forEach(function(p){
+      var r=wsR.addRow(p); r.font={size:10}; r.getCell(1).font={size:10,bold:true};
+    });
+    wsR.addRow([]);
+    wsR.addRow(['Abas','Tempo-caminho (o quadro) · Serviços (legenda e resumo) · Produção semanal · Gráficos']).font={size:10};
+
+    var buf=await wb.xlsx.writeBuffer();
+    if(graficos.length)buf=await gxInjeta(buf,'Gráficos',graficos);
+    var blob=new Blob([buf],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
+    var url=URL.createObjectURL(blob);
+    var a=document.createElement('a'); a.href=url; a.download=tcrNomeArq('xlsx');
+    document.body.appendChild(a); a.click(); document.body.removeChild(a);
+    setTimeout(function(){ URL.revokeObjectURL(url); },2000);
+    toast('Tempo-caminho resumido exportado.');
+  }
+  /** PDF: página montada pra impressão num iframe escondido. Folha 1 é o quadro inteiro,
+   *  escalado pra caber; depois os gráficos de produção, dois por linha. */
+  function tcrPdf(){
+    var T=tcrDados(true);
+    if(!T){ alert('Nada previsto neste cenário pra exportar.'); return; }
+    var e=function(t){ return escAttr(t==null?'':String(t)); };
+    var vis=T.svs.filter(function(x){ return x.vis; });
+    var info=[['Obra',(window._OBRA&&window._OBRA.nome)||'—'],['Cenário',T.cen],
+      ['Período',T.sem[0].rot+' a '+T.sem[T.sem.length-1].rot+' ('+fmtDate(T.sem[0].data)+' a '+fmtDate(T.sem[T.sem.length-1].data)+')'],
+      ['Serviços',T.siSel>=0?('só '+T.svs[T.siSel].n):(vis.length+' de '+T.svs.length+' em exibição')],
+      ['Lotes',T.lotes.length+(filtroLotesTexto()?(' — '+filtroLotesTexto()):'')]];
+    var legenda=vis.map(function(x){
+      return '<span class="lg"><i style="background:'+e(x.cor)+'"></i>'+e(x.n)+(x.sig?' <small>('+e(x.sig)+')</small>':'')+'</span>';
+    }).join('');
+    var h='<!DOCTYPE html><html><head><meta charset="utf-8"><title>'+e('Tempo-caminho resumido - '+((window._OBRA&&window._OBRA.nome)||'obra'))+'</title><style>'+
+      '@page{size:A4 landscape;margin:8mm}*{box-sizing:border-box;-webkit-print-color-adjust:exact;print-color-adjust:exact}'+
+      ':root{--elev:#eef1f4;--surface:#ffffff;--line:#d5dbe0;--muted:#7a8590;--ink:#15202b}'+
+      'body{font-family:Arial,Helvetica,sans-serif;color:#15202b;margin:0;font-size:9px}'+
+      'h1{font-size:14px;margin:0 0 3px}h2{font-size:12px;margin:0 0 6px;color:#1F3A4D}'+
+      '.info{font-size:9px;color:#333;margin-bottom:4px}.info b{color:#15202b}'+
+      '.lgs{display:flex;flex-wrap:wrap;gap:3px 10px;margin:4px 0 6px}.lg{display:inline-flex;align-items:center;gap:4px;font-size:8.5px}'+
+      '.lg i{display:inline-block;width:10px;height:10px;border-radius:2px}.lg small{color:#777}'+
+      '.axm{fill:#4a5560;font-family:Arial,Helvetica,sans-serif}'+
+      'svg.tcrPrint{display:block;width:100%;height:150mm}'+
+      '.pag{break-before:page;page-break-before:always}'+
+      '.grade{display:grid;grid-template-columns:1fr 1fr;gap:8px}'+
+      '.gc{border:1px solid #dde2e6;border-radius:6px;padding:6px 8px;break-inside:avoid;page-break-inside:avoid}'+
+      '.gc .t{font-size:11px;margin-bottom:1px}.gc .n{font-size:8.5px;color:#555;margin-bottom:2px}'+
+      'svg.chart{width:100%;height:auto}svg.chart text{font-family:Arial,Helvetica,sans-serif}'+
+      '.rod{font-size:8px;color:#666;font-style:italic;margin-top:6px}'+
+      '</style></head><body>';
+    h+='<h1>Tempo-caminho resumido — lotes × semanas</h1><div class="info">'+
+      info.map(function(p){ return '<b>'+e(p[0])+':</b> '+e(p[1]); }).join(' &nbsp;·&nbsp; ')+'</div>'+
+      '<div class="lgs">'+legenda+'</div>'+T.matriz+
+      '<div class="rod">Cada coluna é um lote e cada linha uma semana de trabalho (as mais recentes em cima). Gerado em '+e(new Date().toLocaleString('pt-BR'))+'.</div>';
+    if(T.graf.length){
+      h+='<div class="pag"><h2>Produção prevista por semana</h2><div class="grade">'+
+        T.graf.map(function(g){
+          var x=g.x;
+          return '<div class="gc"><div class="t"><b style="color:'+e(x.cor)+'">'+e(x.n)+' previsto</b><span style="color:#777">, '+e(x.u)+' por semana, '+e(g.per)+'</span></div>'+
+            '<div class="n">Total '+fmtBR(Math.round(x.tot))+' '+e(x.u)+' · '+x.nP+' semana'+(x.nP===1?'':'s')+' com produção'+(x.nP<g.nW?(' (de '+g.nW+' no período)'):'')+
+            ' · média '+fmtBR(Math.round(x.media))+' · pico '+fmtBR(Math.round(x.pico))+'</div>'+g.svg+'</div>';
+        }).join('')+'</div>'+
+        '<div class="rod">A média é a quantidade do período ÷ semanas com produção — semana em que o serviço espera entre lotes não puxa a média pra baixo.</div></div>';
+    }
+    h+='</body></html>';
+    var fr=document.createElement('iframe');
+    fr.setAttribute('aria-hidden','true');
+    fr.style.cssText='position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden';
+    document.body.appendChild(fr);
+    var d=fr.contentWindow.document; d.open(); d.write(h); d.close();
+    var tira=function(){ setTimeout(function(){ if(fr.parentNode)fr.parentNode.removeChild(fr); },800); };
+    fr.contentWindow.onafterprint=tira;
+    setTimeout(function(){
+      try{ fr.contentWindow.focus(); fr.contentWindow.print(); }
+      catch(err){ alert('Não deu pra abrir a impressão: '+(err&&err.message)); tira(); }
+    },350);
+  }
   function grafTcrWire(){
     tcrAjusta();
     if(!TCR_RESIZE){ TCR_RESIZE=true; window.addEventListener('resize',tcrAjusta); }
     var c=document.getElementById('tcrCen'), sv=document.getElementById('tcrSvc'), t=document.getElementById('tcrTodos');
+    var bx=document.getElementById('tcrXls'); if(bx)bx.addEventListener('click',function(){ comCarga(tcrExcel); });
+    var bp=document.getElementById('tcrPdf'); if(bp)bp.addEventListener('click',tcrPdf);
     if(c)c.addEventListener('change',function(){ TCR.cen=c.value; go('cr-gantt'); });
     if(sv)sv.addEventListener('change',function(){ TCR.svc=sv.value; go('cr-gantt'); });
     if(t)t.addEventListener('click',function(){ TCR.svc=''; go('cr-gantt'); });
