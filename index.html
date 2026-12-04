@@ -24657,6 +24657,64 @@
     var p=String(k).split('-');
     return MES[(+p[1]||1)-1]+'/'+String(p[0]).slice(2);
   }
+  /* ---------- Vínculo pela planilha e o que não entrou ----------
+   * Toda importação de orçamento (custo e receita) pode trazer a coluna "Serviço do app".
+   * O que não dá pra importar não some calado: vira uma linha em _problemas, com a linha da
+   * planilha, o item e a CAUSA, e o diálogo mostra a lista antes de gravar. */
+  function orcMapaVinculos(){
+    var m={};
+    SERV.forEach(function(sv){ m[chaveNomeServ(sv.n)]=sv.id; });
+    orcMacrofluxos().forEach(function(f){ m[chaveNomeServ('Macrofluxo: '+f.nome)]=macroChaveEap(f.nome); });
+    return m;
+  }
+  /** Texto da célula → vínculo: {svc} quando casa, {erro:causa} quando não, {} vazio e
+   *  {grupo:true} no rótulo "vários serviços" que a exportação põe num grupo misto. */
+  function orcVincDeTexto(t,mapa){
+    var sn=String(t==null?'':t).trim(); if(!sn)return {};
+    var k=chaveNomeServ(sn);
+    if(/^varios/.test(k))return {grupo:true};
+    if(mapa[k])return {svc:mapa[k]};
+    var partes=sn.split(/\s+\+\s+|\s*;\s*/).map(function(p){ return p.trim(); }).filter(Boolean);
+    if(partes.length>1){
+      var ids=[], faltam=[], macro=[];
+      partes.forEach(function(p){
+        var id=mapa[chaveNomeServ(p)];
+        if(!id)faltam.push(p); else if(macroEhEap(id))macro.push(p); else ids.push(id);
+      });
+      if(!faltam.length&&!macro.length)return {svc:orcChaveMix(ids)};
+      if(faltam.length)return {erro:'vários serviços — '+faltam.map(function(p){ return '"'+p+'"'; }).join(', ')+(faltam.length>1?' não existem':' não existe')+' nesta obra'};
+      return {erro:'"'+macro.join('", "')+'" não se combina com outros serviços — use só o macrofluxo ou só serviços'};
+    }
+    if(!SERV.length)return {erro:'a obra ainda não tem serviços cadastrados'};
+    return {erro:'o serviço "'+sn+'" não existe nesta obra (o nome tem que ser igual ao do cadastro)'};
+  }
+  /** Vínculo escrito num GRUPO vale para as composições abaixo dele que não têm o próprio. */
+  function orcHerdaVinculo(itens){
+    var por={}, n=0; itens.forEach(function(i){ por[i.sec+'|'+i.cod]=i; });
+    itens.forEach(function(i){
+      if(!i.folha||i.svc)return;
+      var p=i.pai, g=0;
+      while(p&&g++<60){ var pai=por[i.sec+'|'+p]; if(!pai)break; if(pai.svc){ i.svc=pai.svc; n++; break; } p=pai.pai; }
+    });
+    return n;
+  }
+  /** Célula de número com texto que não se lê: entra como zero, e a causa fica registrada. */
+  function orcProbNum(prob,r,cod,rot,v){
+    if(v==null||typeof v==='number')return;
+    var t=String(v).trim(); if(!t||/^[\s0.,\-–R$%]*$/.test(t))return;
+    if(isFinite(parseFloat(t.replace(/\s|R\$/g,'').replace(/\.(?=\d{3}(\D|$))/g,'').replace(',','.'))))return;
+    prob.push({lin:r+1,item:cod,causa:rot+' "'+t.slice(0,40)+'" não é número — entrou como zero'});
+  }
+  /** A lista do que não entrou, pro diálogo. */
+  function orcProbHTML(P){
+    P=P||[]; if(!P.length)return '';
+    var lim=300;
+    return '<div class="banner" style="margin-top:10px;border-color:var(--warn);display:block">'+
+      '<div style="margin-bottom:6px"><b>'+P.length+(P.length>1?' informações não puderam ser importadas':' informação não pôde ser importada')+'</b> — o resto entra normalmente. Causa de cada uma:</div>'+
+      '<div class="tbl-wrap" style="max-height:220px;overflow:auto"><table class="edtbl" style="font-size:12px;min-width:0"><thead><tr><th>Linha</th><th>Item</th><th>Causa</th></tr></thead><tbody>'+
+      P.slice(0,lim).map(function(p){ return '<tr><td class="mono">'+(p.lin||'—')+'</td><td class="mono">'+escAttr(p.item||'—')+'</td><td style="white-space:normal">'+escAttr(p.causa)+'</td></tr>'; }).join('')+
+      '</tbody></table></div>'+(P.length>lim?'<div class="note" style="margin:4px 0 0">… e mais '+(P.length-lim)+'.</div>':'')+'</div>';
+  }
   function orcAbaPorNome(wb,re){
     var n=(wb.SheetNames||[]).filter(function(x){ return re.test(chaveNomeServ(x)); })[0];
     return n?{nome:n,aoa:XLSX.utils.sheet_to_json(wb.Sheets[n],{header:1,raw:true,defval:null})}:null;
@@ -24708,21 +24766,27 @@
     var novo=orcVazio();
     novo.cfg.arquivo=nomeArq||''; novo.cfg.importadoEm=new Date().toISOString();
     novo.meses=colMes.map(function(x){ return x.mes; });
-    var porSec={}, porChave={}, svcPorNome={};
-    SERV.forEach(function(sv){ svcPorNome[chaveNomeServ(sv.n)]=sv.id; });
-    orcMacrofluxos().forEach(function(f){ svcPorNome[chaveNomeServ('Macrofluxo: '+f.nome)]=macroChaveEap(f.nome); });
+    var porSec={}, porChave={}, mapaV=orcMapaVinculos(), prob=[];
     var semServico=[];
     for(var r=alvo.cab+1;r<alvo.aoa.length;r++){
       var lin=alvo.aoa[r]||[];
       var cd=orcCodigo(col.cod>=0?lin[col.cod]:null);
-      if(!cd)continue;
+      if(!cd){
+        var semCod=String((col.nome>=0?lin[col.nome]:'')||'').trim(), tItem=String((col.cod>=0?lin[col.cod]:'')||'').trim();
+        if(semCod&&tItem&&!/^total/i.test(semCod))prob.push({lin:r+1,item:tItem,causa:'"'+tItem+'" não é um código de item (1, 1.2, 1.2.3…) — a linha ficou de fora'});
+        continue;
+      }
       var nome=String((col.nome>=0?lin[col.nome]:'')||'').trim();
-      if(!nome||/^total/i.test(nome))continue;
+      if(!nome){ prob.push({lin:r+1,item:cd.cod,causa:'item sem descrição — a linha ficou de fora'}); continue; }
+      if(/^total/i.test(nome))continue;
       var nomeSec=String((col.sec>=0?lin[col.sec]:'')||'').trim()||'Planilha';
       var sk=porSec[nomeSec];
       if(!sk){ sk=porSec[nomeSec]='S'+(novo.secoes.length+1); novo.secoes.push({k:sk,nome:nomeSec}); }
       var chave=sk+'|'+cd.cod;
-      if(porChave[chave])continue;
+      if(porChave[chave]){ prob.push({lin:r+1,item:cd.cod,causa:'código repetido na seção "'+nomeSec+'" — ficou a primeira linha com ele'}); continue; }
+      [['qtd','Quantidade'],['cu','Custo unitário'],['custo','Custo total'],['vu','Faturamento unitário'],['venda','Faturamento total']].forEach(function(pn){
+        if(col[pn[0]]>=0)orcProbNum(prob,r,cd.cod,pn[1],lin[col[pn[0]]]);
+      });
       var it={id:chave,sec:sk,cod:cd.cod,nivel:cd.nivel,pai:orcPai(cd.cod),nome:nome,
         un:String((col.un>=0?lin[col.un]:'')||'').trim(),
         qtd:col.qtd>=0?orcNum(lin[col.qtd]):0,
@@ -24735,16 +24799,13 @@
        * que não existe mais na obra fica sem vínculo e é avisado — melhor do que amarrar no
        * serviço errado por semelhança. */
       if(col.svc>=0){
-        var sn=String(lin[col.svc]==null?'':lin[col.svc]).trim();
         /* "vários serviços" e o rotulo que a exportacao poe num no cujos filhos apontam pra
-         * servicos diferentes. Nao e nome de servico e nao pode virar aviso de vinculo perdido. */
-        if(sn&&!/^varios/.test(chaveNomeServ(sn))){
-          var sid=svcPorNome[chaveNomeServ(sn)];
-          if(!sid&&sn.indexOf(' + ')>0){
-            var partes=sn.split(' + ').map(function(p){ return svcPorNome[chaveNomeServ(p)]; });
-            if(partes.every(Boolean))sid=orcChaveMix(partes);
-          }
-          if(sid)it.svc=sid; else if(semServico.indexOf(sn)<0)semServico.push(sn);
+         * servicos diferentes: nao e nome de servico e nao vira aviso de vinculo perdido. */
+        var vk=orcVincDeTexto(lin[col.svc],mapaV);
+        if(vk.svc)it.svc=vk.svc;
+        else if(vk.erro){
+          prob.push({lin:r+1,item:cd.cod,causa:'vínculo: '+vk.erro+' — o item fica sem vínculo'});
+          var sn=String(lin[col.svc]).trim(); if(semServico.indexOf(sn)<0)semServico.push(sn);
         }
       }
       colMes.forEach(function(x){
@@ -24767,6 +24828,8 @@
       novo.meses=[hoje.getFullYear()+'-'+('0'+(hoje.getMonth()+1)).slice(-2)];
     }
     novo._semServico=semServico;
+    novo._herdados=(col.svc>=0)?orcHerdaVinculo(novo.itens):0;
+    novo._problemas=prob;
     /* Se o arquivo traz a coluna do vínculo, ela é a verdade sobre o vínculo — inclusive
      * quando vem vazia de propósito. Quem importa precisa saber disso pra não deixar o
      * vínculo antigo passar por cima do que está escrito na planilha. */
@@ -24957,6 +25020,7 @@
         col.cu=ach(/^(pr(eco)? (de )?custo( unit\w*)?|pr(eco)? unit\w*|custo unit\w*|valor unit\w*)$/,[col.custo]);
         col.venda=ach(/^(venda total|total (de |da )?venda|pr(eco)? (de )?venda total|fatur\w* total)$/);
         col.vu=ach(/^(pr(eco)? (de )?venda( unit\w*)?|venda unit\w*|fatur\w* unit\w*)$/,[col.venda]);
+        col.svc=ach(/^(servico( do app)?|vinculo( com (o )?servico)?)$/);
         if(col.cu<0&&col.custo<0&&col.vu<0&&col.venda<0)continue;
         alvo={nome:n,aoa:aoa,cab:i,col:col}; break;
       }
@@ -24968,7 +25032,7 @@
     var novo=orcVazio();
     novo.cfg.arquivo=nomeArq||''; novo.cfg.importadoEm=new Date().toISOString();
     novo.cfg.formato='planilha-quantidades';
-    var sec=null, nSec=0, porChave={};
+    var sec=null, nSec=0, porChave={}, prob=[], mapaV=col.svc>=0?orcMapaVinculos():null;
     for(var r=alvo.cab+1;r<aoa.length;r++){
       var lin=aoa[r]||[];
       var a=txt(lin[col.item]);
@@ -24977,17 +25041,25 @@
       var cd=orcCodigoLivre(a);
       if(!cd){
         /* Texto na coluna Item sem descrição é título de seção (DUPLICAÇÃO, MARGINAIS…).
-         * Com descrição, é linha que não se sabe ler — fica de fora. */
+         * Com descrição, é linha que não se sabe ler — fica de fora, e é dito por quê. */
+        if(nome&&!/quadro|planilha|total|^item\b/i.test(a)&&!/^total/i.test(nome))
+          prob.push({lin:r+1,item:a,causa:'"'+a+'" não é um código de item (1, 1.2, 1.2.3…) — a linha ficou de fora'});
         if(nome||/quadro|planilha|total|^item\b/i.test(a))continue;
         nSec++; sec={k:'S'+nSec,nome:a}; novo.secoes.push(sec);
         continue;
       }
       /* Descrição começando com "Total" NÃO é linha de total aqui: com código de item, é grupo
        * ("S15. 1. Total de materiais expostos") — linha de total de verdade não tem código. */
-      if(!nome)continue;
+      if(!nome){ prob.push({lin:r+1,item:cd.cod,causa:'item sem descrição — a linha ficou de fora'}); continue; }
       if(!sec){ nSec++; sec={k:'S'+nSec,nome:'Planilha'}; novo.secoes.push(sec); }
       var chave=sec.k+'|'+cd.cod;
-      if(porChave[chave])continue;                   // código repetido na mesma seção: fica o 1º
+      if(porChave[chave]){                            // código repetido na mesma seção: fica o 1º
+        prob.push({lin:r+1,item:cd.cod,causa:'código repetido'+(nSec>1||sec.nome!=='Planilha'?' na seção "'+sec.nome+'"':'')+' — ficou a primeira linha com ele'});
+        continue;
+      }
+      [['qtd','Quantidade'],['cu','Preço unitário de custo'],['custo','Custo total'],['vu','Preço de venda'],['venda','Venda total']].forEach(function(pn){
+        if(col[pn[0]]>=0)orcProbNum(prob,r,cd.cod,pn[1],lin[col[pn[0]]]);
+      });
       var q=orcNum(val(lin,col.qtd)), cu=orcNum(val(lin,col.cu)), vu=orcNum(val(lin,col.vu));
       /* Sem coluna de total, o total é quantidade × unitário — é o que a planilha faria. Em
        * linha de "%" a quantidade é percentual de um valor base: 25 % de 1.000 é 250. */
@@ -24997,6 +25069,11 @@
       var it={id:chave,sec:sec.k,cod:cd.cod,nivel:cd.nivel,pai:orcPai(cd.cod),nome:nome,
         un:txt(val(lin,col.un)),qtd:q,cu:cu,custo:ct,vu:vu,venda:vt,
         comp:txt(val(lin,col.comp)),folha:false,svc:null,pm:{},rm:{}};
+      if(mapaV){
+        var vk=orcVincDeTexto(lin[col.svc],mapaV);
+        if(vk.svc)it.svc=vk.svc;
+        else if(vk.erro)prob.push({lin:r+1,item:cd.cod,causa:'vínculo: '+vk.erro+' — o item fica sem vínculo'});
+      }
       porChave[chave]=it;
       novo.itens.push(it);
     }
@@ -25036,7 +25113,10 @@
     var temCusto=novo.itens.some(function(x){ return x.custo>0; });
     var temVenda=novo.itens.some(function(x){ return x.venda>0; });
     novo.cfg.base=(!temCusto&&temVenda)?'venda':'custo';
-    novo._semServico=[]; novo._temColunaSvc=false; novo._temAvanco=false;
+    novo._semServico=[]; novo._temColunaSvc=col.svc>=0; novo._temAvanco=false;
+    novo._herdados=col.svc>=0?orcHerdaVinculo(novo.itens):0;
+    novo._vinculosDoArquivo=novo.itens.filter(function(i){ return i.folha&&!!i.svc; }).length;
+    novo._problemas=prob;
     var soma=0; novo.itens.forEach(function(x){ if(x.folha)soma+=novo.cfg.base==='venda'?x.venda:x.custo; });
     novo._somaLida=soma;
     var hoje=new Date();
@@ -25293,13 +25373,9 @@
         var novo;
         try{ novo=orcLerWorkbook(wb,file.name,modo); novo._modoImport=modo||''; }
         catch(e){ alert('Não consegui ler a planilha: '+((e&&e.message)||e)); return; }
-        /* Vinculo que veio pelo nome e nao existe mais: avisa antes, senao o item entra sem
-         * vinculo e a AVA deixa de medir aquele avanco sem ninguem perceber. */
-        if(novo._semServico&&novo._semServico.length)
-          alert(novo._semServico.length+' serviço(s) citados na planilha não existem mais nesta obra e os itens ficaram sem vínculo:'+
-            String.fromCharCode(10)+String.fromCharCode(10)+novo._semServico.slice(0,12).join(', ')+
-            (novo._semServico.length>12?(' e mais '+(novo._semServico.length-12)):'')+
-            String.fromCharCode(10)+String.fromCharCode(10)+'Dá pra revincular na própria tela depois de importar.');
+        /* Vinculo que veio pelo nome e nao existe mais (e tudo o mais que nao entra) aparece
+         * na lista do dialogo, com a causa — senao o item entra sem vinculo e a AVA deixa de
+         * medir aquele avanco sem ninguem perceber. */
         orcDialogoImport(novo);
       }).catch(function(e){ alert('Não consegui abrir o arquivo: '+((e&&e.message)||e)); });
     });
@@ -25337,6 +25413,7 @@
      * importação —, e desmarcar a estrutura muda o sentido da operação: em vez de trocar o
      * orçamento, atualiza só os valores dos itens que já existem, casando pelo código. */
     var disp=orcDisponivel(novo);
+    disp.svcMant=!!novo._temColunaSvc&&nAnt>0;
     var cx=function(k,rot,ajuda,ligado){
       if(!disp[k])return '<label class="lotchip other" style="opacity:.45" title="a planilha não traz isto">'+
         '<input type="checkbox" disabled>'+rot+'</label>';
@@ -25351,6 +25428,7 @@
         cx('venda','Faturamento','Faturamento unitário e total.',!soDist)+
         cx('crono','Cronograma de custo','A distribuição do custo por mês (a COTA).',true)+
         cx('svc','Vínculo com os serviços','A coluna "Serviço do app" da planilha.',true)+
+        cx('svcMant','Manter o vínculo atual onde a planilha está em branco','Item que a planilha deixa sem serviço fica com o vínculo que já tinha aqui (casando pelo código). Desmarcado, a planilha manda: em branco é sem vínculo.',false)+
         cx('avanco','Avanço mensal (%)','O avanço de cada item mês a mês, que a planilha traz em percentual. Entra como apontamento MANUAL: a atividade passa a tirar o avanço daqui, e não do cronograma do app.',true)+
       '</div><div class="note" style="margin:6px 0 0" id="oiNota"></div></div>';
     var back=document.createElement('div'); back.className='segmenu-backdrop';
@@ -25365,7 +25443,8 @@
         '<tr><td>Faturamento total</td><td class="r mono">'+fmtMoeda(tv)+'</td></tr>'+
         '<tr><td>Cronograma de custo</td><td class="r mono">'+(novo.meses.length>1?(novo.meses.length+' meses · '+orcMesLabel(novo.meses[0])+' a '+orcMesLabel(novo.meses[novo.meses.length-1])+' · '+fmtMoeda(tpm)):'<span style="color:var(--warn)">não encontrado</span>')+'</td></tr>'+
         '<tr><td>Vínculo com os serviços</td><td class="r mono">'+(novo._temColunaSvc
-          ? ((novo._vinculosDoArquivo||0)+' de '+novo.itens.length+' itens vêm vinculados pela planilha — ela manda')
+          ? ((novo._vinculosDoArquivo||0)+' de '+novo.itens.length+' itens vêm vinculados pela planilha'+
+             (novo._herdados?(' ('+novo._herdados+' pelo grupo)'):'')+' — ela manda')
           : '<span style="color:var(--warn)">a planilha não traz a coluna — os vínculos atuais são mantidos</span>')+'</td></tr>'+
         (nAnt?('<tr><td style="color:var(--crit)">Orçamento atual</td><td class="r mono" style="color:var(--crit)">'+nAnt+' itens serão substituídos</td></tr>'):'')+
       '</tbody></table></div>'+
@@ -25378,6 +25457,7 @@
           [(novo._recalc.custo?(novo._recalc.custo+' linha(s) de custo'):''),
            (novo._recalc.venda?(novo._recalc.venda+' linha(s) de faturamento'):'')].filter(Boolean).join(' e ')+
           ' o <b>valor total da planilha não fecha com quantidade × unitário</b>. Valeu o unitário, que é o número que a planilha usa pra calcular a margem do item.</div></div>'):'')+
+      orcProbHTML(novo._problemas)+
       escolhasHTML+
       '<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px">'+
         '<button class="btn" id="oiCancel">Cancelar</button>'+
@@ -25441,6 +25521,7 @@
           if(!o.venda){ i.vu=v?v.vu:0; i.venda=v?v.venda:0; }
           if(!o.crono)i.pm=(v&&v.pm)?v.pm:{};
           if(!(o.svc&&novo._temColunaSvc))i.svc=v?(v.svc||null):null;
+          else if(!i.svc&&o.svcMant&&v&&v.svc)i.svc=v.svc;
           /* Avanço que veio na planilha: entra como apontamento manual, senão ficaria
            * gravado sem nunca ser usado — a AVA só olha o manual quando o item está marcado. */
           if(o.avanco&&novo._temAvanco&&Object.keys(i.rm||{}).length){ if(i.folha!==false)i.fonteAvanco='manual'; }
@@ -25464,7 +25545,7 @@
           if(o.custo){ it.cu=n.cu; it.custo=n.custo; }
           if(o.venda){ it.vu=n.vu; it.venda=n.venda; }
           if(o.crono)it.pm=n.pm;
-          if(o.svc&&novo._temColunaSvc)it.svc=n.svc;
+          if(o.svc&&novo._temColunaSvc&&(n.svc||!o.svcMant))it.svc=n.svc;
           if(o.avanco&&novo._temAvanco&&Object.keys(n.rm||{}).length){ it.rm=n.rm; it.fonteAvanco='manual'; }
         });
         if(o.crono&&novo.meses.length)alvo.meses=novo.meses.slice();
@@ -25512,22 +25593,26 @@
     if(!lido)throw new Error('Não reconheci a planilha. Ela precisa ter, numa linha de cabeçalho, as colunas Item, Descrição, Quantidade e Preço de Venda (ou Pr. Venda Total) — o formato do Compor.');
     var temVenda=lido.itens.some(function(x){ return x.venda||x.vu||(x._proprio&&x._proprio.venda); });
     if(!temVenda)throw new Error('A planilha não traz preço de venda: a EAP de receita precisa da coluna Preço de Venda ou Pr. Venda Total preenchida.');
-    var itens=[], nProprio=0;
+    var itens=[], nProprio=0, porCod={};
+    lido.itens.forEach(function(x){ porCod[x.sec+'|'+x.cod]=x; });
+    /* O vínculo de um grupo vale pra baixo: a linha "(item original)" dele herda o do grupo
+     * ou, sem ele, o do ancestral mais próximo que tiver. */
+    var vincAcima=function(x){ var v=x.svc, p=x.pai, g=0; while(!v&&p&&g++<60){ var a=porCod[x.sec+'|'+p]; if(!a)break; v=a.svc; p=a.pai; } return v||null; };
     lido.itens.forEach(function(x){
       itens.push({id:x.id,sec:x.sec,cod:x.cod,nivel:x.nivel,pai:x.pai,nome:x.nome,un:x.un||'',
-        qtd:x.folha?orcNum(x.qtd):0,vu:x.folha?orcNum(x.vu):0,venda:x.folha?orcNum(x.venda):0,folha:x.folha,svc:null});
+        qtd:x.folha?orcNum(x.qtd):0,vu:x.folha?orcNum(x.vu):0,venda:x.folha?orcNum(x.venda):0,folha:x.folha,svc:x.folha?(x.svc||null):null});
       var p=x._proprio;
       if(p&&p.venda){
         /* O preço próprio do item vira uma linha-filha "(item original)": o grupo continua
          * somando os filhos, e o dinheiro dele não some. */
         var q=orcNum(p.qtd), vu=orcNum(p.vu), v=orcNum(p.venda);
         itens.push({id:x.sec+'|'+x.cod+'.0',sec:x.sec,cod:x.cod+'.0',nivel:x.nivel+1,pai:x.cod,
-          nome:x.nome+' (item original)',un:x.un||'',qtd:q,vu:vu,venda:v,folha:true,svc:null});
+          nome:x.nome+' (item original)',un:x.un||'',qtd:q,vu:vu,venda:v,folha:true,svc:vincAcima(x)});
         nProprio++;
       }
     });
     return {cfg:{arquivo:nomeArq||'',importadoEm:new Date().toISOString()},secoes:lido.secoes,itens:itens,
-      _proprios:nProprio};
+      _proprios:nProprio,_temColunaSvc:!!lido._temColunaSvc,_herdados:lido._herdados||0,_problemas:lido._problemas||[]};
   }
   function orcRecArvore(O){
     O=O||orcAtual();
@@ -25565,34 +25650,126 @@
         var novo;
         try{ novo=orcRecLer(wb,file.name); }
         catch(e){ alert('Não consegui ler a planilha: '+((e&&e.message)||e)); return; }
-        var O=orcAtual(), antigo=O.receita;
-        var tot=0, folhas=0, neg=0;
-        novo.itens.forEach(function(i){ if(!i.folha)return; folhas++; tot+=i.venda; if(i.venda<0)neg++; });
-        var tvCusto=0; (O.itens||[]).forEach(function(i){ if(i.folha)tvCusto+=orcNum(i.venda); });
-        /* Reimportar não pode jogar fora os vínculos já feitos: item com o mesmo código fica
-         * com o serviço que tinha. */
-        var mant=0;
-        if(antigo&&antigo.itens){
-          var velho={}; antigo.itens.forEach(function(i){ if(i.svc)velho[i.sec+'|'+i.cod]=i.svc; });
-          novo.itens.forEach(function(i){ var s=velho[i.sec+'|'+i.cod]; if(s){ i.svc=s; mant++; } });
-        }
-        var nl=String.fromCharCode(10);
-        var msg='EAP de receita lida de '+file.name+':'+nl+nl+
-          '• '+novo.itens.length+' linhas ('+folhas+' com valor)'+nl+
-          '• Receita total: '+fmtMoeda(tot)+nl+
-          (neg?('• '+neg+' linha(s) negativas (supressão, multa…) — entram como vieram'+nl):'')+
-          (novo._proprios?('• '+novo._proprios+' item(ns) com preço próprio e filhos: o preço próprio virou uma linha "(item original)"'+nl):'')+
-
-          (tvCusto?('• Faturamento na EAP de custo: '+fmtMoeda(tvCusto)+' (diferença '+fmtMoeda(tot-tvCusto)+')'+nl):'')+
-          (antigo?(nl+'Substitui a EAP de receita atual'+(mant?(' — '+mant+' vínculo(s) com serviço mantidos pelo código'):'')+'.'):'')+
-          nl+nl+'Importar?';
-        if(!confirm(msg))return;
-        delete novo._proprios;
-        O.receita=novo; REC_OPEN={};
-        orcSujo(); ORC_TAB='rec'; go('cad-orc');
-        toast('EAP de receita importada. Salve o orçamento pra gravar.');
+        orcRecDialogo(novo);
       }).catch(function(e){ alert('Não consegui abrir o arquivo: '+((e&&e.message)||e)); });
     });
+  }
+  /** Confere e escolhe antes de gravar: o que a planilha traz, os vínculos (da planilha e/ou
+   *  os atuais pelo código) e a lista do que não entrou, com a causa. */
+  function orcRecDialogo(novo){
+    var O=orcAtual(), antigo=O.receita;
+    var tot=0, folhas=0, neg=0, vincPl=0;
+    novo.itens.forEach(function(i){ if(!i.folha)return; folhas++; tot+=i.venda; if(i.venda<0)neg++; if(i.svc)vincPl++; });
+    var tvCusto=0; (O.itens||[]).forEach(function(i){ if(i.folha)tvCusto+=orcNum(i.venda); });
+    var velho={}, nVelho=0;
+    if(antigo&&antigo.itens)antigo.itens.forEach(function(i){ if(i.svc){ velho[i.sec+'|'+i.cod]=i.svc; nVelho++; } });
+    var temCol=!!novo._temColunaSvc;
+    var cx=function(k,rot,ajuda,ligado,pode){
+      if(!pode)return '<label class="lotchip other" style="opacity:.45" title="'+escAttr(ajuda)+'"><input type="checkbox" disabled>'+rot+'</label>';
+      return '<label class="lotchip'+(ligado?' on':'')+'" title="'+escAttr(ajuda)+'"><input type="checkbox" data-riopt="'+k+'"'+(ligado?' checked':'')+'>'+rot+'</label>';
+    };
+    var back=document.createElement('div'); back.className='segmenu-backdrop';
+    back.innerHTML='<div class="segmenu-panel card" style="max-width:640px">'+
+      '<div class="eyebrow" style="margin-bottom:2px">Importar EAP de receita</div>'+
+      '<div class="note" style="margin-bottom:12px">Confira antes de gravar'+(antigo?': a planilha <b>substitui</b> a EAP de receita atual.':'.')+'</div>'+
+      '<div class="tbl-wrap"><table class="edtbl" style="font-size:12.5px;min-width:0;width:100%"><tbody>'+
+        '<tr><td>Arquivo</td><td class="r mono" style="white-space:normal">'+escAttr(novo.cfg.arquivo||'—')+'</td></tr>'+
+        '<tr><td>Linhas</td><td class="r mono" style="white-space:normal">'+novo.itens.length+' ('+folhas+' com valor)</td></tr>'+
+        '<tr><td>Receita total</td><td class="r mono" style="white-space:normal">'+fmtMoeda(tot)+'</td></tr>'+
+        (neg?'<tr><td>Linhas negativas</td><td class="r mono" style="white-space:normal">'+neg+' (supressão, multa…) — entram como vieram</td></tr>':'')+
+        (novo._proprios?'<tr><td>Itens com preço próprio e filhos</td><td class="r mono" style="white-space:normal">'+novo._proprios+' — o preço próprio vira uma linha "(item original)"</td></tr>':'')+
+        (tvCusto?'<tr><td>Faturamento na EAP de custo</td><td class="r mono" style="white-space:normal">'+fmtMoeda(tvCusto)+' (diferença '+fmtMoeda(tot-tvCusto)+')</td></tr>':'')+
+        '<tr><td>Vínculo com os serviços</td><td class="r mono" style="white-space:normal">'+(temCol
+          ?(vincPl+' de '+folhas+' itens vinculados pela planilha'+(novo._herdados?(' ('+novo._herdados+' pelo grupo)'):''))
+          :'<span style="color:var(--warn)">a planilha não traz a coluna "Serviço do app"</span>')+'</td></tr>'+
+        (antigo?'<tr><td>Vínculos na receita atual</td><td class="r mono" style="white-space:normal">'+nVelho+' item(ns)</td></tr>':'')+
+      '</tbody></table></div>'+
+      orcProbHTML(novo._problemas)+
+      '<div style="margin-top:14px"><div class="eyebrow" style="margin-bottom:6px">Vínculos</div><div class="tc-svctoggle" style="gap:6px">'+
+        cx('svc','Importar os vínculos da planilha','A coluna "Serviço do app": o nome do serviço igual ao do cadastro, "Macrofluxo: NOME", ou vários serviços separados por " + ". Escrito num grupo, vale para os itens dele que estão em branco.',temCol,temCol)+
+        cx('mant','Manter o vínculo atual pelo código','Item com o mesmo código da receita atual fica com o serviço que já tinha'+(temCol?' quando a planilha está em branco':'')+'.',!temCol,!!nVelho)+
+      '</div><div class="note" style="margin:6px 0 0" id="riNota"></div></div>'+
+      '<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px">'+
+        '<button class="btn" id="riCancel">Cancelar</button><button class="btn primary" id="riOk">Importar</button></div></div>';
+    document.body.appendChild(back);
+    var fecha=function(){ back.remove(); };
+    back.addEventListener('pointerdown',function(e){ if(e.target===back)fecha(); });
+    back.querySelector('#riCancel').addEventListener('click',fecha);
+    var leOpt=function(){ var o={}; back.querySelectorAll('[data-riopt]').forEach(function(cb){ o[cb.getAttribute('data-riopt')]=cb.checked; }); return o; };
+    /* O que vai acontecer com os vínculos, em números, conforme as caixas. */
+    var conta=function(o){
+      var n=0, pl=0, mt=0;
+      novo.itens.forEach(function(i){
+        if(!i.folha)return;
+        var s=(o.svc&&i.svc)?i.svc:null;
+        if(s)pl++; else if(o.mant&&velho[i.sec+'|'+i.cod])mt++;
+        if(s||(o.mant&&velho[i.sec+'|'+i.cod]))n++;
+      });
+      return {n:n,pl:pl,mt:mt};
+    };
+    var pinta=function(){
+      var o=leOpt(), c=conta(o);
+      back.querySelectorAll('[data-riopt]').forEach(function(cb){ cb.parentNode.classList.toggle('on',cb.checked); });
+      back.querySelector('#riNota').innerHTML='Vão entrar vinculados <b>'+c.n+'</b> de '+folhas+' itens'+
+        (c.n?(' — '+c.pl+' pela planilha, '+c.mt+' mantidos da receita atual'):'')+'.'+(c.n<folhas?' Os outros ficam sem serviço e dá pra vincular na tela depois.':'');
+    };
+    back.querySelectorAll('[data-riopt]').forEach(function(cb){ cb.addEventListener('change',pinta); });
+    pinta();
+    back.querySelector('#riOk').addEventListener('click',function(){
+      var o=leOpt(), c=conta(o);
+      novo.itens.forEach(function(i){
+        var s=(o.svc&&i.svc)?i.svc:null;
+        if(!s&&o.mant)s=velho[i.sec+'|'+i.cod]||null;
+        i.svc=i.folha?s:null;
+      });
+      delete novo._proprios; delete novo._temColunaSvc; delete novo._herdados; delete novo._problemas;
+      O.receita=novo; REC_OPEN={};
+      fecha(); orcSujo(); ORC_TAB='rec'; go('cad-orc');
+      toast('EAP de receita importada com '+c.n+' item(ns) vinculado(s). Salve o orçamento pra gravar.');
+    });
+  }
+  /** A receita no mesmo formato que a importação lê (Compor + "Serviço do app"): serve de
+   *  modelo pra vincular na planilha e reimportar. Grupo sai sem valor (o valor é a soma de
+   *  baixo; com valor, voltaria como preço próprio). Sem receita, sai o modelo em branco. */
+  function orcRecExportar(){
+    if(typeof XLSX==='undefined'){ alert('Biblioteca de planilha não carregou. Recarregue a página.'); return; }
+    var O=orcAtual(), R=(O&&O.receita)||null, wb=XLSX.utils.book_new();
+    var rows=[['Item','Descrição','Unidade','Quantidade','Preço de Venda','Pr. Venda Total','Serviço do app']];
+    if(R&&R.itens&&R.itens.length){
+      var arv=orcRecArvore(O), secs=R.secoes||[], variasSec=secs.length>1||(secs[0]&&secs[0].nome!=='Planilha');
+      secs.forEach(function(sc){
+        if(variasSec)rows.push([sc.nome]);
+        R.itens.forEach(function(it){
+          if(it.sec!==sc.k)return;
+          var no=arv.mapa[it.id];
+          if(no&&no.filhos.length){
+            var u=orcRecUni(no);
+            rows.push([it.cod,it.nome,it.un||'','','','',u.misto?'vários serviços':(u.svc?orcVinculoNome(u.svc):'')]);
+          } else rows.push([it.cod,it.nome,it.un||'',it.qtd||'',it.vu||'',it.venda||0,it.svc?orcVinculoNome(it.svc):'']);
+        });
+      });
+    } else {
+      rows.push(['1','GRUPO (exemplo)','','','','','']);
+      rows.push(['1.1','Item com valor (exemplo)','m³',1000,25.5,25500,SERV[0]?SERV[0].n:'Nome do serviço']);
+    }
+    var ws=XLSX.utils.aoa_to_sheet(rows); ws['!cols']=[{wch:12},{wch:60},{wch:8},{wch:14},{wch:16},{wch:18},{wch:40}];
+    XLSX.utils.book_append_sheet(wb,ws,'RECEITA');
+    var leia=[['EAP de receita — LPS Tripoloni'],[],
+      ['Coluna','O que vai nela'],
+      ['Item','Código do item: 1, 1.2, 1.2.3… Texto na coluna Item sem descrição é título de seção.'],
+      ['Descrição','Nome do item. Linha sem descrição fica de fora.'],
+      ['Quantidade / Preço de Venda / Pr. Venda Total','Vale o total da planilha (é o número do contrato). Negativo (supressão, multa) entra como veio.'],
+      ['Serviço do app','Opcional. O nome do serviço EXATAMENTE como no cadastro (aba Serviços), "Macrofluxo: NOME", ou vários serviços separados por " + ". Escrito num grupo, vale para os itens dele que estão em branco. Na importação, marque "Importar os vínculos da planilha".'],
+      [],['O que não puder ser importado aparece na janela de importação, com a linha e a causa.']];
+    var wl=XLSX.utils.aoa_to_sheet(leia); wl['!cols']=[{wch:44},{wch:120}];
+    XLSX.utils.book_append_sheet(wb,wl,'LEIA-ME');
+    var sv=[['Serviço do app (nomes aceitos)','Tipo']];
+    SERV.forEach(function(x){ sv.push([x.n,'Serviço']); });
+    orcMacrofluxos().forEach(function(f){ sv.push(['Macrofluxo: '+f.nome,'Macrofluxo']); });
+    var wsv=XLSX.utils.aoa_to_sheet(sv); wsv['!cols']=[{wch:50},{wch:12}];
+    XLSX.utils.book_append_sheet(wb,wsv,'Serviços');
+    var obra=((window._OBRA&&window._OBRA.nome)||'obra').replace(/[\\\/:*?"<>|]+/g,' ').trim();
+    XLSX.writeFile(wb,(R&&R.itens&&R.itens.length?'Receita_':'Modelo_receita_')+obra+'.xlsx');
   }
   function orcRecLinhaHTML(no,total){
     var it=no.it, temFilho=!!no.filhos.length, aberto=REC_OPEN[it.id]===true;
@@ -25628,7 +25805,8 @@
         '<div class="note" style="margin-bottom:10px">Use quando a estrutura da <b>receita</b> (o que se mede e fatura com o cliente) é diferente da estrutura de <b>custo</b>. '+
         'O arquivo é a planilha do Compor com <b>Item, Descrição, Unidade, Quantidade, Preço de Venda</b> e <b>Pr. Venda Total</b>. '+
         'Ela fica ao lado da EAP de custo, com o próprio vínculo com os serviços do app — e, havendo ela, a receita do Físico-Financeiro passa a sair dela.</div>'+
-        '<button class="btn primary" id="recImp">↥ Importar EAP de receita (Compor)</button></div>';
+        '<div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn primary" id="recImp">↥ Importar receita</button>'+
+        '<button class="btn" id="recExp" title="Planilha no formato que a importação lê, com a coluna Serviço do app e a lista dos nomes aceitos">▤ Modelo da receita</button></div></div>';
     var arv=orcRecArvore(), total=arv.total, folhas=0, vinc=0, neg=0;
     Object.keys(arv.mapa).forEach(function(k){
       var no=arv.mapa[k]; if(no.filhos.length)return;
@@ -25651,7 +25829,8 @@
       '<div style="display:flex;gap:8px;flex-wrap:wrap">'+
         '<button class="btn" id="recExpTudo" style="padding:4px 10px;font-size:11.5px">Abrir tudo</button>'+
         '<button class="btn" id="recColTudo" style="padding:4px 10px;font-size:11.5px">Fechar tudo</button>'+
-        '<button class="btn" id="recImp" style="padding:4px 10px;font-size:11.5px" title="Substitui a EAP de receita; os vínculos de itens com o mesmo código são mantidos">↥ Reimportar</button>'+
+        '<button class="btn" id="recExp" style="padding:4px 10px;font-size:11.5px" title="A receita no formato da importação, com a coluna Serviço do app: dá pra vincular na planilha e reimportar">↧ Exportar receita</button>'+
+        '<button class="btn" id="recImp" style="padding:4px 10px;font-size:11.5px" title="Substitui a EAP de receita; na janela você escolhe trazer os vínculos da planilha e/ou manter os atuais pelo código">↥ Reimportar</button>'+
         '<button class="btn" id="recLimpar" style="padding:4px 10px;font-size:11.5px">🗑 Remover</button></div></div>'+
       '<div class="tbl-wrap"><table class="edtbl" style="font-size:12px"><thead><tr>'+
         '<th>Item</th><th>Descrição</th><th>Un.</th><th class="r">Quantidade</th><th class="r">Preço unit.</th>'+
@@ -25662,6 +25841,7 @@
   }
   function orcRecWire(){
     var imp=document.getElementById('recImp'); if(imp)imp.addEventListener('click',orcRecImportar);
+    var rex=document.getElementById('recExp'); if(rex)rex.addEventListener('click',function(){ comCarga(orcRecExportar); });
     var lim=document.getElementById('recLimpar');
     if(lim)lim.addEventListener('click',function(){
       if(orcSoLeitura())return;
@@ -26193,6 +26373,7 @@
     if(!selectedObra)return '<div class="card"><div class="note">Abra uma obra.</div></div>';
     var O=orcAtual();
     var acoes='<button class="btn" id="orcImpCompor" title="Planilha de Preços do Compor (aba PLANILHA SALDOS, com Pr. Unitário e Pr. Total): traz a EAP, as quantidades e os custos">↥ Importar estrutura (Compor)</button>'+
+      '<button class="btn" id="orcImpRec" title="EAP de receita no formato do Compor (Item, Descrição, Unidade, Quantidade, Preço de Venda, Pr. Venda Total e, se quiser, Serviço do app). Fica ao lado da EAP de custo, na mesma versão do orçamento.">↥ Importar receita</button>'+
       '<button class="btn" id="orcImp" title="Planilha de saldo com o CRONO CUSTO DIRETO (a distribuição do custo por mês), o arquivo exportado pelo app ou o físico-financeiro. Em cima de um orçamento que já existe, atualiza só a distribuição.">↥ Importar distribuição</button>'+
       '<button class="btn" id="orcModelo" title="Baixa uma planilha de exemplo já no formato que este app importa, com as colunas certas e uma aba explicando cada uma">▤ Exportar modelo</button>'+
       (orcTem()?'<button class="btn" id="orcExp">↧ Exportar Excel</button><button class="btn" id="orcLimpar">🗑 Limpar</button>':'')+
@@ -26335,6 +26516,7 @@
     orcRecWire();
     var b=document.getElementById('orcImp'); if(b)b.addEventListener('click',function(){ orcImportar('distribuicao'); });
     var bc=document.getElementById('orcImpCompor'); if(bc)bc.addEventListener('click',function(){ orcImportar('compor'); });
+    var br=document.getElementById('orcImpRec'); if(br)br.addEventListener('click',orcRecImportar);
     var bm=document.getElementById('orcModelo'); if(bm)bm.addEventListener('click',function(){ comCarga(exportOrcamentoModelo); });
     var s=document.getElementById('orcSalvar'); if(s)s.addEventListener('click',function(){ comCarga(orcSalvar); });
     var x=document.getElementById('orcExp'); if(x)x.addEventListener('click',function(){ comCarga(exportOrcamentoExcel); });
