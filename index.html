@@ -34699,7 +34699,7 @@
         try{
           var dados=await sbFetchCadastro(o.id);
           GER.raw[o.id]=dados;
-          var r=gerCalcula(o,dados);
+          var r=gerHimpAplica(o.id,gerCalcula(o,dados));
           await gerExtras(o.id,r);
           GER.cache[o.id]=r; delete GER.erros[o.id];
         }catch(e){ GER.erros[o.id]=(e&&e.message)||String(e); }
@@ -34718,7 +34718,7 @@
     if(!o||!dados)return false;
     var ant=GER.cache[id];
     try{
-      var r=gerCalcula(o,JSON.parse(JSON.stringify(dados)));
+      var r=gerHimpAplica(id,gerCalcula(o,JSON.parse(JSON.stringify(dados))));
       if(ant){ r.ppc=ant.ppc; r.restr=ant.restr; }
       GER.cache[id]=r; delete GER.erros[id];
     }catch(e){ GER.erros[id]=(e&&e.message)||String(e); }
@@ -34922,7 +34922,7 @@
   function gerCenariosHTML(){
     var rs=gerSelecionadas();
     var cab='<button class="btn" data-gercenabre="1" style="padding:3px 10px;font-size:12px;margin-bottom:'+(GER.cenAberto?'8':'12')+'px">'+
-      (GER.cenAberto?'▾':'▸')+' Cenário considerado em cada obra</button>';
+      (GER.cenAberto?'▾':'▸')+' Cenário e histograma de cada obra</button>';
     if(!GER.cenAberto)return '<div>'+cab+'</div>';
     var linhas=rs.map(function(o){
       var r=GER.cache[o.id], esc=gerCenarioEscolha(o.id);
@@ -34936,11 +34936,23 @@
         '<span class="dot" style="width:9px;height:9px;border-radius:50%;background:'+gerCor(o.id)+';flex:none"></span>'+
         '<span style="min-width:210px;font-size:12.5px"><b>'+escAttr(o.nome)+'</b></span>'+
         (r?('<select class="esel" data-gercen="'+escAttr(o.id)+'" style="max-width:520px">'+ops+'</select>'+
-            '<span class="note" style="margin:0">'+escAttr(r.cenarioUsado||'')+'</span>')
+            '<span class="note" style="margin:0">'+escAttr(r.cenarioUsado||'')+'</span>'+gerHimpLinhaHTML(o.id))
           :'<span class="note" style="margin:0">carregando…</span>')+'</div>';
     }).join('');
     return '<div>'+cab+'<div class="card" style="margin-bottom:12px;padding:10px 14px">'+linhas+
-      '<div class="note" style="margin:6px 0 0">Vale pra todas as abas do painel. A escolha fica guardada neste navegador.</div></div></div>';
+      '<div class="note" style="margin:6px 0 0">Vale pra todas as abas do painel. A escolha fica guardada neste navegador.</div>'+
+      '<div class="note" style="margin:6px 0 0;display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span><b>Histograma externo:</b> obra que não é planejada no LPS (crie a obra só com o nome) ou cujo histograma ainda não está fechado — importe o histograma pronto e o painel usa ele no lugar do calculado. Fica gravado na obra. O realizado continua sendo o apontado no LPS.</span>'+
+        '<button class="btn" id="gerHimpModelo" style="padding:3px 10px;font-size:12px">⤓ Modelo de histograma</button></div></div></div>';
+  }
+  function gerHimpLinhaHTML(id){
+    var imp=gerHimpDe(id), usa=gerHimpUsa(id);
+    return '<span style="margin-left:auto;display:flex;gap:6px;align-items:center;flex:none">'+
+      (imp?('<select class="esel" data-gerhimp="'+escAttr(id)+'" title="Qual histograma o painel usa para esta obra">'+
+          '<option value="imp"'+(usa?' selected':'')+'>Histograma importado</option>'+
+          '<option value="lps"'+(usa?'':' selected')+'>Histograma do LPS</option></select>'+
+          '<span class="note" style="margin:0" title="Importado em '+escAttr(gerDataBR(imp.em))+'">'+escAttr(imp.arquivo||'arquivo')+'</span>'+
+          '<button class="btn" data-gerhimprem="'+escAttr(id)+'" style="padding:3px 8px;font-size:12px" title="Apagar o histograma importado desta obra">✕</button>'):'')+
+      '<button class="btn" data-gerhimpimp="'+escAttr(id)+'" style="padding:3px 10px;font-size:12px" title="Importar um histograma pronto (Excel) para esta obra">↥ '+(imp?'Trocar':'Importar')+' histograma</button></span>';
   }
   function gerLiga(el){
     el.querySelectorAll('[data-gerobra]').forEach(function(cb){
@@ -34969,6 +34981,17 @@
     var at=document.getElementById('gerAtualiza');
     if(at)at.addEventListener('click',function(){ gerCarrega(true); });
     el.querySelectorAll('[data-gercenabre]').forEach(function(b){ b.addEventListener('click',function(){ GER.cenAberto=!GER.cenAberto; gerRender(); }); });
+    el.querySelectorAll('[data-gerhimpimp]').forEach(function(b){ b.addEventListener('click',function(){ gerHimpImporta(b.getAttribute('data-gerhimpimp')); }); });
+    el.querySelectorAll('[data-gerhimprem]').forEach(function(b){ b.addEventListener('click',function(){ gerHimpRemove(b.getAttribute('data-gerhimprem')); }); });
+    el.querySelectorAll('[data-gerhimp]').forEach(function(sl){
+      sl.addEventListener('change',function(){
+        var id=sl.getAttribute('data-gerhimp'); gerHimpLe()[id]=sl.value; gerHimpGrava();
+        gerRecalcula(id); gerRender();
+      });
+    });
+    var hm=document.getElementById('gerHimpModelo'); if(hm)hm.addEventListener('click',gerHimpModelo);
+    var hab=document.getElementById('gerHimpAbre');
+    if(hab)hab.addEventListener('click',function(){ GER.cenAberto=true; gerRender(); var b=document.querySelector('[data-gercenabre]'); if(b)b.scrollIntoView({block:'start'}); });
     el.querySelectorAll('[data-gercen]').forEach(function(sl){
       sl.addEventListener('change',function(){
         var id=sl.getAttribute('data-gercen'); gerCenLe()[id]=sl.value; gerCenGrava();
@@ -35165,6 +35188,303 @@
     if(leg)leg.innerHTML=series.map(function(sr,i){
       return '<span'+(i<porObra.length?' style="opacity:.7"':'')+'><span class="swatch" style="background:'+sr.color+'"></span>'+escAttr(sr.label)+'</span>'; }).join('');
   }
+  /* ---------- Histograma importado (obra fora do LPS, ou plano B) ----------
+   * Um histograma pronto, feito em outra ferramenta, entra no painel no lugar do calculado.
+   * Serve pra obra que não é planejada no LPS (cria-se a obra só com o nome e importa-se o
+   * histograma dela) e pra obra cujo histograma do LPS ainda não está fechado. Fica gravado no
+   * bloco `historico` da obra (chave `histograma`) — o mesmo bloco da curva de referência, sem
+   * migração —, então aparece igual pra quem abrir o painel em outro computador.
+   * O realizado continua sendo o apontado no LPS, casado pelo nome do recurso. */
+  var GER_HIMP_MES=['jan','fev','mar','abr','mai','jun','jul','ago','set','out','nov','dez'];
+  function gerHimpLe(){
+    if(GER.himp)return GER.himp;
+    try{ GER.himp=JSON.parse(safeStore.getItem('lps-tripoloni-ger-himp')||'{}')||{}; }catch(e){ GER.himp={}; }
+    return GER.himp;
+  }
+  function gerHimpGrava(){ try{ safeStore.setItem('lps-tripoloni-ger-himp',JSON.stringify(GER.himp||{})); }catch(e){} }
+  function gerHimpDe(id){
+    var d=GER.raw[id], h=d&&d.obra&&d.obra.historico;
+    return (h&&typeof h==='object'&&h.histograma&&Array.isArray(h.histograma.recs))?h.histograma:null;
+  }
+  /** Usa o importado? Havendo arquivo, sim — a não ser que se escolha o calculado. */
+  function gerHimpUsa(id){ return !!gerHimpDe(id)&&gerHimpLe()[id]!=='lps'; }
+  function himpP2(n){ return (n<10?'0':'')+n; }
+  function himpIso(d){ return d.getFullYear()+'-'+himpP2(d.getMonth()+1)+'-'+himpP2(d.getDate()); }
+  function himpSegunda(d){ var x=new Date(d.getFullYear(),d.getMonth(),d.getDate()); var dia=x.getDay(); x.setDate(x.getDate()+(dia===0?-6:1-dia)); return x; }
+  /** Cabeçalho de coluna → período. 'M:AAAA-MM' (mês) ou 'S:AAAA-MM-DD' (segunda da semana);
+   *  data cheia volta como 'D:' e vira mês ou semana conforme o conjunto (todas dia 1 = mês). */
+  function himpPeriodo(v){
+    var dt=null;
+    if(v instanceof Date&&!isNaN(v))dt=v;
+    else if(typeof v==='number'&&v>20000&&v<80000&&typeof XLSX!=='undefined'&&XLSX.SSF){
+      var pc=XLSX.SSF.parse_date_code(v); if(pc)dt=new Date(pc.y,pc.m-1,pc.d);
+    }
+    if(dt)return 'D:'+himpIso(dt);
+    if(typeof v!=='string')return null;
+    var t=chaveNomeServ(v), m;
+    if((m=t.match(/^([a-z]{3})[a-z]* ?(\d{2}|\d{4})$/))){
+      var mi=GER_HIMP_MES.indexOf(m[1]); if(mi<0)return null;
+      var y=+m[2]; if(y<100)y+=2000; return 'M:'+y+'-'+himpP2(mi+1);
+    }
+    var bruto=String(v).trim();
+    if((m=bruto.match(/^(\d{1,2})[\/\-](\d{4})$/)))return 'M:'+m[2]+'-'+himpP2(+m[1]);
+    if((m=bruto.match(/^(\d{4})[\/\-](\d{1,2})$/)))return 'M:'+m[1]+'-'+himpP2(+m[2]);
+    if((m=bruto.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})$/))){ var yy=+m[3]; if(yy<100)yy+=2000; return 'D:'+himpIso(new Date(yy,+m[2]-1,+m[1])); }
+    if((m=bruto.match(/^(\d{4})-(\d{2})-(\d{2})/)))return 'D:'+m[1]+'-'+m[2]+'-'+m[3];
+    if((m=t.match(/^s(?:em)? ?(\d{1,2}) (\d{2}|\d{4})$/))){
+      var ys=+m[2]; if(ys<100)ys+=2000;
+      var j4=new Date(ys,0,4), seg=himpSegunda(j4); seg.setDate(seg.getDate()+7*(+m[1]-1));
+      return 'S:'+himpIso(seg);
+    }
+    return null;
+  }
+  function himpNum(v){
+    if(typeof v==='number')return isFinite(v)?v:0;
+    if(v==null||v==='')return 0;
+    var t=String(v).trim(); if(!t)return 0;
+    t=t.indexOf(',')>=0?t.replace(/\./g,'').replace(',','.'):t;
+    var n=parseFloat(t); return isFinite(n)?n:0;
+  }
+  /** Mão de obra ou equipamento, e a classe da mão de obra, pelo que a planilha diz. */
+  function himpClassifica(tipo,cat,classe,aba){
+    var tt=chaveNomeServ(tipo), tc=chaveNomeServ(cat), ta=chaveNomeServ(aba);
+    var eq;
+    if(tt)eq=/equip|maquin|veicul|frota/.test(tt);
+    else if(/mao de obra|funcao|pessoal|efetivo/.test(tc))eq=false;
+    else if(/equip|maquin|veicul|frota|servico/.test(tc))eq=true;
+    else eq=/eqp|equip|maquin|frota/.test(ta);
+    if(eq)return {tipo:'equipamento',classe:'',cat:String(cat||'').trim()||'Equipamentos'};
+    var tx=chaveNomeServ([classe,cat].join(' '));
+    var cl=/indiret/.test(tx)?'indireto':(/terceir/.test(tx)?'terceirizado':(/diret/.test(tx)?'direto':''));
+    return {tipo:'funcao',classe:cl,cat:''};
+  }
+  /** Lê a planilha. Primeiro procura a tabela "larga" (recurso nas linhas, um período por
+   *  coluna) em todas as abas — é o formato dos histogramas que circulam; sem nenhuma, tenta a
+   *  "longa" (recurso, período, quantidade numa linha). */
+  function himpLePlanilha(wb){
+    var recs={}, ordem=[], cols={}, avisos=[], abasUsadas=[];
+    var soma=function(tipo,n,cl,cat,col,v){
+      var k=tipo+'|'+chaveNomeServ(n);
+      var x=recs[k]; if(!x){ x=recs[k]={n:String(n).trim(),tipo:cl.tipo,classe:cl.classe,cat:cl.cat,v:{}}; ordem.push(k); }
+      x.v[col]=(x.v[col]||0)+v; cols[col]=true;
+    };
+    var pula=function(t){ return !t||/^(total|subtotal|resumo|soma)\b/.test(t); };
+    wb.SheetNames.forEach(function(nome){
+      var aoa=XLSX.utils.sheet_to_json(wb.Sheets[nome],{header:1,raw:true,defval:''});
+      for(var r=0;r<Math.min(aoa.length,40);r++){
+        var row=aoa[r]||[], cRec=-1, cCat=-1, cTipo=-1, cCl=-1, per=[];
+        row.forEach(function(v,c){
+          var t=chaveNomeServ(v);
+          if(cRec<0&&/^(recurso|recursos|funcao|equipamento|descricao|nome|insumo)$/.test(t))cRec=c;
+          else if(cCat<0&&/^(categoria|grupo|grupo de equipamento|familia)$/.test(t))cCat=c;
+          else if(cTipo<0&&/^tipo$/.test(t))cTipo=c;
+          else if(cCl<0&&/^(classe|classificacao)$/.test(t))cCl=c;
+          else { var p=himpPeriodo(v); if(p)per.push({c:c,p:p}); }
+        });
+        if(cRec<0||per.length<2)continue;
+        abasUsadas.push(nome);
+        for(var i=r+1;i<aoa.length;i++){
+          var L=aoa[i]||[], n=L[cRec];
+          if(n==null||String(n).trim()==='')continue;
+          var cat=cCat>=0?L[cCat]:'', tipo=cTipo>=0?L[cTipo]:'', cl0=cCl>=0?L[cCl]:'';
+          if(pula(chaveNomeServ(n))||pula(chaveNomeServ(cat)))continue;
+          // nova tabela embaixo (outro cabeçalho): para aqui
+          if(chaveNomeServ(n)==='recurso')break;
+          var cl=himpClassifica(tipo,cat,cl0,nome);
+          per.forEach(function(pc){ var v=himpNum(L[pc.c]); if(v)soma(cl.tipo,n,cl,cat,pc.p,v); else cols[pc.p]=true; });
+        }
+        break;
+      }
+    });
+    if(!ordem.length){
+      // formato longo
+      wb.SheetNames.forEach(function(nome){
+        if(ordem.length)return;
+        var aoa=XLSX.utils.sheet_to_json(wb.Sheets[nome],{header:1,raw:true,defval:''});
+        for(var r=0;r<Math.min(aoa.length,40);r++){
+          var row=aoa[r]||[], cRec=-1, cPer=-1, cQ=[], cCat=-1, cTipo=-1, cCl=-1;
+          row.forEach(function(v,c){
+            var t=chaveNomeServ(v);
+            if(cRec<0&&/^(recurso|recursos|funcao|equipamento|descricao|nome|insumo)$/.test(t))cRec=c;
+            else if(cPer<0&&/^(mes|semana|periodo|data|competencia)$/.test(t))cPer=c;
+            else if(/^(quantidade|qtd|qtde|quant)\b/.test(t))cQ.push(c);
+            else if(cCat<0&&/^(categoria|grupo|grupo de equipamento|familia)$/.test(t))cCat=c;
+            else if(cTipo<0&&/^tipo$/.test(t))cTipo=c;
+            else if(cCl<0&&/^(classe|classificacao)$/.test(t))cCl=c;
+          });
+          if(cRec<0||cPer<0||!cQ.length)continue;
+          // a coluna de quantidade com mais números preenchidos
+          var melhor=cQ[0], nMelhor=-1;
+          cQ.forEach(function(c){ var k=0; for(var i=r+1;i<aoa.length;i++)if(typeof (aoa[i]||[])[c]==='number')k++; if(k>nMelhor){ nMelhor=k; melhor=c; } });
+          abasUsadas.push(nome);
+          for(var i2=r+1;i2<aoa.length;i2++){
+            var L=aoa[i2]||[], n=L[cRec], p=himpPeriodo(L[cPer]);
+            if(n==null||String(n).trim()===''||!p)continue;
+            var cat=cCat>=0?L[cCat]:'';
+            if(pula(chaveNomeServ(n))||pula(chaveNomeServ(cat)))continue;
+            var cl=himpClassifica(cTipo>=0?L[cTipo]:'',cat,cCl>=0?L[cCl]:'',nome);
+            var v=himpNum(L[melhor]); if(v)soma(cl.tipo,n,cl,cat,p,v); else cols[p]=true;
+          }
+          break;
+        }
+      });
+    }
+    // datas cheias: todas no dia 1 → mês; senão, semana (segunda)
+    var ks=Object.keys(cols), datas=ks.filter(function(k){ return k.charAt(0)==='D'; });
+    var todasDia1=datas.length&&datas.every(function(k){ return k.slice(-2)==='01'; });
+    var conv={};
+    ks.forEach(function(k){
+      if(k.charAt(0)!=='D'){ conv[k]=k; return; }
+      var p=k.slice(2).split('-');
+      conv[k]=todasDia1?('M:'+p[0]+'-'+p[1]):('S:'+himpIso(himpSegunda(new Date(+p[0],+p[1]-1,+p[2]))));
+    });
+    var colunas=[]; ks.forEach(function(k){ if(colunas.indexOf(conv[k])<0)colunas.push(conv[k]); });
+    colunas.sort(function(a,b){ return a.slice(2)<b.slice(2)?-1:(a.slice(2)>b.slice(2)?1:0); });
+    var idx={}; colunas.forEach(function(c,i){ idx[c]=i; });
+    var out=ordem.map(function(k){
+      var x=recs[k], v=colunas.map(function(){ return 0; });
+      Object.keys(x.v).forEach(function(c){ var i=idx[conv[c]]; v[i]=Math.round((v[i]+x.v[c])*1000)/1000; });
+      return {n:x.n,tipo:x.tipo,classe:x.classe,cat:x.cat,v:v};
+    }).filter(function(x){ return x.v.some(function(q){ return q>0; }); });
+    return {colunas:colunas,recs:out,abas:abasUsadas,avisos:avisos};
+  }
+  /** Semanas (segundas) que uma coluna cobre: o mês inteiro, ou a própria semana. */
+  function himpSemanasDe(col){
+    var k=col.slice(2);
+    if(col.charAt(0)==='S')return [k];
+    var p=k.split('-'), y=+p[0], m=+p[1]-1, d=new Date(y,m,1), out=[];
+    var dia=d.getDay(); d.setDate(d.getDate()+(dia===1?0:((8-dia)%7)));
+    while(d.getMonth()===m){ out.push(himpIso(d)); d.setDate(d.getDate()+7); }
+    return out;
+  }
+  function himpRotCol(col){
+    var k=col.slice(2);
+    if(col.charAt(0)==='M'){ var p=k.split('-'); return GER_HIMP_MES[+p[1]-1]+'/'+p[0].slice(2); }
+    return rotSem(new Date(k+'T00:00:00'));
+  }
+  /** O importado no formato do painel (semana a semana), com o realizado do LPS por nome. */
+  function gerHimpHist2(imp,lps){
+    var semCol={}, datasSet={};
+    imp.colunas.forEach(function(c,j){ himpSemanasDe(c).forEach(function(d){ (semCol[d]||(semCol[d]=[])).push(j); datasSet[d]=true; }); });
+    var datas=Object.keys(datasSet).sort();
+    var real={}, lpsPos={};
+    if(lps&&lps.datas){
+      lps.datas.forEach(function(d,i){ lpsPos[d]=i; });
+      lps.recs.forEach(function(x){ real[x.tipo+'|'+x.k]=x; });
+    }
+    var usados={};
+    var recs=imp.recs.map(function(x){
+      var k=chaveNomeServ(x.n), L=real[x.tipo+'|'+k]; usados[x.tipo+'|'+k]=true;
+      return {n:x.n,k:k,tipo:x.tipo,classe:x.classe||'',cat:x.cat||'',
+        prev:datas.map(function(d){ var m=0; semCol[d].forEach(function(j){ m=Math.max(m,x.v[j]||0); }); return m; }),
+        real:datas.map(function(d){ var i=lpsPos[d]; return (L&&i!=null)?(L.real[i]||0):0; }),
+        terc:datas.map(function(d){ var i=lpsPos[d]; return (L&&i!=null)?(L.terc[i]||0):0; })};
+    });
+    // recurso apontado no LPS que o arquivo não tem: entra só com o realizado
+    if(lps&&lps.recs)lps.recs.forEach(function(x){
+      if(usados[x.tipo+'|'+x.k])return;
+      var tem=false, rv=datas.map(function(d){ var i=lpsPos[d], v=(i!=null)?(x.real[i]||0):0; if(v>0)tem=true; return v; });
+      if(!tem)return;
+      recs.push({n:x.n,k:x.k,tipo:x.tipo,classe:x.classe,cat:x.cat,prev:datas.map(function(){ return 0; }),real:rv,
+        terc:datas.map(function(d){ var i=lpsPos[d]; return (i!=null)?(x.terc[i]||0):0; })});
+    });
+    return {datas:datas,recs:recs};
+  }
+  /** Troca o histograma calculado pelo importado, quando for o caso. */
+  function gerHimpAplica(id,r){
+    if(!r||!gerHimpUsa(id))return r;
+    var imp=gerHimpDe(id);
+    try{
+      r.hist2Lps=r.hist2||null;
+      r.hist2=gerHimpHist2(imp,r.hist2);
+      r.histFonte={arquivo:imp.arquivo||'',em:imp.em||''};
+      delete r.histErro;
+      var pico=function(tipo){ var m=0; r.hist2.datas.forEach(function(_,i){ var t=0; r.hist2.recs.forEach(function(x){ if(x.tipo===tipo)t+=x.prev[i]||0; }); m=Math.max(m,t); }); return m; };
+      r.picoMo=pico('funcao'); r.picoEq=pico('equipamento');
+    }catch(e){ r.histErro='histograma importado: '+((e&&e.message)||e); }
+    return r;
+  }
+  function gerHimpResumo(imp){
+    var nMo=0, nEq=0; imp.recs.forEach(function(x){ if(x.tipo==='funcao')nMo++; else nEq++; });
+    var mes=imp.colunas.length&&imp.colunas.every(function(c){ return c.charAt(0)==='M'; });
+    var nl=String.fromCharCode(10);
+    var picoDe=function(tipo){ var m=0, em=''; imp.colunas.forEach(function(c,j){ var t=0; imp.recs.forEach(function(x){ if(x.tipo===tipo)t+=x.v[j]||0; }); if(t>m){ m=t; em=himpRotCol(c); } }); return fmtBR(Math.round(m))+(em?(' ('+em+')'):''); };
+    return imp.recs.length+' recursos — '+nMo+' de mão de obra e '+nEq+' equipamentos'+nl+
+      'Período: '+(imp.colunas.length?(himpRotCol(imp.colunas[0])+' a '+himpRotCol(imp.colunas[imp.colunas.length-1])):'—')+(mes?' (mensal)':' (semanal)')+nl+
+      'Pico de mão de obra: '+picoDe('funcao')+' · pico de equipamentos: '+picoDe('equipamento');
+  }
+  function gerHimpImporta(id){
+    var o=gerObras().filter(function(x){ return x.id===id; })[0], d=GER.raw[id];
+    if(!o||!d||!d.obra){ alert('Espere a obra carregar no painel e tente de novo.'); return; }
+    pickExcelFile(function(file){
+      file.arrayBuffer().then(function(buf){
+        var wb=XLSX.read(buf,{type:'array',cellDates:true});
+        var L=himpLePlanilha(wb);
+        var nl=String.fromCharCode(10);
+        if(!L.recs.length){
+          alert('Não achei um histograma nesta planilha.'+nl+nl+
+            'O que o LPS procura: uma linha de cabeçalho com uma coluna "Recurso" e uma coluna por período (ex.: nov/26, dez/26… ou S47-26, S48-26…, ou datas), e embaixo um recurso por linha com as quantidades. '+
+            'Colunas "Categoria", "Tipo" e "Classe" (opcionais) dizem se é mão de obra direta/indireta ou equipamento.'+nl+nl+'Baixe o "Modelo de histograma" para ver o formato.');
+          return;
+        }
+        var imp={arquivo:file.name,em:new Date().toISOString(),colunas:L.colunas,recs:L.recs};
+        var ja=gerHimpDe(id);
+        if(!confirm('Importar o histograma de "'+file.name+'" para '+o.nome+'?'+nl+nl+gerHimpResumo(imp)+nl+
+          (L.abas.length?('Abas lidas: '+L.abas.join(', ')+nl):'')+nl+
+          (ja?('Substitui o histograma importado antes ('+(ja.arquivo||'arquivo')+').'+nl):'')+
+          'O painel passa a usar este histograma para esta obra (dá pra voltar ao calculado no LPS a qualquer hora). O cronograma da obra não muda.'))return;
+        var h=Object.assign({},(d.obra.historico&&typeof d.obra.historico==='object')?d.obra.historico:{},{histograma:imp});
+        GER.prog='Gravando o histograma de '+o.nome+'…'; gerRender();
+        return sbUpdateObra(id,{historico:h}).then(function(){
+          d.obra.historico=h; delete gerHimpLe()[id]; gerHimpGrava();
+          gerRecalcula(id); GER.prog=''; gerRender();
+          toast('Histograma importado em '+o.nome+'.');
+        });
+      }).catch(function(e){ GER.prog=''; gerRender(); alert('Não deu para importar: '+((e&&e.message)||e)); });
+    });
+  }
+  async function gerHimpRemove(id){
+    var o=gerObras().filter(function(x){ return x.id===id; })[0], d=GER.raw[id], imp=gerHimpDe(id);
+    if(!o||!d||!imp)return;
+    if(!confirm('Remover o histograma importado ('+(imp.arquivo||'arquivo')+') de '+o.nome+'? O painel volta a usar o calculado no LPS.'))return;
+    var h=Object.assign({},d.obra.historico); delete h.histograma;
+    try{
+      await sbUpdateObra(id,{historico:h});
+      d.obra.historico=h; delete gerHimpLe()[id]; gerHimpGrava();
+      gerRecalcula(id); gerRender(); toast('Histograma importado removido de '+o.nome+'.');
+    }catch(e){ alert('Não deu para remover: '+((e&&e.message)||e)); }
+  }
+  function gerHimpModelo(){
+    if(typeof XLSX==='undefined'){ alert('A biblioteca de planilhas não carregou. Recarregue a página e tente de novo.'); return; }
+    var hoje=new Date(), meses=[];
+    for(var i=0;i<6;i++){ var d=new Date(hoje.getFullYear(),hoje.getMonth()+i,1); meses.push(GER_HIMP_MES[d.getMonth()]+'/'+String(d.getFullYear()).slice(2)); }
+    var cab=['Categoria','Recurso'].concat(meses);
+    var ex=[
+      ['Mão de obra direta','Pedreiro',4,6,8,8,6,2],
+      ['Mão de obra direta','Servente',8,12,16,16,10,4],
+      ['Mão de obra indireta','Encarregado de obras',1,1,2,2,1,1],
+      ['Mão de obra terceirizada','Armador (empreiteira)',0,4,6,6,2,0],
+      ['Equipamentos','Escavadeira hidráulica',1,2,2,2,1,0],
+      ['Equipamentos','Caminhão basculante',3,6,8,8,4,1]
+    ];
+    var wb=XLSX.utils.book_new();
+    var ws=XLSX.utils.aoa_to_sheet([cab].concat(ex)); ws['!cols']=[{wch:26},{wch:30}].concat(meses.map(function(){ return {wch:9}; }));
+    XLSX.utils.book_append_sheet(wb,ws,'Histograma');
+    var como=[
+      ['Como preencher o histograma importado'],[''],
+      ['• Uma linha por recurso (função ou equipamento); uma coluna por período.'],
+      ['• Períodos: mês (nov/26, 11/2026 ou uma data no dia 1) ou semana (S47-26 ou a data da semana). Mensal vale para todas as semanas do mês.'],
+      ['• Categoria: "Mão de obra direta", "Mão de obra indireta", "Mão de obra terceirizada" ou "Equipamentos" (ou o grupo do equipamento, ex.: "Veículos").'],
+      ['  No lugar dela pode usar as colunas "Tipo" (Mão de obra / Equipamento) e "Classe" (direta / indireta / terceirizada).'],
+      ['• Linhas de total e resumo são ignoradas. Recurso repetido é somado.'],
+      ['• Vale também a planilha de outra ferramenta, se tiver uma coluna "Recurso" e os períodos no cabeçalho — várias abas (mão de obra, equipamentos) são lidas juntas.'],
+      ['• Formato longo também é aceito: colunas Recurso, Mês (ou Semana/Data) e Quantidade, uma linha por recurso e período.'],
+      [''],['O realizado continua vindo do apontamento da obra no LPS, casado pelo nome do recurso.']
+    ];
+    var wc=XLSX.utils.aoa_to_sheet(como); wc['!cols']=[{wch:130}];
+    XLSX.utils.book_append_sheet(wb,wc,'Como preencher');
+    XLSX.writeFile(wb,'modelo_histograma_obra.xlsx');
+  }
   /* ---------- Histograma ---------- */
   /* Filtros: o tipo (mão de obra, equipamento, tudo), a classe da mão de obra (direta,
    * indireta, terceirizada), uma função, um grupo de equipamento, um equipamento, a parte do
@@ -35245,7 +35565,8 @@
     h+=sel('parte','Realizado',[['todos','Próprio + terceiro'],['proprio','Só próprio'],['terceiro','Só terceiro']],hf.parte);
     h+=sel('per','Período',[['semana','Semanal'],['mes','Mensal (pico)']],hf.per);
     return '<div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">'+h+
-      '<button class="btn" id="gerHistXls" style="padding:4px 11px;font-size:12px;margin-left:auto" title="Planilha com o consolidado, uma aba por obra e todos os dados por recurso">⤓ Exportar Excel</button></div>';
+      '<button class="btn" id="gerHimpAbre" style="padding:4px 11px;font-size:12px;margin-left:auto" title="Importar o histograma pronto de uma obra (feito em outra ferramenta)">↥ Histograma externo…</button>'+
+      '<button class="btn" id="gerHistXls" style="padding:4px 11px;font-size:12px" title="Planilha com o consolidado, uma aba por obra e todos os dados por recurso">⤓ Exportar Excel</button></div>';
   }
   function gerHistHTML(rs){
     var com=rs.filter(function(r){ return r.hist2&&r.hist2.datas.length; });
@@ -35258,12 +35579,13 @@
         gerHistSel(rs)+
         '<svg class="chart" data-gerhistjunto="1" viewBox="0 0 900 320" style="max-height:56vh;margin-top:8px"></svg>'+
         '<div class="legend" style="margin-top:4px">'+com.map(function(r){
-          return '<span><span class="swatch" style="background:'+gerCor(r.id)+'"></span>'+escAttr(r.nome)+'</span>'; }).join('')+
+          return '<span><span class="swatch" style="background:'+gerCor(r.id)+'"></span>'+escAttr(r.nome)+(r.histFonte?' <i style="opacity:.7">(importado)</i>':'')+'</span>'; }).join('')+
           '<span><span class="swatch" style="background:var(--ink)"></span>Realizado (soma)</span></div>'+nota+'</div>';
     }
     return '<div class="card" style="margin-bottom:12px">'+gerHistSel(rs)+nota+'</div><div class="ger-grid">'+rs.map(function(r){
       var S=gerHfSerie(r), pk=S?Math.max.apply(null,[0].concat(S.prev)):0;
-      return '<div class="card">'+gerCardTit(r,'<span class="note" style="margin:0 0 0 6px">pico '+fmtBR(pk)+'</span>')+
+      return '<div class="card">'+gerCardTit(r,'<span class="note" style="margin:0 0 0 6px">pico '+fmtBR(pk)+'</span>'+
+        (r.histFonte?('<span class="pill" style="margin-left:6px;font-size:10.5px" title="Histograma importado de '+escAttr(r.histFonte.arquivo)+'">importado</span>'):''))+
         (S&&S.datas.length?'<svg class="chart" data-gerhistobra="'+escAttr(r.id)+'" viewBox="0 0 900 260"></svg>'+
           '<div class="legend" style="margin-top:2px"><span><span class="swatch" style="background:var(--muted)"></span>Previsto</span><span><span class="swatch" style="background:var(--ink)"></span>Realizado</span></div>'
           :'<div class="note">Sem histograma'+(r.histErro?(': '+escAttr(r.histErro)):' (sem recursos nas equipes).')+'</div>')+'</div>';
