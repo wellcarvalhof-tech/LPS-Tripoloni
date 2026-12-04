@@ -24820,7 +24820,7 @@
    *  É o formato da "Planilha de quantidades EAP" (uma linha por item, preço unitário, sem
    *  total), mas não depende do nome da aba nem da ordem das colunas. Devolve null quando não
    *  acha um cabeçalho assim. */
-  function orcLerCabecalho(wb,nomeArq){
+  function orcLerCabecalho(wb,nomeArq,guardaProprio){
     var alvo=null;
     (wb.SheetNames||[]).forEach(function(n){
       if(alvo)return;
@@ -24871,9 +24871,11 @@
       var chave=sec.k+'|'+cd.cod;
       if(porChave[chave])continue;                   // código repetido na mesma seção: fica o 1º
       var q=orcNum(val(lin,col.qtd)), cu=orcNum(val(lin,col.cu)), vu=orcNum(val(lin,col.vu));
-      /* Sem coluna de total, o total é quantidade × unitário — é o que a planilha faria. */
-      var ct=col.custo>=0?orcNum(lin[col.custo]):q*cu;
-      var vt=col.venda>=0?orcNum(lin[col.venda]):q*vu;
+      /* Sem coluna de total, o total é quantidade × unitário — é o que a planilha faria. Em
+       * linha de "%" a quantidade é percentual de um valor base: 25 % de 1.000 é 250. */
+      var fq=/^%$/.test(txt(val(lin,col.un)))?q/100:q;
+      var ct=col.custo>=0?orcNum(lin[col.custo]):fq*cu;
+      var vt=col.venda>=0?orcNum(lin[col.venda]):fq*vu;
       var it={id:chave,sec:sec.k,cod:cd.cod,nivel:cd.nivel,pai:orcPai(cd.cod),nome:nome,
         un:txt(val(lin,col.un)),qtd:q,cu:cu,custo:ct,vu:vu,venda:vt,
         comp:txt(val(lin,col.comp)),folha:false,svc:null,pm:{},rm:{}};
@@ -24893,6 +24895,9 @@
     novo.itens.forEach(function(x){ if(x.pai)temFilho[x.sec+'|'+x.pai]=true; });
     novo.itens.forEach(function(x){
       x.folha=!temFilho[x.id];
+      /* Item com preço próprio E filhos (aditivo pendurado num item que já é medido): quem
+       * pede guarda o valor dele antes de zerar, pra não perder dinheiro na soma. */
+      if(!x.folha&&guardaProprio&&(x.venda||x.custo))x._proprio={qtd:x.qtd,cu:x.cu,custo:x.custo,vu:x.vu,venda:x.venda};
       if(!x.folha){ x.custo=0; x.venda=0; x.qtd=0; x.cu=0; x.vu=0; }
     });
     /* Total que não fecha com quantidade × unitário: vale o unitário (mesma regra da planilha
@@ -24900,6 +24905,10 @@
     novo._recalc={custo:0,venda:0};
     novo.itens.forEach(function(x){
       if(!x.folha||!(x.qtd>0))return;
+      /* Linha em "%" não fecha com quantidade × unitário por definição (o unitário é a base e
+       * a quantidade é o percentual dela) — "corrigir" multiplicava o total por 100. E na EAP
+       * de receita vale o total da planilha: é o número do contrato. */
+      if(guardaProprio||/^%$/.test(String(x.un||'').trim()))return;
       [['cu','custo',col.custo],['vu','venda',col.venda]].forEach(function(p){
         if(p[2]<0||!(x[p[0]]>0))return;
         var esperado=x.qtd*x[p[0]];
@@ -25367,6 +25376,198 @@
   /* ---------- tela: Cadastro → Orçamento ---------- */
   function orcNoAberto(it){
     return (ORC_OPEN[it.id]!==false&&it.nivel<=1)||ORC_OPEN[it.id]===true;
+  }
+  /* ================= EAP de receita =================
+   * Em algumas obras a receita (o que se mede e fatura com o cliente) tem uma estrutura
+   * diferente da de custo: o contrato agrupa por trecho, por aditivo, por percentual de um
+   * grupo, e o custo é aberto por composição. Forçar as duas na mesma árvore obriga a
+   * escolher qual das duas fica errada. Então a receita mora numa EAP à parte, dentro da
+   * mesma versão do orçamento (O.receita), com o próprio vínculo com os serviços do app.
+   *
+   * O formato é o do Compor (Item, Descrição, Unidade, Quantidade, Preço de Venda, Pr. Venda
+   * Total) e a leitura é a mesma do orcLerCabecalho — só o preço de venda interessa aqui.
+   * Valor negativo (supressão, multa) é legítimo e entra como veio. */
+  var REC_OPEN={};
+  function orcRecTem(O){ O=O||orcAtual(); return !!(O&&O.receita&&O.receita.itens&&O.receita.itens.length); }
+  function orcRecLer(wb,nomeArq){
+    var lido=orcLerCabecalho(wb,nomeArq,true);
+    if(!lido)throw new Error('Não reconheci a planilha. Ela precisa ter, numa linha de cabeçalho, as colunas Item, Descrição, Quantidade e Preço de Venda (ou Pr. Venda Total) — o formato do Compor.');
+    var temVenda=lido.itens.some(function(x){ return x.venda||x.vu||(x._proprio&&x._proprio.venda); });
+    if(!temVenda)throw new Error('A planilha não traz preço de venda: a EAP de receita precisa da coluna Preço de Venda ou Pr. Venda Total preenchida.');
+    var itens=[], nProprio=0;
+    lido.itens.forEach(function(x){
+      itens.push({id:x.id,sec:x.sec,cod:x.cod,nivel:x.nivel,pai:x.pai,nome:x.nome,un:x.un||'',
+        qtd:x.folha?orcNum(x.qtd):0,vu:x.folha?orcNum(x.vu):0,venda:x.folha?orcNum(x.venda):0,folha:x.folha,svc:null});
+      var p=x._proprio;
+      if(p&&p.venda){
+        /* O preço próprio do item vira uma linha-filha "(item original)": o grupo continua
+         * somando os filhos, e o dinheiro dele não some. */
+        var q=orcNum(p.qtd), vu=orcNum(p.vu), v=orcNum(p.venda);
+        itens.push({id:x.sec+'|'+x.cod+'.0',sec:x.sec,cod:x.cod+'.0',nivel:x.nivel+1,pai:x.cod,
+          nome:x.nome+' (item original)',un:x.un||'',qtd:q,vu:vu,venda:v,folha:true,svc:null});
+        nProprio++;
+      }
+    });
+    return {cfg:{arquivo:nomeArq||'',importadoEm:new Date().toISOString()},secoes:lido.secoes,itens:itens,
+      _proprios:nProprio};
+  }
+  function orcRecArvore(O){
+    O=O||orcAtual();
+    var R=(O&&O.receita)||{itens:[]}, mapa={}, raizes=[];
+    R.itens.forEach(function(it){ mapa[it.id]={it:it,filhos:[],peso:0}; });
+    R.itens.forEach(function(it){
+      var no=mapa[it.id], pid=it.pai?(it.sec+'|'+it.pai):null;
+      if(pid&&mapa[pid])mapa[pid].filhos.push(no); else raizes.push(no);
+    });
+    (function soma(l){ l.forEach(function(no){
+      if(!no.filhos.length){ no.peso=orcNum(no.it.venda); return; }
+      soma(no.filhos); no.peso=0; no.filhos.forEach(function(f){ no.peso+=f.peso; });
+    }); })(raizes);
+    var total=0; raizes.forEach(function(r){ total+=r.peso; });
+    return {mapa:mapa,raizes:raizes,total:total};
+  }
+  function orcRecFolhas(no,out){
+    out=out||[];
+    if(!no.filhos.length)out.push(no); else no.filhos.forEach(function(f){ orcRecFolhas(f,out); });
+    return out;
+  }
+  /** Vínculo de um grupo: o serviço comum a todas as folhas, ou "misto". */
+  function orcRecUni(no){
+    var fs=orcRecFolhas(no), ids={};
+    fs.forEach(function(f){ ids[f.it.svc||'']=1; });
+    var k=Object.keys(ids);
+    return {svc:k.length===1?(k[0]||null):null,misto:k.length>1};
+  }
+  function orcRecImportar(){
+    if(isReadOnly()){ alert('Seu perfil é só de visualização.'); return; }
+    if(!orcTem()){ alert('Importe primeiro a EAP de custo (Importar estrutura). A EAP de receita fica junto com ela, na mesma versão do orçamento.'); return; }
+    if(orcSoLeitura())return;
+    pickExcelFile(function(file){
+      readWorkbookFile(file).then(function(wb){
+        var novo;
+        try{ novo=orcRecLer(wb,file.name); }
+        catch(e){ alert('Não consegui ler a planilha: '+((e&&e.message)||e)); return; }
+        var O=orcAtual(), antigo=O.receita;
+        var tot=0, folhas=0, neg=0;
+        novo.itens.forEach(function(i){ if(!i.folha)return; folhas++; tot+=i.venda; if(i.venda<0)neg++; });
+        var tvCusto=0; (O.itens||[]).forEach(function(i){ if(i.folha)tvCusto+=orcNum(i.venda); });
+        /* Reimportar não pode jogar fora os vínculos já feitos: item com o mesmo código fica
+         * com o serviço que tinha. */
+        var mant=0;
+        if(antigo&&antigo.itens){
+          var velho={}; antigo.itens.forEach(function(i){ if(i.svc)velho[i.sec+'|'+i.cod]=i.svc; });
+          novo.itens.forEach(function(i){ var s=velho[i.sec+'|'+i.cod]; if(s){ i.svc=s; mant++; } });
+        }
+        var nl=String.fromCharCode(10);
+        var msg='EAP de receita lida de '+file.name+':'+nl+nl+
+          '• '+novo.itens.length+' linhas ('+folhas+' com valor)'+nl+
+          '• Receita total: '+fmtMoeda(tot)+nl+
+          (neg?('• '+neg+' linha(s) negativas (supressão, multa…) — entram como vieram'+nl):'')+
+          (novo._proprios?('• '+novo._proprios+' item(ns) com preço próprio e filhos: o preço próprio virou uma linha "(item original)"'+nl):'')+
+
+          (tvCusto?('• Faturamento na EAP de custo: '+fmtMoeda(tvCusto)+' (diferença '+fmtMoeda(tot-tvCusto)+')'+nl):'')+
+          (antigo?(nl+'Substitui a EAP de receita atual'+(mant?(' — '+mant+' vínculo(s) com serviço mantidos pelo código'):'')+'.'):'')+
+          nl+nl+'Importar?';
+        if(!confirm(msg))return;
+        delete novo._proprios;
+        O.receita=novo; REC_OPEN={};
+        orcSujo(); ORC_TAB='rec'; go('cad-orc');
+        toast('EAP de receita importada. Salve o orçamento pra gravar.');
+      }).catch(function(e){ alert('Não consegui abrir o arquivo: '+((e&&e.message)||e)); });
+    });
+  }
+  function orcRecLinhaHTML(no,total){
+    var it=no.it, temFilho=!!no.filhos.length, aberto=REC_OPEN[it.id]===true;
+    var uni=temFilho?orcRecUni(no):{svc:it.svc||null,misto:false};
+    var selId=uni.svc;
+    var opts=(uni.misto?'<option value="" selected>— vários —</option>':'<option value=""'+(selId?'':' selected')+'>—</option>')+
+      '<optgroup label="Serviço">'+SERV.map(function(sv){
+        return '<option value="'+sv.id+'"'+(selId===sv.id?' selected':'')+'>'+escAttr(sv.n)+'</option>';
+      }).join('')+'</optgroup>';
+    if(selId&&!SERV.some(function(sv){ return sv.id===selId; }))
+      opts+='<option value="'+escAttr(selId)+'" selected>'+escAttr(orcVinculoNome(selId))+'</option>';
+    var neg=no.peso<0;
+    var h='<tr class="orc-n'+Math.min(it.nivel,4)+'">'+
+      '<td style="padding-left:'+(6+(it.nivel-1)*16)+'px;white-space:nowrap">'+
+        (temFilho?'<button class="iconbtn" data-rectog="'+escAttr(it.id)+'" style="margin-right:4px">'+(aberto?'▾':'▸')+'</button>':'<span style="display:inline-block;width:22px"></span>')+
+        '<b class="mono">'+escAttr(it.cod)+'</b></td>'+
+      '<td>'+escAttr(it.nome)+'</td>'+
+      '<td class="mono">'+escAttr(it.un||'')+'</td>'+
+      '<td class="r mono">'+(!temFilho&&it.qtd?fmtDec(it.qtd,2):'—')+'</td>'+
+      '<td class="r mono" style="white-space:nowrap">'+(!temFilho&&it.vu?fmtMoeda(it.vu):'—')+'</td>'+
+      '<td class="r mono" style="white-space:nowrap'+(neg?';color:var(--crit)':'')+'">'+fmtMoeda(no.peso)+'</td>'+
+      '<td class="r mono">'+(total?fmtDec(100*no.peso/total,2)+'%':'—')+'</td>'+
+      '<td'+(uni.misto?' style="background:var(--warn-bg)"':'')+'><select class="einp" data-recsvc="'+escAttr(it.id)+'" style="min-width:150px" title="'+
+        (temFilho?'Escolher aqui aplica a todos os itens dentro do grupo.':'Serviço deste item')+'">'+opts+'</select></td></tr>';
+    if(temFilho&&aberto)no.filhos.forEach(function(f){ h+=orcRecLinhaHTML(f,total); });
+    return h;
+  }
+  function orcRecHTML(tvCusto){
+    var O=orcAtual();
+    if(!orcRecTem())
+      return '<div class="card"><div class="eyebrow" style="margin-bottom:4px">Sem EAP de receita</div>'+
+        '<div class="note" style="margin-bottom:10px">Use quando a estrutura da <b>receita</b> (o que se mede e fatura com o cliente) é diferente da estrutura de <b>custo</b>. '+
+        'O arquivo é a planilha do Compor com <b>Item, Descrição, Unidade, Quantidade, Preço de Venda</b> e <b>Pr. Venda Total</b>. '+
+        'Ela fica ao lado da EAP de custo, com o próprio vínculo com os serviços do app — e, havendo ela, a receita do Físico-Financeiro passa a sair dela.</div>'+
+        '<button class="btn primary" id="recImp">↥ Importar EAP de receita (Compor)</button></div>';
+    var arv=orcRecArvore(), total=arv.total, folhas=0, vinc=0, neg=0;
+    Object.keys(arv.mapa).forEach(function(k){
+      var no=arv.mapa[k]; if(no.filhos.length)return;
+      folhas++; if(no.it.svc)vinc+=no.peso; if(no.peso<0)neg+=no.peso;
+    });
+    var R=O.receita, qdo=R.cfg&&R.cfg.importadoEm?(' em '+brDate(String(R.cfg.importadoEm).slice(0,10))):'';
+    var dif=total-(tvCusto||0);
+    var kpis='<div class="kpis" style="margin-bottom:12px">'+
+      kpi('accent','Receita total',fmtMoedaCurta(total),folhas+' itens com valor em '+R.itens.length+' linhas')+
+      kpi('info','Faturamento na EAP de custo',tvCusto?fmtMoedaCurta(tvCusto):'—',
+        tvCusto?((Math.abs(dif)<1?'igual à receita':('diferença '+(dif>0?'+':'−')+fmtMoedaCurta(Math.abs(dif)).replace('R$ ','')+' R$'))):'a EAP de custo não traz faturamento')+
+      kpi(neg<0?'warn':'info','Reduções',neg<0?fmtMoedaCurta(neg):'—',neg<0?'supressões, multas e outros negativos':'nenhuma linha negativa')+
+      kpi(vinc!==0?'good':'crit','Vinculado a serviço',fmtDec(total?100*vinc/total:0,1)+'%','do valor da receita')+
+      '</div>';
+    return kpis+'<div class="card"><div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:10px;margin-bottom:8px">'+
+      '<div><div class="eyebrow" style="margin:0">EAP de receita</div>'+
+      '<div class="note" style="margin:2px 0 0">Importada de <b class="mono">'+escAttr((R.cfg&&R.cfg.arquivo)||'arquivo sem nome')+'</b>'+qdo+'.</div>'+
+      '<div class="note">Estrutura do faturamento, separada da de custo. O valor de cada grupo é a soma das linhas abaixo dele. '+
+      'Vincular um item (ou um grupo inteiro) a um serviço do app faz a receita dele andar com aquele serviço no <b>Físico-Financeiro</b>.</div></div>'+
+      '<div style="display:flex;gap:8px;flex-wrap:wrap">'+
+        '<button class="btn" id="recExpTudo" style="padding:4px 10px;font-size:11.5px">Abrir tudo</button>'+
+        '<button class="btn" id="recColTudo" style="padding:4px 10px;font-size:11.5px">Fechar tudo</button>'+
+        '<button class="btn" id="recImp" style="padding:4px 10px;font-size:11.5px" title="Substitui a EAP de receita; os vínculos de itens com o mesmo código são mantidos">↥ Reimportar</button>'+
+        '<button class="btn" id="recLimpar" style="padding:4px 10px;font-size:11.5px">🗑 Remover</button></div></div>'+
+      '<div class="tbl-wrap"><table class="edtbl" style="font-size:12px"><thead><tr>'+
+        '<th>Item</th><th>Descrição</th><th>Un.</th><th class="r">Quantidade</th><th class="r">Preço unit.</th>'+
+        '<th class="r">Total</th><th class="r">% do total</th><th>Serviço do app</th></tr></thead><tbody>'+
+        arv.raizes.map(function(r){ return orcRecLinhaHTML(r,total); }).join('')+
+        '<tr style="background:var(--elev);font-weight:700"><td colspan="5">Total</td><td class="r mono">'+fmtMoeda(total)+'</td><td class="r mono">100%</td><td></td></tr>'+
+      '</tbody></table></div></div>';
+  }
+  function orcRecWire(){
+    var imp=document.getElementById('recImp'); if(imp)imp.addEventListener('click',orcRecImportar);
+    var lim=document.getElementById('recLimpar');
+    if(lim)lim.addEventListener('click',function(){
+      if(orcSoLeitura())return;
+      if(!confirm('Remover a EAP de receita deste orçamento? Os vínculos dela com os serviços vão junto, e a receita do Físico-Financeiro volta a sair do faturamento da EAP de custo. Só vale depois de salvar.'))return;
+      delete orcAtual().receita; orcSujo(); go('cad-orc');
+    });
+    var ab=document.getElementById('recExpTudo');
+    if(ab)ab.addEventListener('click',function(){
+      var a=orcRecArvore(); Object.keys(a.mapa).forEach(function(k){ if(a.mapa[k].filhos.length)REC_OPEN[k]=true; }); go('cad-orc');
+    });
+    var fe=document.getElementById('recColTudo'); if(fe)fe.addEventListener('click',function(){ REC_OPEN={}; go('cad-orc'); });
+    document.querySelectorAll('[data-rectog]').forEach(function(b){
+      b.addEventListener('click',function(){ var k=b.getAttribute('data-rectog'); REC_OPEN[k]=!(REC_OPEN[k]===true); go('cad-orc'); });
+    });
+    document.querySelectorAll('[data-recsvc]').forEach(function(sel){
+      sel.addEventListener('change',function(){
+        if(orcSoLeitura())return;
+        var no=orcRecArvore().mapa[sel.getAttribute('data-recsvc')]; if(!no)return;
+        var fs=orcRecFolhas(no);
+        fs.forEach(function(f){ f.it.svc=sel.value||null; });
+        orcSujo();
+        if(fs.length>1)toast((sel.value?'Serviço aplicado':'Vínculo removido')+' em '+fs.length+' itens do grupo.');
+        go('cad-orc');
+      });
+    });
   }
   function orcLinhaHTML(no,arv,total){
     var it=no.it, temFilho=!!no.filhos.length;
@@ -25864,8 +26065,10 @@
     var abas='<div class="subtabs" id="orcTabs" style="margin:0 0 12px">'+
       '<button class="subtab'+(ORC_TAB==='hist'?'':' active')+'" data-orctab="eap">EAP e pesos</button>'+
       '<button class="subtab'+(ORC_TAB==='hist'?' active':'')+'" data-orctab="hist">Histórico mensal</button>'+
+      '<button class="subtab'+(ORC_TAB==='rec'?' active':'')+'" data-orctab="rec" title="Estrutura da receita (faturamento), quando ela é diferente da de custo">EAP de receita'+(orcRecTem()?'':' <span class="note" style="margin:0">(vazia)</span>')+'</button>'+
     '</div>';
     if(ORC_TAB==='hist')return topo+abas+orcHistHTML();
+    if(ORC_TAB==='rec')return topo+abas+orcRecHTML(tv);
     return topo+abas+kpis+tabela;
   };
   function orcWire(){
@@ -25937,6 +26140,7 @@
       bt.addEventListener('click',function(){ ORC_TAB=bt.getAttribute('data-orctab'); go('cad-orc'); });
     });
     orcHistWire();
+    orcRecWire();
     var b=document.getElementById('orcImp'); if(b)b.addEventListener('click',function(){ orcImportar('distribuicao'); });
     var bc=document.getElementById('orcImpCompor'); if(bc)bc.addEventListener('click',function(){ orcImportar('compor'); });
     var bm=document.getElementById('orcModelo'); if(bm)bm.addEventListener('click',function(){ comCarga(exportOrcamentoModelo); });
@@ -26912,7 +27116,19 @@
       if(rt.length)rt.forEach(function(r){ custo[r.id]=(custo[r.id]||0)+c*r.w; venda[r.id]=(venda[r.id]||0)+v*r.w; });
       else { sem.custo+=c; sem.venda+=v; }
     });
-    return {custo:custo,venda:venda,sem:sem};
+    /* Obra com EAP de receita própria: a receita de cada serviço é a soma das folhas DELA
+     * vinculadas a ele — o faturamento da EAP de custo deixa de valer aqui. */
+    if(orcRecTem()){
+      venda={}; sem.venda=0;
+      var ra=orcRecArvore();
+      Object.keys(ra.mapa).forEach(function(k){
+        var no=ra.mapa[k]; if(no.filhos.length)return;
+        var v=orcNum(no.it.venda), rt=orcRateio(no.it.svc);
+        if(rt.length)rt.forEach(function(r){ venda[r.id]=(venda[r.id]||0)+v*r.w; });
+        else sem.venda+=v;
+      });
+    }
+    return {custo:custo,venda:venda,sem:sem,receitaPropria:orcRecTem()};
   }
   function fifiDados(){
     if(!orcTem())return null;
