@@ -2157,7 +2157,7 @@
     return Object.keys(SVC_DIRTY||{}).length>0 || Object.keys(LOT_NAME_DIRTY||{}).length>0 ||
       Object.keys(QTY_DIRTY||{}).length>0 || Object.keys(LOT_PACOTE_DIRTY||{}).length>0 || !!CAL_DIRTY || !!ADJ_DIRTY ||
       Object.keys(REC_DIRTY||{}).length>0 || Object.keys(REALIZADO_DIRTY||{}).length>0 || Object.keys(ESTACA_QTY_DIRTY||{}).length>0 ||
-      Object.keys(APOIO_DIRTY||{}).length>0 || !!LB_DIRTY || !!EQMACRO_DIRTY || !!RSEM_DIRTY;
+      Object.keys(APOIO_DIRTY||{}).length>0 || !!LB_DIRTY || !!EQMACRO_DIRTY || !!RSEM_DIRTY || !!EAP_DIRTY;
   }
   function refreshTopSaveBtn(){
     var rb=document.getElementById('topReloadBtn');
@@ -2228,6 +2228,7 @@
       if(RSEM_DIRTY)await rsemSalvar();           // realizado semanal da curva: idem
       if(Object.keys(ESTACA_QTY_DIRTY).length)await saveEstacaQtdAll();
       if(Object.keys(APOIO_DIRTY).length)await saveApoioAll();
+      if(EAP_DIRTY)await eapGravaSemTela();        // a EAP é da obra: o macrofluxo trocado em Serviços vai junto
       toast('Tudo salvo.');
     }catch(e){ alert('Falha ao salvar: '+((e&&e.message)||e)); }
     if(b){b.disabled=false;b.textContent='💾 Salvar alterações';}
@@ -6672,6 +6673,7 @@
         '<td style="width:34px"><button class="iconbtn" data-exp="'+si+'" title="'+(SVC_OPEN[si]?'Recolher':'Configurar por equipe')+'">'+(SVC_OPEN[si]?'▾':'▸')+'</button></td>'+
         '<td><input type="color" class="esw" data-field="cor" value="'+hex+'"></td>'+
         '<td>'+sinp('nome',s.n,'180px')+'</td>'+
+        '<td>'+sfluxo(s)+'</td>'+
         '<td>'+smacro(s)+'</td>'+
         '<td>'+sinp('unidade',s.u,'54px')+'</td>'+
         '<td>'+sinp('teams',s.eq,'54px','number')+'</td>'+
@@ -6680,15 +6682,16 @@
         '<td>'+naoAntesChips(si)+'</td>'+
         '<td>'+sinp('lag_semanas',s.lag||0,'54px','number')+'</td>'+
         '<td><button class="iconbtn" data-del="'+si+'">✕</button></td></tr>';
-      var det='<tr class="ed-detail" id="det'+si+'"'+(SVC_OPEN[si]?'':' style="display:none"')+'><td></td><td></td><td colspan="11">'+svcDetail(s,si)+'</td></tr>';
+      var det='<tr class="ed-detail" id="det'+si+'"'+(SVC_OPEN[si]?'':' style="display:none"')+'><td></td><td></td><td colspan="12">'+svcDetail(s,si)+'</td></tr>';
       return main+det;
     }).join('');
     var nSelSvc=SERV.filter(function(x){ return SVC_SELECTED[x.id]; }).length;
     return head('Serviços','Atividades-tipo da obra: cor, unidade, equipes, produtividade, predecessores e defasagem.'+(Object.keys(SVC_DIRTY).length?' Há alterações não salvas.':''),impBtn()+
       (nSelSvc?'<button class="btn" id="delSelServicos" style="color:var(--crit);border-color:var(--crit)">✕ Excluir selecionados ('+nSelSvc+')</button>':'')+
-      '<button class="btn primary" id="addServico">+ Adicionar</button>'+'<button class="btn primary" id="saveServicos"'+(Object.keys(SVC_DIRTY).length?'':' disabled')+'>💾 Salvar alterações</button>')+
-    '<div class="card"><div class="tbl-wrap"><table class="edtbl"><thead><tr><th style="width:26px"><input type="checkbox" id="selAllServicos" title="Marcar todos"'+(SERV.length&&nSelSvc===SERV.length?' checked':'')+'></th><th></th><th></th><th>Cor</th><th>Nome</th><th title="Agrupa o serviço nos relatórios: Duplicação, Restauração, OAE ou Serviços diversos">Macro-grupo</th><th>Unid.</th><th>Equipes</th><th>Prod./sem</th><th>Predecessores</th><th title="Trava dura: nem o ajuste manual coloca este serviço antes">Não pode antes de</th><th>Lag (sem)</th><th></th></tr></thead><tbody>'+rows+'</tbody></table></div>'+
-    '<div class="note" style="margin-top:10px"><b>Macro-grupo</b> é só classificação — não muda cálculo nenhum. Serve pra somar e separar os serviços nos relatórios (ele já sai na coluna <i>Grupo</i> da exportação em Excel). '+
+      '<button class="btn primary" id="addServico">+ Adicionar</button>'+'<button class="btn primary" id="saveServicos"'+((Object.keys(SVC_DIRTY).length||EAP_DIRTY)?'':' disabled')+'>💾 Salvar alterações</button>')+
+    '<div class="card"><div class="tbl-wrap"><table class="edtbl"><thead><tr><th style="width:26px"><input type="checkbox" id="selAllServicos" title="Marcar todos"'+(SERV.length&&nSelSvc===SERV.length?' checked':'')+'></th><th></th><th></th><th>Cor</th><th>Nome</th><th title="O grupo de nível 1 da EAP de serviços em que o serviço mora (TERRAPLENAGEM, DRENAGEM…). Trocar aqui move o item do serviço na EAP.">Macrofluxo</th><th title="Agrupa o serviço nos relatórios: Duplicação, Restauração, OAE ou Serviços diversos">Macro-grupo</th><th>Unid.</th><th>Equipes</th><th>Prod./sem</th><th>Predecessores</th><th title="Trava dura: nem o ajuste manual coloca este serviço antes">Não pode antes de</th><th>Lag (sem)</th><th></th></tr></thead><tbody>'+rows+'</tbody></table></div>'+
+    '<div class="note" style="margin-top:10px"><b>Macrofluxo</b> é o grupo de nível 1 da <b>EAP de serviços</b> em que o serviço mora — é por ele que o Retigráfico agrupa e que a equipe por macrofluxo é dimensionada. Trocar aqui move o item do serviço na EAP (o código dele muda junto, como na própria tela da EAP). '+
+    '<b>Macro-grupo</b> é só classificação — não muda cálculo nenhum. Serve pra somar e separar os serviços nos relatórios (ele já sai na coluna <i>Grupo</i> da exportação em Excel). '+
     '<b>Predecessores</b> montam a cadeia e definem quando o serviço pode começar no cálculo automático. '+
     '<b>Não pode antes de</b> é uma trava dura: o serviço nunca começa, naquele lote, antes do outro terminar ali — e isso vale também pro <b>ajuste manual</b>, que a predecessora sozinha não segura. '+
     'Use quando uma frente arrastada à mão puder passar na frente de algo que fisicamente não dá, como CBUQ antes da base.</div>'+
@@ -9960,6 +9963,50 @@
    * propósito ("macro-item") e que os relatórios em Excel já exportam numa coluna Grupo —
    * só faltava tela pra preencher. */
   var MACROS=['Duplicação','Restauração','OAE','Serviços diversos'];
+  /* ---------- Macrofluxo do serviço (a EAP vista da tela de Serviços) ----------
+   * O macrofluxo não é um campo do serviço: é onde o item dele mora na EAP. Por isso a caixa lê
+   * e escreve na EAP — mover para outro macrofluxo é o mesmo "mover" da tela da EAP, que renumera
+   * o item. Serviço sem item na EAP ganha um, dentro do macrofluxo escolhido. */
+  function fluxoItensDo(id){ return ((EAP&&EAP.itens)||[]).filter(function(x){ return x.svc===id; }); }
+  function fluxoGrupos(){ return ((EAP&&EAP.itens)||[]).filter(function(x){ return eapNivel(x.cod)===1; }).sort(eapOrdena); }
+  function sfluxo(s){
+    if(!eapTem())return '<span class="note" style="margin:0" title="Esta obra ainda não tem EAP de serviços">—</span>';
+    var its=fluxoItensDo(s.id), raizes={};
+    its.forEach(function(x){ raizes[String(x.cod).split('.')[0]]=true; });
+    var rs=Object.keys(raizes), v=rs.length?rs.sort()[0]:'';
+    var gs=fluxoGrupos();
+    var tit=rs.length>1?(' title="Este serviço está em '+rs.length+' macrofluxos da EAP ('+rs.map(function(c){ var g=gs.filter(function(x){ return x.cod===c; })[0]; return escAttr(g?g.nome:c); }).join(', ')+'). Escolher um aqui junta todos nele."'):'';
+    return '<select class="esel" data-fluxo="'+escAttr(s.id)+'" style="width:170px'+(rs.length>1?';border-color:var(--warn)':'')+'"'+tit+(isReadOnly()||!eapPodeEditar()?' disabled':'')+'>'+
+      (v?'':'<option value="" selected>— sem macrofluxo</option>')+
+      gs.map(function(g){ return '<option value="'+escAttr(g.cod)+'"'+(g.cod===v?' selected':'')+'>'+escAttr(g.nome||('Grupo '+g.cod))+'</option>'; }).join('')+
+      '</select>';
+  }
+  /** Põe o serviço no macrofluxo `cod`: move os itens dele que estão em outro, ou cria um. */
+  function fluxoMuda(id,cod){
+    var s=SERV.filter(function(x){ return x.id===id; })[0];
+    if(!s||!cod)return 0;
+    var its=fluxoItensDo(id), mudou=0;
+    if(!its.length){
+      var novo=eapNovoItem(cod), it=eapItemPorCod(novo);
+      it.nome=s.n; it.un=s.u||''; it.contratual=s.codigo||''; it.serv=s.n; it.svc=s.id;
+      mudou=1;
+    } else {
+      /* Do mais fundo para o mais raso: mover um item renumera os filhos dele, e o código que
+       * foi lido antes deixaria de existir. */
+      its.map(function(x){ return x.cod; }).sort(function(a,b){ return eapNivel(b)-eapNivel(a); }).forEach(function(c){
+        if(String(c).split('.')[0]===cod)return;
+        var it=eapItemPorCod(c); if(!it)return;
+        if(eapMoveItem(c,cod))mudou++;
+      });
+    }
+    if(mudou){ EAP_DIRTY=true; refreshTopSaveBtn(); }
+    return mudou;
+  }
+  async function eapGravaSemTela(){
+    if(!EAP_DIRTY||!selectedObra)return;
+    await sbUpdateObra(selectedObra.id,{eap:EAP});
+    EAP_DIRTY=false;
+  }
   function smacro(s){
     var v=(s&&s.grupo)?String(s.grupo):'';
     var lista=MACROS.slice();
@@ -16872,7 +16919,21 @@
       var addB=document.getElementById('addServico');
       if(addB)addB.addEventListener('click',addServicoRow);
       var saveS=document.getElementById('saveServicos');
-      if(saveS)saveS.addEventListener('click',saveServicosAll);
+      if(saveS)saveS.addEventListener('click',async function(){
+        if(Object.keys(SVC_DIRTY).length&&!(await saveServicosAll()))return;
+        if(EAP_DIRTY){
+          try{ await eapGravaSemTela(); toast('Macrofluxo salvo na EAP.'); }
+          catch(e){ alert('Falha ao salvar a EAP: '+((e&&e.message)||e)); }
+        }
+        refreshTopSaveBtn(); go('cad-serv');
+      });
+      document.querySelectorAll('[data-fluxo]').forEach(function(sl){
+        sl.addEventListener('change',function(){
+          var n=fluxoMuda(sl.getAttribute('data-fluxo'),sl.value);
+          go('cad-serv');
+          if(n)toast('Macrofluxo trocado. Clique em Salvar alterações para gravar.');
+        });
+      });
     }
     if(view==='cad-lotes'){
       document.querySelectorAll('table.edtbl tbody tr[data-li]').forEach(function(tr){
