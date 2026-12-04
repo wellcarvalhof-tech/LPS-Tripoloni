@@ -2642,10 +2642,10 @@
   };
   /* ---- Sugestões ---- */
   var SUG=[], SUG_LIDO=false, SUG_CARREGANDO=false, SUG_ERRO='';
-  var SUG_STATUS=[['nova','Nova'],['analisando','Em análise'],['feita','Feita'],['recusada','Recusada']];
+  var SUG_STATUS=[['nova','Nova'],['analisando','Em análise'],['fazendo','Em implementação'],['feita','Feita'],['recusada','Recusada']];
   function sugRotStatus(s){ var r=SUG_STATUS.filter(function(x){ return x[0]===s; })[0]; return r?r[1]:'Nova'; }
   function sugPill(s){
-    var cor=s==='feita'?'good':(s==='recusada'?'crit':(s==='analisando'?'warn':'mut'));
+    var cor=s==='feita'?'good':(s==='recusada'?'crit':((s==='analisando'||s==='fazendo')?'warn':'mut'));
     return '<span class="pill '+cor+'">'+sugRotStatus(s)+'</span>';
   }
   async function sbSugListar(obraId){
@@ -35103,7 +35103,8 @@
         '<input type="checkbox" data-gerobra="'+escAttr(o.id)+'"'+(on?' checked':'')+' style="display:none">'+
         '<span class="dot" style="background:'+gerCor(o.id)+'"></span>'+escAttr(o.nome||'(sem nome)')+(er?' ⚠':'')+'</label>';
     }).join('');
-    var abas=[['ind','Indicadores'],['curva','Curva S'],['hist','Histograma'],['tc','Tempo-Caminho'],['prod','Produção']];
+    var nNovas=GSUG.lista.filter(function(x){ return (x.status||'nova')==='nova'; }).length;
+    var abas=[['ind','Indicadores'],['curva','Curva S'],['hist','Histograma'],['tc','Tempo-Caminho'],['prod','Produção'],['sug','Sugestões'+(nNovas?(' ('+nNovas+' nova'+(nNovas>1?'s':'')+')'):'')]];
     var topo='<div style="display:flex;align-items:flex-end;gap:12px;flex-wrap:wrap">'+
         '<div><h2 style="margin:0">Painel gerencial</h2><div class="note" style="margin:2px 0 0">Todas as obras numa tela — os mesmos números das telas de cada obra. Só leitura; só o desenvolvedor vê.</div></div>'+
         '<div style="margin-left:auto;display:flex;gap:6px;flex-wrap:wrap">'+
@@ -35123,7 +35124,12 @@
       (GER.prog?('<div class="banner" style="margin-bottom:12px"><div>'+escAttr(GER.prog)+'</div></div>'):'');
     var corpo='';
     var prontas=gerProntas();
-    if(!sel.length)corpo='<div class="card"><div class="note">Selecione pelo menos uma obra.</div></div>';
+    if(GER.aba==='sug'){
+      /* Sugestões não dependem das obras marcadas: a fila é uma só, de todas. */
+      corpo=gsugHTML();
+      if(!GSUG.lido&&!GSUG.carregando)setTimeout(gsugCarrega,0);
+    }
+    else if(!sel.length)corpo='<div class="card"><div class="note">Selecione pelo menos uma obra.</div></div>';
     else if(!prontas.length)corpo='<div class="card"><div class="note">'+(GER.carregando?'Carregando as obras…':'Nenhuma obra carregada ainda.')+'</div></div>';
     else{
       var falta=sel.length-prontas.length;
@@ -35169,6 +35175,265 @@
       '<div class="note" style="margin:6px 0 0">Vale pra todas as abas do painel. A escolha fica guardada neste navegador.</div>'+
       '<div class="note" style="margin:6px 0 0;display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span><b>Histograma externo:</b> obra que não é planejada no LPS (crie a obra só com o nome) ou cujo histograma ainda não está fechado — importe o histograma pronto e o painel usa ele no lugar do calculado. Fica gravado na obra. O realizado continua sendo o apontado no LPS.</span>'+
         '<button class="btn" id="gerHimpModelo" style="padding:3px 10px;font-size:12px">⤓ Modelo de histograma</button></div></div></div>';
+  }
+  /* ---------- Sugestões: gestão e indicadores (painel gerencial) ----------
+   * A fila inteira, de todas as obras, num lugar só — a tela Ajuda → Sugestões mostra só a obra
+   * aberta. Os indicadores medem o acompanhamento: quanto espera a primeira resposta, quanto
+   * leva para ser feita, quantas entram e quantas saem por mês. As datas de cada mudança de
+   * estado vêm do gatilho da migração 44; sem ela, os tempos ficam em branco. */
+  var GSUG={lista:[],lido:false,carregando:false,erro:'',semMig:false,versao:'',
+            f:{st:'abertas',obra:'',prio:'',cat:'',q:''}};
+  var SUG_PRIO=[['alta','Alta'],['media','Média'],['baixa','Baixa']];
+  var SUG_CAT=[['melhoria','Melhoria'],['erro','Erro'],['nova','Função nova']];
+  function gsugAberta(x){ return ['nova','analisando','fazendo'].indexOf(x.status||'nova')>=0; }
+  function gsugDias(a,b){ return (new Date(b).getTime()-new Date(a).getTime())/864e5; }
+  function gsugFechadaEm(x){ return x.feita_em||((x.status==='feita'||x.status==='recusada')?x.status_em:null)||null; }
+  function gsugObraNome(id){
+    if(!id)return '(geral)';
+    var o=gerObras().filter(function(x){ return x.id===id; })[0];
+    return o?(o.nome||'(sem nome)'):'(obra sem acesso)';
+  }
+  function gsugTelaNome(t){ if(!t)return '(obra em geral)'; var r=allTabs().filter(function(x){ return x[0]===t; })[0]; return r?r[1]:t; }
+  function gsugRot(lista,v){ var r=lista.filter(function(x){ return x[0]===v; })[0]; return r?r[1]:''; }
+  async function gsugCarrega(){
+    GSUG.carregando=true; GSUG.erro=''; gerRender();
+    try{
+      await sbRequireSession();
+      var r=await SB.from('sugestoes').select('*').order('created_at',{ascending:false});
+      if(r.error)throw r.error;
+      GSUG.lista=r.data||[];
+      GSUG.semMig=GSUG.lista.length>0&&!Object.prototype.hasOwnProperty.call(GSUG.lista[0],'historico');
+    }catch(e){ GSUG.erro=(e&&e.message)||String(e); }
+    try{
+      if(!GSUG.versao&&window.caches&&caches.keys){
+        var ks=(await caches.keys()).filter(function(k){ return /^lps-v\d+$/.test(k); })
+          .sort(function(a,b){ return (+b.slice(5))-(+a.slice(5)); });
+        if(ks[0])GSUG.versao=ks[0];
+      }
+    }catch(e){}
+    GSUG.carregando=false; GSUG.lido=true;
+    gerRender();
+  }
+  async function gsugSalva(id,patch){
+    var x=GSUG.lista.filter(function(s){ return s.id===id; })[0];
+    /* Marcou como feita sem dizer em que versão: é a versão que está rodando agora. */
+    if(patch.status==='feita'&&x&&!x.versao&&GSUG.versao&&!GSUG.semMig)patch.versao=GSUG.versao;
+    try{ await sbSugAtualizar(id,patch); }
+    catch(e){
+      var m=(e&&e.message)||String(e);
+      alert('Falha ao salvar: '+m+(/column|coluna/i.test(m)?(String.fromCharCode(10)+String.fromCharCode(10)+'Falta rodar a migração sql/44_sugestoes_gestao.sql no Supabase.'):''));
+    }
+    SUG_LIDO=false;
+    await gsugCarrega();
+  }
+  function gsugMedia(v){ if(!v.length)return null; var t=0; v.forEach(function(x){ t+=x; }); return t/v.length; }
+  function gsugMediana(v){ if(!v.length)return null; var o=v.slice().sort(function(a,b){ return a-b; }), m=Math.floor(o.length/2); return o.length%2?o[m]:(o[m-1]+o[m])/2; }
+  function gsugInd(lista){
+    var agora=new Date().toISOString(), st={}, tFeita=[], tResp=[], idade=[];
+    var rec30=0, feitas30=0;
+    lista.forEach(function(x){
+      var k=x.status||'nova'; st[k]=(st[k]||0)+1;
+      if(gsugDias(x.created_at,agora)<=30)rec30++;
+      var fe=gsugFechadaEm(x);
+      if(x.status==='feita'&&fe&&gsugDias(fe,agora)<=30)feitas30++;
+      if(x.status==='feita'&&x.feita_em)tFeita.push(Math.max(0,gsugDias(x.created_at,x.feita_em)));
+      var h=Array.isArray(x.historico)?x.historico:[];
+      var p=h.filter(function(e){ return e&&e.status&&e.status!=='nova'&&e.em; })[0];
+      if(p)tResp.push(Math.max(0,gsugDias(x.created_at,p.em)));
+      if(gsugAberta(x))idade.push(gsugDias(x.created_at,agora));
+    });
+    var feitas=st.feita||0, abertas=(st.nova||0)+(st.analisando||0)+(st.fazendo||0);
+    return {total:lista.length,st:st,abertas:abertas,feitas:feitas,recusadas:st.recusada||0,
+      taxa:(feitas+abertas)?feitas/(feitas+abertas):null,
+      tFeita:gsugMedia(tFeita),tFeitaMed:gsugMediana(tFeita),nFeita:tFeita.length,
+      tResp:gsugMedia(tResp),nResp:tResp.length,
+      idade:gsugMedia(idade),idadeMax:idade.length?Math.max.apply(null,idade):null,
+      rec30:rec30,feitas30:feitas30};
+  }
+  /** Entradas e saídas por mês, com a fila aberta no fim de cada mês. */
+  function gsugMensal(lista){
+    if(!lista.length)return [];
+    var mes=function(iso){ return String(iso).slice(0,7); };
+    var ini=lista.reduce(function(m,x){ var k=mes(x.created_at); return (!m||k<m)?k:m; },'');
+    var fim=new Date().toISOString().slice(0,7), out=[], y=+ini.slice(0,4), mo=+ini.slice(5,7);
+    for(var g=0;g<120;g++){
+      var k=y+'-'+String(mo).padStart(2,'0');
+      out.push({k:k,rec:0,feitas:0,recus:0,fila:0});
+      if(k>=fim)break;
+      mo++; if(mo>12){ mo=1; y++; }
+    }
+    var idx={}; out.forEach(function(o,i){ idx[o.k]=i; });
+    lista.forEach(function(x){
+      var i=idx[mes(x.created_at)]; if(i!=null)out[i].rec++;
+      var fe=gsugFechadaEm(x);
+      if(fe&&idx[mes(fe)]!=null){ if(x.status==='feita')out[idx[mes(fe)]].feitas++; else if(x.status==='recusada')out[idx[mes(fe)]].recus++; }
+    });
+    var acum=0; out.forEach(function(o){ acum+=o.rec-o.feitas-o.recus; o.fila=Math.max(0,acum); });
+    return out;
+  }
+  function gsugGraficoSVG(ms){
+    if(!ms.length)return '';
+    var W=900,H=230,pl=34,pr=12,pt=14,pb=34, n=ms.length;
+    var ymax=1; ms.forEach(function(o){ ymax=Math.max(ymax,o.rec,o.feitas,o.fila); });
+    ymax=Math.ceil(ymax*1.15);
+    var cw=(W-pl-pr)/n, bw=Math.max(3,Math.min(22,cw*0.32));
+    var y=function(v){ return pt+(H-pt-pb)*(1-v/ymax); };
+    var cAc=cssHex('--accent')||'#2f6fd0', cOk=cssHex('--good')||'#3c9127', cW=cssHex('--warn')||'#e8a33a', cL=cssHex('--line')||'#444', cM=cssHex('--muted')||'#888';
+    var g='';
+    for(var t=0;t<=4;t++){ var v=Math.round(ymax*t/4), yy=y(v);
+      g+='<line x1="'+pl+'" x2="'+(W-pr)+'" y1="'+yy+'" y2="'+yy+'" stroke="'+cL+'" stroke-width="0.6"/>'+
+         '<text x="'+(pl-5)+'" y="'+(yy+3.5)+'" text-anchor="end" font-size="10" fill="'+cM+'">'+v+'</text>'; }
+    var linha='';
+    ms.forEach(function(o,i){
+      var cx=pl+cw*i+cw/2;
+      g+='<rect x="'+(cx-bw-1)+'" y="'+y(o.rec)+'" width="'+bw+'" height="'+(y(0)-y(o.rec))+'" fill="'+cAc+'"><title>'+o.k+': '+o.rec+' recebida(s)</title></rect>'+
+         '<rect x="'+(cx+1)+'" y="'+y(o.feitas)+'" width="'+bw+'" height="'+(y(0)-y(o.feitas))+'" fill="'+cOk+'"><title>'+o.k+': '+o.feitas+' feita(s)</title></rect>';
+      if(n<=24||i%Math.ceil(n/24)===0)g+='<text x="'+cx+'" y="'+(H-pb+14)+'" text-anchor="middle" font-size="10" fill="'+cM+'">'+o.k.slice(5,7)+'/'+o.k.slice(2,4)+'</text>';
+      linha+=(i?'L':'M')+cx.toFixed(1)+' '+y(o.fila).toFixed(1);
+    });
+    g+='<path d="'+linha+'" fill="none" stroke="'+cW+'" stroke-width="2"/>';
+    ms.forEach(function(o,i){ var cx=pl+cw*i+cw/2; g+='<circle cx="'+cx+'" cy="'+y(o.fila)+'" r="3" fill="'+cW+'"><title>'+o.k+': '+o.fila+' na fila no fim do mês</title></circle>'; });
+    return '<svg viewBox="0 0 '+W+' '+H+'" style="width:100%;height:auto;display:block">'+g+'</svg>'+
+      '<div class="note" style="display:flex;gap:14px;margin:4px 0 0;flex-wrap:wrap">'+
+        '<span><span class="swatch" style="background:'+cAc+'"></span>Recebidas no mês</span>'+
+        '<span><span class="swatch" style="background:'+cOk+'"></span>Feitas no mês</span>'+
+        '<span><span class="swatch" style="background:'+cW+'"></span>Fila aberta no fim do mês</span></div>';
+  }
+  function gsugQuebra(lista,chave,rotulo){
+    var por={};
+    lista.forEach(function(x){
+      var k=chave(x), r=por[k]||(por[k]={k:k,t:0,ab:0,fz:0,ft:0,rc:0});
+      r.t++; if(gsugAberta(x))r.ab++; if(x.status==='fazendo')r.fz++; if(x.status==='feita')r.ft++; if(x.status==='recusada')r.rc++;
+    });
+    var rows=Object.keys(por).map(function(k){ return por[k]; }).sort(function(a,b){ return b.t-a.t||a.k.localeCompare(b.k); });
+    return '<div class="card" style="padding:10px 14px"><div class="eyebrow" style="margin-bottom:6px">'+rotulo+'</div>'+
+      '<div class="tbl-wrap"><table class="edtbl" style="font-size:12px"><thead><tr><th>'+rotulo+'</th><th class="r">Total</th><th class="r">Abertas</th><th class="r">Em impl.</th><th class="r">Feitas</th><th class="r">Recusadas</th><th class="r">% feita</th></tr></thead><tbody>'+
+      rows.map(function(r){
+        var tx=(r.ft+r.ab)?Math.round(100*r.ft/(r.ft+r.ab))+'%':'—';
+        return '<tr><td>'+escAttr(r.k)+'</td><td class="r mono">'+r.t+'</td><td class="r mono">'+r.ab+'</td><td class="r mono">'+r.fz+'</td><td class="r mono">'+r.ft+'</td><td class="r mono">'+r.rc+'</td><td class="r mono">'+tx+'</td></tr>';
+      }).join('')+'</tbody></table></div></div>';
+  }
+  function gsugFiltra(lista){
+    var f=GSUG.f, q=chaveNomeServ(f.q||'');
+    return lista.filter(function(x){
+      if(f.st==='abertas'&&!gsugAberta(x))return false;
+      if(f.st&&f.st!=='abertas'&&f.st!=='todas'&&(x.status||'nova')!==f.st)return false;
+      if(f.obra&&(x.obra_id||'')!==(f.obra==='_geral'?'':f.obra))return false;
+      if(f.prio&&(x.prioridade||'_sem')!==f.prio)return false;
+      if(f.cat&&(x.categoria||'_sem')!==f.cat)return false;
+      if(q&&chaveNomeServ([x.titulo,x.detalhe,x.autor_nome,x.resposta].join(' ')).indexOf(q)<0)return false;
+      return true;
+    });
+  }
+  function gsugHTML(){
+    if(GSUG.erro)return '<div class="banner" style="border-color:var(--crit)">Não deu pra carregar as sugestões: '+escAttr(GSUG.erro)+
+      '<br>Se a mensagem fala em tabela que não existe, rode <b>sql/39_sugestoes.sql</b> no Supabase.</div>';
+    if(!GSUG.lido)return '<div class="card"><div class="note">Carregando as sugestões…</div></div>';
+    var L=GSUG.lista, I=gsugInd(L), NL=String.fromCharCode(10);
+    var dd=function(v){ return v==null?'—':(v<1?'< 1 dia':(Math.round(v)+' dia'+(Math.round(v)===1?'':'s'))); };
+    var kpi=function(rot,val,sub,cor){
+      return '<div class="card" style="padding:10px 14px;min-width:150px;flex:1"><div class="eyebrow" style="margin:0">'+rot+'</div>'+
+        '<div style="font-size:24px;font-weight:700;margin-top:2px'+(cor?(';color:var('+cor+')'):'')+'">'+val+'</div>'+
+        (sub?('<div class="note" style="margin:2px 0 0">'+sub+'</div>'):'')+'</div>';
+    };
+    var aviso=GSUG.semMig?'<div class="banner" style="margin-bottom:12px;border-color:var(--warn)"><div style="font-size:12.5px">Os tempos (primeira resposta, até implementar) e os campos prioridade, categoria e versão precisam da migração <b>sql/44_sugestoes_gestao.sql</b>. Rode no Supabase: a partir daí cada mudança de estado passa a ter data.</div></div>':'';
+    var kpis='<div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:12px">'+
+      kpi('Recebidas',I.total,I.rec30+' nos últimos 30 dias')+
+      kpi('Abertas',I.abertas,(I.st.nova||0)+' nova(s) · '+(I.st.analisando||0)+' em análise · '+(I.st.fazendo||0)+' em implementação',I.abertas?'--warn':'')+
+      kpi('Feitas',I.feitas,I.feitas30+' nos últimos 30 dias','--good')+
+      kpi('Taxa de implementação',I.taxa==null?'—':Math.round(I.taxa*100)+'%','feitas ÷ (feitas + abertas) · '+I.recusadas+' recusada(s) fora da conta')+
+      kpi('Tempo até implementar',dd(I.tFeita),I.nFeita?('média de '+I.nFeita+' · mediana '+dd(I.tFeitaMed)):'sem data de entrega ainda')+
+      kpi('1ª resposta',dd(I.tResp),I.nResp?('média de '+I.nResp+' sugestão(ões)'):'sem data de resposta ainda')+
+      kpi('Idade da fila',dd(I.idade),I.idadeMax!=null?('a mais antiga aberta tem '+dd(I.idadeMax)):'nada aberto')+
+      '</div>';
+    var graf='<div class="card" style="padding:10px 14px;margin-bottom:12px"><div class="eyebrow" style="margin-bottom:6px">Entrada × entrega por mês</div>'+gsugGraficoSVG(gsugMensal(L))+'</div>';
+    var quebras='<div class="grid g2" style="margin-bottom:12px">'+
+      gsugQuebra(L,function(x){ return gsugObraNome(x.obra_id); },'Obra')+
+      gsugQuebra(L,function(x){ return gsugTelaNome(x.tela); },'Tela')+
+      gsugQuebra(L,function(x){ return x.autor_nome||'(sem nome)'; },'Autor')+
+      gsugQuebra(L,function(x){ return (gsugRot(SUG_CAT,x.categoria)||'(sem categoria)')+' · '+(gsugRot(SUG_PRIO,x.prioridade)||'sem prioridade'); },'Categoria · prioridade')+
+      '</div>';
+    /* lista */
+    var f=GSUG.f, obrasNaLista={};
+    L.forEach(function(x){ obrasNaLista[x.obra_id||'_geral']=gsugObraNome(x.obra_id); });
+    var opt=function(v,rot,sel){ return '<option value="'+escAttr(v)+'"'+(sel?' selected':'')+'>'+escAttr(rot)+'</option>'; };
+    var filtros='<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px">'+
+      '<select class="esel" data-gsugf="st">'+opt('abertas','Abertas',f.st==='abertas')+opt('todas','Todas',f.st==='todas')+
+        SUG_STATUS.map(function(x){ return opt(x[0],x[1],f.st===x[0]); }).join('')+'</select>'+
+      '<select class="esel" data-gsugf="obra">'+opt('','Todas as obras',!f.obra)+
+        Object.keys(obrasNaLista).sort(function(a,b){ return obrasNaLista[a].localeCompare(obrasNaLista[b]); }).map(function(k){ return opt(k,obrasNaLista[k],f.obra===k); }).join('')+'</select>'+
+      '<select class="esel" data-gsugf="prio">'+opt('','Qualquer prioridade',!f.prio)+SUG_PRIO.map(function(x){ return opt(x[0],x[1],f.prio===x[0]); }).join('')+opt('_sem','Sem prioridade',f.prio==='_sem')+'</select>'+
+      '<select class="esel" data-gsugf="cat">'+opt('','Qualquer categoria',!f.cat)+SUG_CAT.map(function(x){ return opt(x[0],x[1],f.cat===x[0]); }).join('')+opt('_sem','Sem categoria',f.cat==='_sem')+'</select>'+
+      '<input class="einp" data-gsugf="q" placeholder="Buscar no texto…" value="'+escAttr(f.q||'')+'" style="width:200px">'+
+      '<span style="margin-left:auto;display:flex;gap:6px"><button class="btn" id="gsugExcel" style="padding:4px 10px;font-size:12px">⤓ Excel</button>'+
+      '<button class="btn" id="gsugRecarrega" style="padding:4px 10px;font-size:12px"'+(GSUG.carregando?' disabled':'')+'>⟳ Recarregar</button></span></div>';
+    var ordP={alta:0,media:1,baixa:2}, ordS={fazendo:0,analisando:1,nova:2,feita:3,recusada:4};
+    var lista=gsugFiltra(L).sort(function(a,b){
+      return (ordS[a.status||'nova']-ordS[b.status||'nova'])||((ordP[a.prioridade]!=null?ordP[a.prioridade]:3)-(ordP[b.prioridade]!=null?ordP[b.prioridade]:3))||
+        String(a.created_at).localeCompare(String(b.created_at));
+    });
+    var dis=GSUG.semMig?' disabled title="Precisa da migração sql/44"':'';
+    var linhas=lista.map(function(x){
+      var idadeTxt=x.status==='feita'&&x.feita_em?('feita em '+gerDataBR(x.feita_em)+' · '+dd(gsugDias(x.created_at,x.feita_em)))
+        :(gsugAberta(x)?('aberta há '+dd(gsugDias(x.created_at,new Date().toISOString()))):(x.status_em?('fechada em '+gerDataBR(x.status_em)):''));
+      var sel=function(campo,lista,v,vazio){
+        return '<select class="esel" data-gsugcampo="'+campo+'" data-gsugid="'+escAttr(x.id)+'" style="font-size:11.5px"'+(campo==='status'?'':dis)+'>'+
+          (vazio?opt('',vazio,!v):'')+lista.map(function(o){ return opt(o[0],o[1],v===o[0]); }).join('')+'</select>';
+      };
+      return '<div style="border-top:1px solid var(--line);padding:9px 0">'+
+        '<div style="display:flex;gap:8px;align-items:flex-start;flex-wrap:wrap">'+sugPill(x.status)+
+          (x.prioridade?('<span class="pill '+(x.prioridade==='alta'?'crit':(x.prioridade==='media'?'warn':'mut'))+'">'+escAttr(gsugRot(SUG_PRIO,x.prioridade))+'</span>'):'')+
+          '<b style="font-size:13.5px">'+escAttr(x.titulo||'')+'</b>'+
+          '<span class="note" style="margin:0 0 0 auto;white-space:nowrap">'+escAttr(gsugObraNome(x.obra_id))+' · '+escAttr(gsugTelaNome(x.tela))+' · '+escAttr(x.autor_nome||'(sem nome)')+' · '+gerDataBR(x.created_at)+'</span></div>'+
+        (x.detalhe?('<div class="note" style="margin:4px 0 0;white-space:pre-wrap">'+escAttr(x.detalhe)+'</div>'):'')+
+        '<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:6px">'+
+          sel('status',SUG_STATUS,x.status||'nova','')+
+          sel('prioridade',SUG_PRIO,x.prioridade||'','— prioridade —')+
+          sel('categoria',SUG_CAT,x.categoria||'','— categoria —')+
+          '<input class="einp" data-gsugcampo="versao" data-gsugid="'+escAttr(x.id)+'" value="'+escAttr(x.versao||'')+'" placeholder="versão" style="width:90px;font-size:11.5px"'+dis+'>'+
+          '<input class="einp" data-gsugcampo="resposta" data-gsugid="'+escAttr(x.id)+'" value="'+escAttr(x.resposta||'')+'" placeholder="resposta para quem sugeriu" style="flex:1;min-width:220px;font-size:11.5px">'+
+          '<span class="note" style="margin:0">'+escAttr(idadeTxt)+'</span>'+
+          '<button class="iconbtn" data-gsugdel="'+escAttr(x.id)+'" title="Apagar esta sugestão">✕</button></div></div>';
+    }).join('');
+    var corpoLista='<div class="card" style="padding:10px 14px"><div class="eyebrow" style="margin-bottom:8px">Sugestões ('+lista.length+' de '+L.length+')</div>'+filtros+
+      (lista.length?linhas:'<div class="note">Nada com esses filtros.</div>')+
+      '<div class="note" style="margin-top:8px">Mudar o estado grava na hora e fica registrado com data. Ao marcar <b>Feita</b> sem versão, entra a versão que está rodando'+(GSUG.versao?(' ('+escAttr(GSUG.versao)+')'):'')+'. A resposta aparece para quem sugeriu, na tela Ajuda → Sugestões.</div></div>';
+    if(!L.length)return aviso+'<div class="card"><div class="note">Nenhuma sugestão ainda. Elas chegam pela tela Ajuda → Sugestões de cada obra.</div></div>';
+    return aviso+kpis+graf+quebras+corpoLista;
+  }
+  function gsugExcel(){
+    if(typeof XLSX==='undefined'){ alert('Biblioteca de planilha não carregou.'); return; }
+    var rows=[['Data','Obra','Tela','Autor','Sugestão','Detalhe','Categoria','Prioridade','Estado','Resposta','Versão','Feita em','Dias até feita','Última mudança']];
+    GSUG.lista.forEach(function(x){
+      rows.push([gerDataBR(x.created_at),gsugObraNome(x.obra_id),gsugTelaNome(x.tela),x.autor_nome||'',x.titulo||'',x.detalhe||'',
+        gsugRot(SUG_CAT,x.categoria),gsugRot(SUG_PRIO,x.prioridade),sugRotStatus(x.status),x.resposta||'',x.versao||'',
+        x.feita_em?gerDataBR(x.feita_em):'',x.feita_em?Math.round(gsugDias(x.created_at,x.feita_em)):'',x.status_em?gerDataBR(x.status_em):'']);
+    });
+    var wb=XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet(rows),'Sugestões');
+    XLSX.writeFile(wb,'sugestoes_lps_'+new Date().toISOString().slice(0,10)+'.xlsx');
+  }
+  function gsugLiga(el){
+    var rc=el.querySelector('#gsugRecarrega'); if(rc)rc.addEventListener('click',function(){ gsugCarrega(); });
+    var ex=el.querySelector('#gsugExcel'); if(ex)ex.addEventListener('click',gsugExcel);
+    el.querySelectorAll('[data-gsugf]').forEach(function(c){
+      var ev=c.tagName==='INPUT'?'change':'change';
+      c.addEventListener(ev,function(){ GSUG.f[c.getAttribute('data-gsugf')]=c.value; gerRender(); });
+    });
+    el.querySelectorAll('[data-gsugcampo]').forEach(function(c){
+      c.addEventListener('change',function(){
+        var campo=c.getAttribute('data-gsugcampo'), p={};
+        p[campo]=(c.value||'').trim()||(campo==='status'?'nova':null);
+        gsugSalva(c.getAttribute('data-gsugid'),p);
+      });
+    });
+    el.querySelectorAll('[data-gsugdel]').forEach(function(b){
+      b.addEventListener('click',async function(){
+        if(!confirm('Apagar esta sugestão? Isso não volta atrás.'))return;
+        try{ await sbSugApagar(b.getAttribute('data-gsugdel')); }catch(e){ alert('Falha ao apagar: '+((e&&e.message)||e)); }
+        SUG_LIDO=false; gsugCarrega();
+      });
+    });
   }
   /* ---------- Pré-cadastro (equipes típicas e apoio) nas obras ----------
    * O pré-cadastro entrava sozinho na abertura da obra. Não há registro de "quem pôs" cada equipe,
@@ -35371,6 +35636,7 @@
       });
     });
     var hm=document.getElementById('gerHimpModelo'); if(hm)hm.addEventListener('click',gerHimpModelo);
+    gsugLiga(el);
     el.querySelectorAll('[data-gerpreabre]').forEach(function(b){ b.addEventListener('click',function(){ GER.preAberto=!GER.preAberto; gerRender(); }); });
     el.querySelectorAll('[data-gerpreret]').forEach(function(b){
       b.addEventListener('click',function(){ var v=b.getAttribute('data-gerpreret'); if(v)gerPreRetira(v.split(',')); });

@@ -42,6 +42,7 @@ Rodar em ordem, uma vez cada, no SQL Editor do Supabase (projeto `vmseakjzavkqrk
 
 | `36_equipe_macro.sql` | Coluna `obras.equipe_macro` — equipe típica dimensionada por macro-grupo (Duplicação, Restauração, OAE, Serviços diversos): a equipe responde por todos os serviços do grupo e permanece do início do primeiro ao fim do último | ⚠️ novo — rodar pra dimensionar equipe por macro-grupo |
 | `43_travas_edicao.sql` | Tabela `edicao_travas` + funções `trava_pegar`/`trava_soltar` — trava de edição por tela: quem abre uma tela de edição da obra fica com ela, quem chega depois entra em modo de visualização; cai sozinha 2 min depois de sair ou 15 min sem mexer; planejador/desenvolvedor podem assumir | ⚠️ novo — rodar pra ligar a trava de edição |
+| `44_sugestoes_gestao.sql` | Colunas `prioridade`, `categoria`, `versao`, `status_em`, `feita_em` e `historico` em `sugestoes` + gatilho que carimba cada mudança de estado — é o que alimenta os indicadores da aba Sugestões do painel gerencial (tempo até a primeira resposta, tempo até implementar, feitas por mês) | ⚠️ novo — rodar pra ligar os indicadores de sugestões |
 
 Pra saber **o que já rodou neste banco**, cole `CHECK_migracoes.sql` no SQL Editor do Supabase: ele lista cada migração com rodou/falta, sem alterar nada.
 
