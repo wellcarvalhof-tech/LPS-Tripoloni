@@ -27149,6 +27149,7 @@
       '<div><div class="eyebrow" style="margin:0">Distribuição por serviço e mês</div>'+
       '<div class="note">'+nota+(fD?(' <b style="color:var(--warn)">'+escAttr(fD)+'</b> — a quantidade sai só desses lotes; o valor do orçamento é o do contrato inteiro.'):'')+'</div></div>'+
       '<div style="display:flex;flex-direction:column;gap:4px;align-items:flex-end">'+
+        '<button class="btn" id="avaDistRel" style="padding:4px 10px;font-size:11.5px" title="Escolher quais leituras da distribuição entram — Excel ou PDF">⤓ Gerar relatório</button>'+
         '<div style="display:flex;gap:6px">'+eixoBtns+'</div>'+
         '<div style="display:flex;gap:6px">'+medBtns+'</div></div></div>'+
       '<div class="tbl-wrap"><table class="edtbl" style="font-size:11.5px"><thead><tr>'+th+'</tr></thead>'+
@@ -27222,10 +27223,339 @@
       '<div><div class="eyebrow" style="margin:0">Distribuição por item do orçamento</div>'+
       '<div class="note">'+nota+semCurva+(fD?(' <b style="color:var(--warn)">'+escAttr(fD)+'</b> — a curva mensal vem desses lotes.'):'')+'</div></div>'+
       '<div style="display:flex;flex-direction:column;gap:4px;align-items:flex-end">'+
+        '<button class="btn" id="avaDistRel" style="padding:4px 10px;font-size:11.5px" title="Escolher quais leituras da distribuição entram — Excel ou PDF">⤓ Gerar relatório</button>'+
         '<div style="display:flex;gap:6px">'+eixoBtns+'</div>'+
         '<div style="display:flex;gap:6px">'+medBtns+'</div></div></div>'+
       '<div class="tbl-wrap"><table class="edtbl" style="font-size:11.5px"><thead><tr>'+th+'</tr></thead>'+
       '<tbody>'+linhas+linhaTot+linhaAcc+'</tbody></table></div></div>';
+  }
+  /* ---------------- Relatório da distribuição ----------------
+   * A tela mostra uma leitura por vez (eixo × medida). O relatório junta as que a pessoa marcar
+   * — cada uma vira uma aba no Excel ou uma seção no PDF. Os números saem das MESMAS funções da
+   * tela (avaDistribuicao / avaDistItens): só muda a saída, então tela e relatório não divergem.
+   * avaRelMonta devolve as seções num formato neutro; o Excel e o PDF só desenham. */
+  var AVA_REL_TIPOS=[
+    {k:'svc:qtd', eixo:'svc', med:'qtd',rot:'Quantidade',        aba:'Serviço · quantidade'},
+    {k:'svc:pct', eixo:'svc', med:'pct',rot:'% do serviço',      aba:'Serviço · percentual'},
+    {k:'svc:rs',  eixo:'svc', med:'rs', rot:'R$ pelo cronograma',aba:'Serviço · R$'},
+    {k:'item:qtd',eixo:'item',med:'qtd',rot:'Quantidade',        aba:'Item · quantidade'},
+    {k:'item:pct',eixo:'item',med:'pct',rot:'% do item',         aba:'Item · percentual'},
+    {k:'item:rs', eixo:'item',med:'rs', rot:'R$ pelo cronograma',aba:'Item · R$ cronograma'},
+    {k:'item:pm', eixo:'item',med:'pm', rot:'R$ da planilha',    aba:'Item · R$ planilha'}
+  ];
+  var AVA_REL_NOTA={
+    'svc:qtd':'Quantidade de cada serviço em cada mês, direto do cronograma. Sem total por mês: cada serviço tem a sua unidade.',
+    'svc:pct':'Quanto de cada serviço cai em cada mês. O total é o percentual ponderado pelo valor — a curva física da obra.',
+    'svc:rs':'Valor do serviço no orçamento (soma das folhas vinculadas a ele) distribuído pelo percentual físico do mês.',
+    'item:qtd':'Quantidade do item distribuída pela curva mensal do serviço vinculado. Grupo não tem quantidade: mistura unidade.',
+    'item:pct':'Quanto do item cai em cada mês. No grupo, o percentual sai do dinheiro dos filhos.',
+    'item:rs':'Valor do item distribuído pela curva mensal do serviço vinculado a ele. Grupo é a soma dos filhos.',
+    'item:pm':'O cronograma de custo que veio na planilha do orçamento, item a item — a outra leitura do mesmo dinheiro.'
+  };
+  function avaRelPrefs(){
+    var p={}; try{ p=JSON.parse(localStorage.getItem('lps_avaDistRel')||'{}')||{}; }catch(e){ p={}; }
+    return p;
+  }
+  /** opc: {tipos:[k], niveis:'tela'|'todos'|'1'..'n', totais:bool, semZero:bool} */
+  function avaRelMonta(opc){
+    var X=avaDistribuicao(); if(!X||!X.linhas.length)return null;
+    var I=null, N=X.N, secs=[];
+    var soma=function(a){ var t=0; (a||[]).forEach(function(v){ t+=v||0; }); return t; };
+    var acum=function(a,div){ var t=0; return a.map(function(v){ t+=v||0; return div?(div>0?t/div:0):t; }); };
+    var nulos=function(){ var a=[]; for(var i=0;i<N;i++)a.push(null); return a; };
+    var zerado=function(a){ return !(a||[]).some(function(v){ return v>0; }); };
+    AVA_REL_TIPOS.forEach(function(T){
+      if(opc.tipos.indexOf(T.k)<0)return;
+      var sec={k:T.k,eixo:T.eixo,med:T.med,aba:T.aba,
+        titulo:(T.eixo==='svc'?'Por serviço':'Por item do orçamento')+' — '+T.rot,
+        meses:X.meses,linhas:[],rodape:[],nota:AVA_REL_NOTA[T.k]};
+      if(T.eixo==='svc'){
+        sec.cab=['Serviço','Un.'];
+        X.linhas.forEach(function(L){
+          var v=T.med==='qtd'?L.qtd:(T.med==='pct'?L.pct:L.rs);
+          if(opc.semZero&&zerado(v))return;
+          var tot=T.med==='qtd'?L.tot:(T.med==='pct'?(zerado(L.pct)?null:1):L.valor);
+          sec.linhas.push({txt:[L.sv.n,L.un],v:v.slice(),tot:tot,nivel:1,grupo:false});
+        });
+        if(opc.totais&&T.med==='pct'){
+          sec.rodape.push({rot:'Total (ponderado pelo valor)',v:X.totRs.map(function(v){ return X.somaRs>0?v/X.somaRs:0; }),tot:1,est:'t'});
+          sec.rodape.push({rot:'Acumulado',v:acum(X.totRs,X.somaRs),tot:null,est:'a'});
+        }
+        if(opc.totais&&T.med==='rs'){
+          sec.rodape.push({rot:'Total previsto no mês',v:X.totRs.slice(),tot:X.somaRs,est:'t'});
+          sec.rodape.push({rot:'Acumulado',v:X.accRs.slice(),tot:null,est:'a'});
+          if(X.accCota[N-1]>0)sec.rodape.push({rot:'COTA da planilha (acumulada)',v:X.accCota.slice(),tot:null,est:'a'});
+        }
+      }else{
+        if(!I)I=avaDistItens();
+        if(!I||!I.raizes.length)return;
+        sec.cab=['Código','Item','Nível','Un.'];
+        var pega=function(x){
+          if(T.med==='qtd')return x.folha?(x.qtd||[]).slice():nulos();
+          if(T.med==='pct')return x.pct.slice();
+          if(T.med==='pm')return x.pm.slice();
+          return x.rs.slice();
+        };
+        var totDe=function(x){
+          if(T.med==='qtd')return x.folha?orcNum(x.no.it.qtd):null;
+          if(T.med==='pct')return x.temCurva?1:null;
+          if(T.med==='pm')return soma(x.pm);
+          return x.no.peso;
+        };
+        var vazio=function(x){
+          if(T.med==='qtd')return x.folha?zerado(x.qtd):x.filhos.every(vazio);
+          return zerado(pega(x));
+        };
+        var desce=function(x){
+          if(!x.filhos.length)return false;
+          if(opc.niveis==='todos')return true;
+          if(opc.niveis==='tela')return orcNoAberto(x.no.it);
+          return x.no.it.nivel<(+opc.niveis||1);
+        };
+        (function anda(lista){
+          lista.forEach(function(x){
+            if(opc.semZero&&vazio(x))return;
+            var it=x.no.it;
+            sec.linhas.push({txt:[it.cod,it.nome,it.nivel,x.folha?(it.un||''):''],v:pega(x),tot:totDe(x),
+              nivel:it.nivel,grupo:!x.folha});
+            if(desce(x))anda(x.filhos);
+          });
+        })(I.raizes);
+        if(opc.totais&&T.med!=='qtd'){
+          var serie=T.med==='pm'?I.totPm:I.totRs;
+          if(T.med==='pct'){
+            // item sem serviço vinculado fica fora da curva: o total é o que de fato foi distribuído
+            sec.rodape.push({rot:'Total (ponderado pelo valor)',v:I.totRs.map(function(v){ return I.soma>0?v/I.soma:0; }),
+              tot:I.soma>0?soma(I.totRs)/I.soma:null,est:'t'});
+            sec.rodape.push({rot:'Acumulado',v:acum(I.totRs,I.soma),tot:null,est:'a'});
+          }else{
+            sec.rodape.push({rot:'Total no mês',v:serie.slice(),tot:soma(serie),est:'t'});
+            sec.rodape.push({rot:'Acumulado',v:acum(serie),tot:null,est:'a'});
+          }
+        }
+      }
+      secs.push(sec);
+    });
+    var nivTxt=opc.niveis==='todos'?'todos os níveis':(opc.niveis==='tela'?'como está aberta na tela':('até o nível '+opc.niveis));
+    var info=[
+      ['Obra',(window._OBRA&&window._OBRA.nome)||'—'],
+      ['Gerado em',new Date().toLocaleString('pt-BR')],
+      ['Período',X.meses.length?(orcMesLabel(X.meses[0])+' a '+orcMesLabel(X.meses[N-1])+' ('+N+' meses)'):'—'],
+      ['Valor distribuído pelo cronograma',fmtMoeda(X.somaRs)]
+    ];
+    if(X.semVinc>0)info.push(['Orçamento sem serviço vinculado',fmtMoeda(X.semVinc)]);
+    if(secs.some(function(s){ return s.eixo==='item'; }))info.push(['EAP do orçamento',nivTxt]);
+    var fL=filtroLotesTexto(); if(fL)info.push(['Filtro de lotes',fL+' — a quantidade sai só desses lotes']);
+    return {secs:secs,info:info,N:N};
+  }
+  function avaRelNomeArq(ext){
+    var nome=((window._OBRA&&window._OBRA.nome)||'obra').replace(/[\\/:*?"<>|]+/g,'_').trim()||'obra';
+    return 'distribuicao_'+nome+'_'+new Date().toISOString().slice(0,10)+'.'+ext;
+  }
+  async function avaRelExcel(R){
+    if(typeof ExcelJS==='undefined'){ alert('Biblioteca de planilha (ExcelJS) não carregou.'); return; }
+    var wb=new ExcelJS.Workbook(); wb.creator='LPS Tripoloni'; wb.created=new Date();
+    var wsR=wb.addWorksheet('Resumo'); wsR.columns=[{width:36},{width:64}];
+    wsR.addRow(['Relatório de distribuição']).font={bold:true,size:14};
+    wsR.addRow([]);
+    R.info.forEach(function(p){ var r=wsR.addRow(p); r.font={size:10}; r.getCell(1).font={size:10,bold:true}; });
+    wsR.addRow([]);
+    wsR.addRow(['Leituras neste relatório']).font={bold:true,size:11};
+    R.secs.forEach(function(s){ var r=wsR.addRow([s.aba,s.titulo]); r.font={size:10}; });
+    var fmtDe={qtd:'#,##0.00',pct:'0.0%',rs:'#,##0.00',pm:'#,##0.00'};
+    R.secs.forEach(function(s){
+      var nT=s.cab.length, fmt=fmtDe[s.med];
+      var ws=wb.addWorksheet(s.aba,{views:[{state:'frozen',xSplit:nT,ySplit:1}]});
+      var cab=s.cab.slice(), larg=s.eixo==='svc'?[34,10]:[14,48,7,10];
+      s.meses.forEach(function(m){ cab.push(orcMesLabel(m)); larg.push(14); });
+      cab.push('Total'); larg.push(16);
+      relCabecalho(ws,cab,larg);
+      s.linhas.forEach(function(L){
+        var r=ws.addRow(L.txt.concat(L.v).concat([L.tot]));
+        r.font={size:10,bold:L.grupo&&L.nivel<=2};
+        if(L.grupo)r.eachCell(function(c){ c.fill={type:'pattern',pattern:'solid',fgColor:{argb:L.nivel<=1?'FFE6EBEF':'FFF2F4F6'}}; });
+        if(s.eixo==='item')r.getCell(2).alignment={indent:Math.max(0,L.nivel-1)};
+        for(var c=nT+1;c<=nT+s.meses.length+1;c++)r.getCell(c).numFmt=fmt;
+      });
+      s.rodape.forEach(function(L){
+        var txt=[L.rot]; while(txt.length<nT)txt.push('');
+        var r=ws.addRow(txt.concat(L.v).concat([L.tot]));
+        r.font={size:10,bold:L.est==='t',italic:L.est==='a'};
+        for(var c=nT+1;c<=nT+s.meses.length+1;c++)r.getCell(c).numFmt=fmt;
+      });
+      ws.addRow([]);
+      ws.addRow([s.nota]).font={size:9,italic:true};
+    });
+    var buf=await wb.xlsx.writeBuffer();
+    var blob=new Blob([buf],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
+    var url=URL.createObjectURL(blob);
+    var a=document.createElement('a'); a.href=url; a.download=avaRelNomeArq('xlsx');
+    document.body.appendChild(a); a.click(); document.body.removeChild(a);
+    setTimeout(function(){ URL.revokeObjectURL(url); },2000);
+    toast('Relatório de distribuição exportado.');
+  }
+  /** O PDF é a impressão de uma página montada só pra isso, num iframe escondido — sem janela
+   *  nova (o navegador bloqueia) e sem mexer na tela do app. Na caixa de impressão, "Salvar
+   *  como PDF". Paisagem: a tabela tem um mês por coluna. */
+  function avaRelHTML(R){
+    var e=function(t){ return escAttr(t==null?'':String(t)); };
+    var num=function(med,v){
+      if(v==null)return '';
+      if(!(v>0))return '—';
+      if(med==='pct')return fmtDec(100*v,1)+'%';
+      if(med==='qtd')return fmtDec(v,2);
+      return fmtMoeda(v);
+    };
+    var fs=R.N>18?'6.5px':(R.N>12?'7.5px':'8.5px');
+    var h='<!DOCTYPE html><html><head><meta charset="utf-8"><title>'+e('Distribuição - '+((window._OBRA&&window._OBRA.nome)||'obra'))+'</title><style>'+
+      '@page{size:A4 landscape;margin:9mm}*{box-sizing:border-box}'+
+      'body{font-family:Arial,Helvetica,sans-serif;color:#15202b;font-size:'+fs+';margin:0}'+
+      'h1{font-size:15px;margin:0 0 6px}h2{font-size:11.5px;margin:0 0 3px;color:#1F3A4D}'+
+      '.info{border-collapse:collapse;margin-bottom:10px;font-size:9.5px}.info td{padding:1px 10px 1px 0;border:0;text-align:left}'+
+      '.info td:first-child{font-weight:700}'+
+      'section{break-before:page;page-break-before:always}section.primeira{break-before:auto;page-break-before:auto}'+
+      '.nota{font-style:italic;color:#555;margin:0 0 5px;font-size:9px}'+
+      'table.d{border-collapse:collapse;width:100%}table.d thead{display:table-header-group}table.d tr{break-inside:avoid;page-break-inside:avoid}'+
+      'table.d th{background:#1F3A4D;color:#fff;padding:3px 3px;font-weight:600;text-align:right;-webkit-print-color-adjust:exact;print-color-adjust:exact}'+
+      'table.d th.t,table.d td.t{text-align:left}'+
+      'table.d td{padding:1.5px 3px;border-bottom:1px solid #dde2e6;text-align:right;white-space:nowrap}'+
+      'table.d td.n{white-space:normal;min-width:120px}'+
+      'tr.g1 td{background:#e6ebef;font-weight:700;-webkit-print-color-adjust:exact;print-color-adjust:exact}'+
+      'tr.g2 td{background:#f2f4f6;font-weight:700;-webkit-print-color-adjust:exact;print-color-adjust:exact}'+
+      'tr.rt td{font-weight:700;border-top:1.5px solid #1F3A4D}tr.ra td{font-style:italic;color:#444}'+
+      'td.tot{font-weight:700}'+
+      '</style></head><body>';
+    h+='<h1>Relatório de distribuição</h1><table class="info">'+
+      R.info.map(function(p){ return '<tr><td>'+e(p[0])+'</td><td>'+e(p[1])+'</td></tr>'; }).join('')+'</table>';
+    R.secs.forEach(function(s,si){
+      var nT=s.cab.length, item=s.eixo==='item';
+      h+='<section'+(si===0?' class="primeira"':'')+'><h2>'+e(s.titulo)+'</h2><div class="nota">'+e(s.nota)+'</div>';
+      h+='<table class="d"><thead><tr>'+
+        (item?'<th class="t">Item</th><th class="t">Un.</th>':'<th class="t">Serviço</th><th class="t">Un.</th>')+
+        s.meses.map(function(m){ return '<th>'+e(orcMesLabel(m))+'</th>'; }).join('')+'<th>Total</th></tr></thead><tbody>';
+      s.linhas.forEach(function(L){
+        var cls=L.grupo?(L.nivel<=1?'g1':'g2'):'';
+        var nome=item?('<b>'+e(L.txt[0])+'</b> '+e(L.txt[1])):e(L.txt[0]);
+        var un=item?L.txt[3]:L.txt[1];
+        h+='<tr class="'+cls+'"><td class="t n" style="padding-left:'+(3+(item?(L.nivel-1)*9:0))+'px">'+nome+'</td>'+
+          '<td class="t">'+e(un)+'</td>'+
+          L.v.map(function(v){ return '<td>'+num(s.med,v)+'</td>'; }).join('')+
+          '<td class="tot">'+num(s.med,L.tot)+'</td></tr>';
+      });
+      s.rodape.forEach(function(L){
+        h+='<tr class="'+(L.est==='t'?'rt':'ra')+'"><td class="t" colspan="2">'+e(L.rot)+'</td>'+
+          L.v.map(function(v){ return '<td>'+num(s.med,v)+'</td>'; }).join('')+
+          '<td>'+num(s.med,L.tot)+'</td></tr>';
+      });
+      if(!s.linhas.length)h+='<tr><td class="t" colspan="'+(s.meses.length+3)+'">Nenhuma linha com valor.</td></tr>';
+      h+='</tbody></table></section>';
+    });
+    return h+'</body></html>';
+  }
+  function avaRelPdf(R){
+    var fr=document.createElement('iframe');
+    fr.setAttribute('aria-hidden','true');
+    fr.style.cssText='position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden';
+    document.body.appendChild(fr);
+    var d=fr.contentWindow.document; d.open(); d.write(avaRelHTML(R)); d.close();
+    var tira=function(){ setTimeout(function(){ if(fr.parentNode)fr.parentNode.removeChild(fr); },800); };
+    fr.contentWindow.onafterprint=tira;
+    setTimeout(function(){
+      try{ fr.contentWindow.focus(); fr.contentWindow.print(); }
+      catch(err){ alert('Não deu pra abrir a impressão: '+(err&&err.message)); tira(); }
+    },300);
+  }
+  function avaRelDialogo(){
+    var X=avaDistribuicao();
+    if(!X||!X.linhas.length){ toast('Sem cronograma pra distribuir.'); return; }
+    if(document.querySelector('.segmenu-backdrop'))return;
+    var I=avaDistItens(), temItens=!!(I&&I.raizes.length);
+    var P=avaRelPrefs();
+    var sel={};
+    if(P.tipos&&P.tipos.length)P.tipos.forEach(function(k){ sel[k]=true; });
+    else{ var m0=AVA_DIST_MED; if(AVA_DIST_EIXO!=='item'&&m0==='pm')m0='rs'; sel[AVA_DIST_EIXO+':'+m0]=true; }
+    if(!temItens)Object.keys(sel).forEach(function(k){ if(k.indexOf('item:')===0)delete sel[k]; });
+    var maxNiv=1;
+    if(temItens)(function anda(l){ l.forEach(function(x){ if(x.no.it.nivel>maxNiv)maxNiv=x.no.it.nivel; anda(x.filhos); }); })(I.raizes);
+    var niveis=P.niveis||'tela';
+    if(/^\d+$/.test(niveis)&&+niveis>maxNiv)niveis=String(maxNiv);
+    var totais=P.totais!==false, semZero=!!P.semZero, formato=P.formato==='pdf'?'pdf':'xlsx';
+    var grupo=function(eixo,titulo,desab){
+      var itens=AVA_REL_TIPOS.filter(function(T){ return T.eixo===eixo; });
+      return '<div style="flex:1;min-width:210px;border:1px solid var(--line);border-radius:8px;padding:8px 10px'+(desab?';opacity:.5':'')+'">'+
+        '<div style="display:flex;align-items:center;gap:6px;margin-bottom:4px">'+
+          '<b style="flex:1;font-size:12.5px">'+titulo+'</b>'+
+          (desab?'':'<button class="btn" data-relgrupo="'+eixo+'" style="padding:2px 8px;font-size:11px">Todos</button>')+'</div>'+
+        itens.map(function(T){
+          return '<label style="display:flex;align-items:center;gap:8px;padding:3px 2px;cursor:'+(desab?'default':'pointer')+'">'+
+            '<input type="checkbox" data-reltipo="'+T.k+'"'+(sel[T.k]?' checked':'')+(desab?' disabled':'')+'>'+
+            '<span>'+T.rot+'</span></label>';
+        }).join('')+
+        (desab?'<div class="note" style="margin:4px 0 0">A obra não tem orçamento importado.</div>':'')+
+      '</div>';
+    };
+    var optNiv='<option value="tela"'+(niveis==='tela'?' selected':'')+'>Como está aberta na tela</option>'+
+      '<option value="todos"'+(niveis==='todos'?' selected':'')+'>Todos os níveis</option>';
+    for(var n=1;n<=maxNiv;n++)optNiv+='<option value="'+n+'"'+(niveis===String(n)?' selected':'')+'>Até o nível '+n+'</option>';
+    var back=document.createElement('div'); back.className='segmenu-backdrop';
+    back.innerHTML='<div class="segmenu-panel card" style="max-width:560px;width:94vw">'+
+      '<div class="eyebrow" style="margin-bottom:2px">Relatório de distribuição</div>'+
+      '<div class="note" style="margin-bottom:10px">Marque as leituras que entram. Cada uma vira uma aba no Excel ou uma seção no PDF, com os mesmos números da tela.</div>'+
+      '<div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:12px">'+
+        grupo('svc','Por serviço',false)+grupo('item','Por item do orçamento',!temItens)+'</div>'+
+      '<div style="display:flex;flex-direction:column;gap:7px;margin-bottom:12px">'+
+        (temItens?'<label style="display:flex;align-items:center;gap:8px"><span style="min-width:120px">EAP do orçamento</span>'+
+          '<select class="inp" id="relNiveis" style="flex:1">'+optNiv+'</select></label>':'')+
+        '<label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" id="relTotais"'+(totais?' checked':'')+'> Linhas de total e acumulado</label>'+
+        '<label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" id="relSemZero"'+(semZero?' checked':'')+'> Esconder linhas sem valor</label>'+
+        '<div style="display:flex;align-items:center;gap:14px"><span style="min-width:120px">Formato</span>'+
+          '<label style="display:flex;align-items:center;gap:6px;cursor:pointer"><input type="radio" name="relFmt" value="xlsx"'+(formato==='xlsx'?' checked':'')+'> Excel</label>'+
+          '<label style="display:flex;align-items:center;gap:6px;cursor:pointer"><input type="radio" name="relFmt" value="pdf"'+(formato==='pdf'?' checked':'')+'> PDF (imprimir)</label></div>'+
+      '</div>'+
+      '<div style="display:flex;gap:8px;align-items:center">'+
+        '<span class="note" style="margin:0" id="relConta"></span><span style="flex:1"></span>'+
+        '<button class="btn" id="relCancela">Cancelar</button>'+
+        '<button class="btn primary" id="relGera">Gerar</button></div></div>';
+    document.body.appendChild(back);
+    var fecha=function(){ document.removeEventListener('keydown',tecla); if(back.parentNode)back.parentNode.removeChild(back); };
+    var tecla=function(ev){ if(ev.key==='Escape')fecha(); };
+    document.addEventListener('keydown',tecla);
+    back.addEventListener('click',function(ev){ if(ev.target===back)fecha(); });
+    var marcados=function(){
+      return Array.prototype.slice.call(back.querySelectorAll('[data-reltipo]')).filter(function(c){ return c.checked&&!c.disabled; })
+        .map(function(c){ return c.getAttribute('data-reltipo'); });
+    };
+    var conta=function(){
+      var n=marcados().length;
+      back.querySelector('#relConta').textContent=n?(n+(n===1?' leitura':' leituras')):'Marque ao menos uma';
+      back.querySelector('#relGera').disabled=!n;
+      var nv=back.querySelector('#relNiveis');
+      if(nv)nv.disabled=!marcados().some(function(k){ return k.indexOf('item:')===0; });
+    };
+    back.querySelectorAll('[data-reltipo]').forEach(function(c){ c.addEventListener('change',conta); });
+    back.querySelectorAll('[data-relgrupo]').forEach(function(b){
+      b.addEventListener('click',function(){
+        var cbs=back.querySelectorAll('[data-reltipo^="'+b.getAttribute('data-relgrupo')+':"]');
+        var todos=Array.prototype.every.call(cbs,function(c){ return c.checked; });
+        cbs.forEach(function(c){ c.checked=!todos; });
+        conta();
+      });
+    });
+    back.querySelector('#relCancela').addEventListener('click',fecha);
+    back.querySelector('#relGera').addEventListener('click',function(){
+      var nv=back.querySelector('#relNiveis'), fm=back.querySelector('input[name="relFmt"]:checked');
+      var opc={tipos:marcados(),niveis:nv?nv.value:'tela',
+        totais:back.querySelector('#relTotais').checked,semZero:back.querySelector('#relSemZero').checked,
+        formato:fm?fm.value:'xlsx'};
+      if(!opc.tipos.length)return;
+      try{ localStorage.setItem('lps_avaDistRel',JSON.stringify(opc)); }catch(e){}
+      fecha();
+      var R=avaRelMonta(opc);
+      if(!R||!R.secs.length){ toast('Nada pra gerar com essa escolha.'); return; }
+      if(opc.formato==='pdf')avaRelPdf(R);
+      else comCarga(function(){ return avaRelExcel(R); });
+    });
+    conta();
   }
   /* ---------------- Importar o avanço realizado até a data de corte ----------------
    * A planilha de saldo da obra traz, por item da EAP, a quantidade total e o bloco
@@ -27665,6 +27995,8 @@
     orcVistaWire();
     var x=document.getElementById('avaExp');
     if(x)x.addEventListener('click',function(){ comCarga(exportAvaExcel); });
+    var dRel=document.getElementById('avaDistRel');
+    if(dRel)dRel.addEventListener('click',avaRelDialogo);
     document.querySelectorAll('[data-avacusto]').forEach(function(inp){
       inp.addEventListener('change',function(){
         if(orcSoLeitura())return;
