@@ -2437,7 +2437,7 @@
         var linhasA=falta.map(function(x,k){
           var crew=montaCrew(x.crew);
           return {id:newUuid(),obra_id:obraId,nivel1:x.nivel1,nivel2:x.nivel2,nivel3:x.nivel3,ordem:baseA+k,
-                  config:crew.length?{crew:crew}:{}};
+                  config:crew.length?{crew:crew,aplicar:false}:{aplicar:false}};   // cadastro sim, histograma não: quem aplica é a obra
         });
         await sbInserirEmBlocos('apoio_admin',linhasA);
         linhasA.forEach(function(x){ APOIO.push({id:x.id,n1:x.nivel1,n2:x.nivel2,n3:x.nivel3,cfg:x.config||{}}); });
@@ -2473,19 +2473,90 @@
       'Entram '+falta.length+' '+CAT_ROTULO[tipo]+' que esta obra ainda não tem:'+NL+
       amostra.join(', ')+(falta.length>6?(' e mais '+(falta.length-6)):'')+'.'+NL+
       (linhasComp?(NL+'Cada item já vem com a composição típica — '+linhasComp+
-        ' linha(s) de função/equipamento com quantidade. As funções e equipamentos que faltarem para isso entram junto.'+NL):'')+
+        ' linha(s) de função/equipamento com quantidade. As funções e equipamentos que faltarem para isso entram junto.'+NL+
+        'Os itens entram DESLIGADOS do histograma: em Histograma → Alocação de Apoio Administrativo, marque os grupos ou itens que esta obra vai usar.'+NL):'')+
       NL+'Nada do que já está cadastrado é alterado ou apagado.'))return;
     try{
       var r=await catalogoAplicar(selectedObra.id,[tipo]);
       var extras=(tipo==='apoio')?((r.funcao||0)+(r.equipamento||0)):0;
       toast((r[tipo]||0)+' '+CAT_ROTULO[tipo]+' do catálogo padrão'+
-        (extras?(' · '+extras+' recurso(s) que a composição usa'):'')+'.');
+        (extras?(' · '+extras+' recurso(s) que a composição usa'):'')+
+        (tipo==='apoio'?' · desligados do histograma até você marcar Aplicar':'')+'.');
       go(current);
     }catch(e){ alert('Falha ao carregar o catálogo: '+((e&&e.message)||e)); }
   }
 
   var APOIO=[]; // Apoio Administrativo — mão de obra/recursos indiretos em 3 níveis: {id,n1,n2,n3,cfg:{crew:[{resourceId,qtyPerTeam}]}}
   var APOIO_DIRTY={}, APOIO_SELECTED={};
+  /* Aplicar ou não um item de apoio no histograma. O pré-cadastro da construtora entra na obra
+   * como CADASTRO — a estrutura e a composição típica ficam ali, prontas — mas desligado: o
+   * histograma começa zerado e só conta o item que alguém marcar. Item sem a marca (criado à
+   * mão, importado, ou de antes desta regra) conta como sempre contou. */
+  function apoioAplicado(a){ return !(a&&a.cfg&&a.cfg.aplicar===false); }
+  function apoioCrewHist(a){ return apoioAplicado(a)?((a&&a.cfg&&a.cfg.crew)||[]):[]; }
+  function apoioLiga(a,on){
+    var c=Object.assign({},(a&&a.cfg)||{});
+    if(on){ delete c.aplicar; delete c.aplicarAutoOff; } else c.aplicar=false;
+    a.cfg=c;
+  }
+  /** O quadro "o que entra no histograma": grupos de nível 1 e 2, e cada item, com caixa. */
+  function apoioAplicarHTML(){
+    if(!APOIO.length)return '';
+    var ro=isReadOnly(), grupos=[], porN1={};
+    APOIO.forEach(function(a,ai){
+      var n1=a.n1||'(sem nível 1)', n2=a.n2||'(sem nível 2)';
+      var g1=porN1[n1]; if(!g1){ g1=porN1[n1]={n1:n1,ais:[],n2s:{},ord:[]}; grupos.push(g1); }
+      var g2=g1.n2s[n2]; if(!g2){ g2=g1.n2s[n2]={n2:n2,ais:[]}; g1.ord.push(n2); }
+      g1.ais.push(ai); g2.ais.push(ai);
+    });
+    var comEq=0, apl=0;
+    APOIO.forEach(function(a){ if(((a.cfg&&a.cfg.crew)||[]).length){ comEq++; if(apoioAplicado(a))apl++; } });
+    var cx=function(ais){
+      /* O estado do grupo é o dos itens que têm equipe — item vazio não muda número nenhum e
+       * deixaria o grupo eternamente "parcial". Clicar no grupo vale para todos, vazios inclusive. */
+      var conta=ais.filter(function(ai){ return ((APOIO[ai].cfg&&APOIO[ai].cfg.crew)||[]).length; });
+      if(!conta.length)conta=ais;
+      var on=conta.filter(function(ai){ return apoioAplicado(APOIO[ai]); }).length;
+      return '<input type="checkbox" data-apoapl="'+ais.join(',')+'"'+(on===conta.length?' checked':'')+
+        (on&&on<conta.length?' data-parcial="1"':'')+(ro?' disabled':'')+'>';
+    };
+    var corpo=grupos.map(function(g1){
+      return '<div style="padding:5px 0;border-bottom:1px solid var(--line-2)">'+
+        '<label style="display:flex;gap:6px;align-items:center;font-weight:700;font-size:12.5px;cursor:pointer">'+cx(g1.ais)+escAttr(g1.n1)+'</label>'+
+        g1.ord.map(function(n2){
+          var g2=g1.n2s[n2];
+          return '<div style="display:flex;gap:6px 12px;flex-wrap:wrap;align-items:center;padding:3px 0 0 22px;font-size:12px">'+
+            '<label style="display:flex;gap:6px;align-items:center;font-weight:600;min-width:220px;cursor:pointer">'+cx(g2.ais)+escAttr(g2.n2)+'</label>'+
+            g2.ais.map(function(ai){
+              var a=APOIO[ai], k=((a.cfg&&a.cfg.crew)||[]).length;
+              return '<label style="display:inline-flex;gap:4px;align-items:center;cursor:pointer;'+(apoioAplicado(a)?'':'color:var(--muted)')+'">'+cx([ai])+
+                escAttr(a.n3||'(sem nível 3)')+' <span class="note" style="margin:0">('+k+')</span></label>';
+            }).join('')+'</div>';
+        }).join('')+'</div>';
+    }).join('');
+    var aberto=window._apoAplAberto!==false;
+    return '<details id="apoAplDet"'+(aberto?' open':'')+' style="margin-bottom:12px;padding:8px 12px;border:1px solid var(--line);border-radius:6px">'+
+      '<summary style="cursor:pointer;font-size:12.5px"><b>O que entra no histograma</b> · '+apl+' de '+comEq+' item(ns) com equipe aplicado(s)</summary>'+
+      '<div class="note" style="margin:6px 0">O cadastro de apoio (inclusive o padrão da construtora) fica todo aqui, mas só conta no histograma o que estiver marcado. '+
+        'Marque um grupo inteiro (nível 1 ou 2) ou item a item; o número entre parênteses é quantos recursos o item tem. Depois, <b>💾 Salvar alterações</b>.</div>'+
+      corpo+'</details>';
+  }
+  /** Liga as caixas "Aplicar" (do quadro acima e da tela de cadastro). */
+  function apoioAplWire(){
+    document.querySelectorAll('[data-apoapl]').forEach(function(cb){
+      if(cb.getAttribute('data-parcial'))cb.indeterminate=true;
+      cb.addEventListener('change',function(){
+        var on=cb.checked;
+        cb.getAttribute('data-apoapl').split(',').forEach(function(x){
+          var ai=+x, a=APOIO[ai]; if(!a)return;
+          if(apoioAplicado(a)!==on){ apoioLiga(a,on); APOIO_DIRTY[ai]=true; }
+        });
+        go(current);
+      });
+    });
+    var det=document.getElementById('apoAplDet');
+    if(det)det.addEventListener('toggle',function(){ window._apoAplAberto=det.open; });
+  }
   var REALIZADO_REC={}; // {"recursoId::data_semana(ISO)": quantidade TOTAL realizada}
   // Parcela de terceiros dentro do total acima (próprio = total − terceiro). O previsto é geral:
   // no planejamento não dá pra saber o que vai ser frota própria e o que vai ser locado.
@@ -7314,7 +7385,7 @@
     });
   }
   VIEWS['cad-apoio']=function(){
-    var th='<th style="width:26px"><input type="checkbox" id="selAllApoio"'+(APOIO.length&&Object.keys(APOIO_SELECTED).length===APOIO.length?' checked':'')+'></th><th>Nível 1</th><th>Nível 2</th><th>Nível 3</th><th></th>';
+    var th='<th style="width:26px"><input type="checkbox" id="selAllApoio"'+(APOIO.length&&Object.keys(APOIO_SELECTED).length===APOIO.length?' checked':'')+'></th><th>Nível 1</th><th>Nível 2</th><th>Nível 3</th><th title="Marcado = a equipe deste item entra no histograma da obra">Aplicar</th><th></th>';
     var n1Set={}, n2Set={};
     APOIO.forEach(function(a){ if(a.n1)n1Set[a.n1]=true; if(a.n2)n2Set[a.n2]=true; });
     var n1Opts='<datalist id="apoioN1Opts">'+Object.keys(n1Set).map(function(v){return '<option value="'+escAttr(v)+'">';}).join('')+'</datalist>';
@@ -7324,6 +7395,8 @@
         '<td><input class="einp" data-apoiofield="n1" list="apoioN1Opts" style="width:230px" value="'+escAttr(a.n1)+'"></td>'+
         '<td><input class="einp" data-apoiofield="n2" list="apoioN2Opts" style="width:210px" value="'+escAttr(a.n2)+'"></td>'+
         '<td><input class="einp" data-apoiofield="n3" style="width:230px" value="'+escAttr(a.n3)+'"></td>'+
+        '<td style="text-align:center"><input type="checkbox" data-apoapl="'+ai+'"'+(apoioAplicado(a)?' checked':'')+(isReadOnly()?' disabled':'')+
+          ' title="'+(((a.cfg&&a.cfg.crew)||[]).length+' recurso(s) na composição')+'"></td>'+
         '<td><button class="iconbtn" data-delapoio="'+ai+'">✕</button></td></tr>';
     }).join('');
     var dirty=Object.keys(APOIO_DIRTY).length>0;
@@ -7337,7 +7410,7 @@
       '<button class="btn primary" id="addApoio">+ Adicionar</button>'+
       '<button class="btn primary" id="saveApoio"'+(dirty?'':' disabled')+'>💾 Salvar alterações</button>')+
     '<div class="card"><div class="tbl-wrap"><table class="edtbl"><thead><tr>'+th+'</tr></thead><tbody>'+rows+'</tbody></table></div>'+n1Opts+n2Opts+
-    '<div class="note" style="margin-top:10px">Mão de obra e recursos indiretos necessários pra execução da obra (gerência, QSMS, engenharia, produção, unidade industrial...) — um catálogo de referência em 3 níveis, separado dos Serviços/Lotes e sem efeito no cronograma. Nível 1 e Nível 2 sugerem automaticamente o que já foi digitado antes, pra manter a mesma grafia entre linhas.'+(APOIO.length?'':' Nenhum item cadastrado ainda.')+'</div></div>';
+    '<div class="note" style="margin-top:10px">Mão de obra e recursos indiretos necessários pra execução da obra (gerência, QSMS, engenharia, produção, unidade industrial...) — um catálogo de referência em 3 níveis, separado dos Serviços/Lotes e sem efeito no cronograma. Nível 1 e Nível 2 sugerem automaticamente o que já foi digitado antes, pra manter a mesma grafia entre linhas. <b>Aplicar</b> diz se a equipe do item conta no histograma — o catálogo padrão entra desmarcado.'+(APOIO.length?'':' Nenhum item cadastrado ainda.')+'</div></div>';
   };
 
   /* ---------------- Equipe compartilhada entre serviços ----------------
@@ -8167,7 +8240,7 @@
     var rot=function(k){ var p=k.split('-'); return tipo==='semana'?(p[2]+'/'+p[1]+'/'+p[0]):(p[1]+'/'+p[0]); };
     var rows=[['Nivel 1','Nivel 2','Nivel 3','Tipo','Recurso'].concat(pers.map(rot))];
     APOIO.forEach(function(a){
-      ((a.cfg&&a.cfg.crew)||[]).forEach(function(item){
+      apoioCrewHist(a).forEach(function(item){
         var r=RECURSOS.filter(function(x){ return x.id===item.resourceId; })[0]; if(!r)return;
         var se=apoioSerieItem(item,tw), v=pers.map(function(){ return 0; });
         se.forEach(function(q,i){ v[perDaSem[i]]=Math.max(v[perDaSem[i]],q); });   // o período leva o pico das semanas dele
@@ -8308,6 +8381,7 @@
         if(pk>0)crew.push(Object.assign({resourceId:rid,qtyPerTeam:pk,distTipo:tipo,dist:d},(ant&&ant.terc)?{terc:true}:{}));
       });
       a.cfg=Object.assign({},a.cfg,{crew:crew});
+      apoioLiga(a,true);
       APOIO_DIRTY[ai]=true;
     });
     go('cr-hist');
@@ -8473,7 +8547,7 @@
     });
     var arrApoio=zeros(), serieApo={}; previstoRes.apoio={}; realizadoRes.apoio={};
     APOIO.forEach(function(a){
-      ((a.cfg&&a.cfg.crew)||[]).filter(crewMatch).forEach(function(item){
+      apoioCrewHist(a).filter(crewMatch).forEach(function(item){
         var pr=previstoRes.apoio[item.resourceId]||(previstoRes.apoio[item.resourceId]=zeros());
         if(!realizadoRes.apoio[item.resourceId])realizadoRes.apoio[item.resourceId]=zeros();
         var se=apoioTemDist(item)?apoioSerieDist(item,tw):null;   // distribuição importada: semana a semana
@@ -8503,7 +8577,7 @@
         });
         var apoioP=0;
         APOIO.forEach(function(a){
-          var item=((a.cfg&&a.cfg.crew)||[]).filter(crewMatch).filter(function(c){return c.resourceId===r.id;})[0];
+          var item=apoioCrewHist(a).filter(crewMatch).filter(function(c){return c.resourceId===r.id;})[0];
           if(item){ var se5=serieApo[a.id+'::'+item.resourceId]; apoioP+=se5?(se5[w-1]||0):(item.qtyPerTeam||0); }
         });
         if(apoioP>0){shares.push({key:'apoio',p:apoioP}); totalPrev+=apoioP;}
@@ -8533,7 +8607,7 @@
   function apoioCrewTableHTML(tipoFilter){
     var rows=[];
     APOIO.forEach(function(a){
-      ((a.cfg&&a.cfg.crew)||[]).forEach(function(c){
+      apoioCrewHist(a).forEach(function(c){
         var r=RECURSOS.filter(function(x){return x.id===c.resourceId;})[0];
         if(!r||(tipoFilter&&tipoFilter!=='todos'&&r.tipo!==tipoFilter))return;
         rows.push({item:[a.n1,a.n2,a.n3].filter(Boolean).join(' > '),r:r,q:+c.qtyPerTeam||0,t:!!c.terc});
@@ -9222,9 +9296,12 @@
     var apoCrewOptionsEquip=RECURSOS.filter(function(r){return r.tipo==='equipamento'&&!apoCrew.some(function(c){return c.resourceId===r.id;});})
       .map(function(r){return '<option value="'+escAttr(r.n)+'">';}).join('');
     var apoioSelHtml='<select class="esel" id="histApoioSel">'+APOIO.map(function(a,ai){
-      var label=[a.n1,a.n2,a.n3].filter(Boolean).join(' > ');
+      var label=[a.n1,a.n2,a.n3].filter(Boolean).join(' > ')+(apoioAplicado(a)?'':' · não aplicado');
       return '<option value="'+ai+'"'+(ai===apoSel?' selected':'')+'>'+escAttr(label)+'</option>';
-    }).join('')+'</select>';
+    }).join('')+'</select>'+
+      (apo?('<label class="note" style="margin:0;display:inline-flex;gap:6px;align-items:center;cursor:pointer"><input type="checkbox" data-apoapl="'+apoSel+'"'+
+        (apoioAplicado(apo)?' checked':'')+(isReadOnly()?' disabled':'')+'> Aplicar este item no histograma</label>'+
+        (!apoioAplicado(apo)&&apoCrew.length?'<span class="pill" style="color:var(--warn);border-color:var(--warn)">não entra no histograma</span>':'')):'');
     var addApoioCrewCtl=(apo&&RECURSOS.length)?(
       '<div style="display:flex;gap:20px;flex-wrap:wrap;margin-top:10px;padding-top:10px;border-top:1px dashed var(--line)">'+
         '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">'+
@@ -9256,6 +9333,7 @@
         '<button class="btn" id="apoioDistImportar" title="Importa a quantidade de cada recurso mês a mês ou semana a semana">↥ Importar distribuição</button>'+
       '</span>',
       (!APOIO.length?'<div class="note">Nenhum item cadastrado ainda em Apoio Administrativo. Clique em "Cadastrar itens" pra adicionar (manualmente ou importando uma planilha).</div>':
+        apoioAplicarHTML()+
         '<div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:10px">'+apoioSelHtml+'</div>'+
         (!apoCrew.length?'<div class="note">Nenhum recurso alocado neste item ainda. Busque abaixo pra adicionar.</div>':
           '<div class="tbl-wrap"><table class="edtbl"><thead><tr><th>Recurso</th><th>Tipo</th><th>Quantidade</th>'+JANELA_TH+'<th></th></tr></thead><tbody>'+apoCrewRows+'</tbody></table></div>')
@@ -9278,7 +9356,7 @@
     if(hist.grandTotalIndireto>0){
       var apoOpenT=TOT_OPEN.apoio!==false;
       var toggleA='<button class="iconbtn" data-tottoggle="apoio" style="margin-right:4px">'+(apoOpenT?'▾':'▸')+'</button>';
-      var nApo=0; APOIO.forEach(function(a){ nApo+=crewCount((a.cfg&&a.cfg.crew)||[],TOT_FILTER); });
+      var nApo=0; APOIO.forEach(function(a){ nApo+=crewCount(apoioCrewHist(a),TOT_FILTER); });
       totRows+='<tr><td>'+toggleA+'<span class="swatch" style="background:var(--ink-2)"></span><i>Apoio Administrativo (indireto)</i></td><td class="mono">—</td><td class="note">'+(nApo?nApo+(nApo===1?' recurso alocado':' recursos alocados'):'—')+'</td><td class="r mono">'+fmtBR(hist.grandTotalIndireto)+'</td></tr>';
       if(apoOpenT)totRows+='<tr><td colspan="4" style="padding:4px 8px 8px 32px;background:var(--elev)">'+apoioCrewTableHTML(TOT_FILTER)+'</td></tr>';
     }
@@ -10293,7 +10371,7 @@
         await sbUpdateApoio(a.id,{nivel1:a.n1,nivel2:a.n2||null,nivel3:a.n3,config:a.cfg||{}});
       }
       APOIO_DIRTY={};
-      go('cad-apoio'); toast('Apoio administrativo salvo.');
+      go(current); toast('Apoio administrativo salvo.');
     }catch(e){ alert('Falha ao salvar: '+((e&&e.message)||e)); }
   }
   async function addApoioRow(){
@@ -16876,6 +16954,7 @@
         var sel=tr.querySelector('[data-selapoio]');
         if(sel)sel.addEventListener('change',function(){ if(sel.checked)APOIO_SELECTED[ai]=true; else delete APOIO_SELECTED[ai]; go('cad-apoio'); });
       });
+      apoioAplWire();
       var selAllApoio=document.getElementById('selAllApoio');
       if(selAllApoio)selAllApoio.addEventListener('change',function(){
         if(selAllApoio.checked)APOIO.forEach(function(a,ai){APOIO_SELECTED[ai]=true;}); else APOIO_SELECTED={};
@@ -17126,6 +17205,7 @@
       });
       var apoioSelEl=document.getElementById('histApoioSel');
       if(apoioSelEl)apoioSelEl.addEventListener('change',function(){window._histApoioSel=+apoioSelEl.value; go('cr-hist');});
+      apoioAplWire();
       document.querySelectorAll('[data-apoiocrewres]').forEach(function(inp){
         inp.addEventListener('change',function(){
           var apoSel=window._histApoioSel==null?(APOIO.length?0:null):window._histApoioSel;
@@ -21196,7 +21276,7 @@
     if(apoIni<0){ apoIni=0; apoFim=tw-1; }   // sem serviço nenhum: não há janela pra cortar
     var totalByApoio={}, totalByApoioResource={}, grandTotalIndireto=0, janelaApoio={}, serieApoio={};
     APOIO.forEach(function(a){
-      var crew=(a.cfg&&a.cfg.crew)||[], apoTotal=0, perRes={};
+      var crew=apoioCrewHist(a), apoTotal=0, perRes={};
       crew.forEach(function(item){
         if(!byResource[item.resourceId])return;
         var arr=byResource[item.resourceId], arrI=byResourceIndireto[item.resourceId];
@@ -22143,6 +22223,7 @@
           if(a){
             if(!g.temRec)continue;   // linha só com o item: ele já existe, nada a mudar
             var cfg=Object.assign({},a.cfg||{},{crew:g.crew});
+            delete cfg.aplicar; delete cfg.aplicarAutoOff;   // importou a alocação: passa a contar
             await sbUpdateApoio(a.id,{config:cfg}); a.cfg=cfg; res.apoioAtu++;
           } else {
             var id=await sbCreateApoio(selectedObra.id,{nivel1:g.n1,nivel2:g.n2,nivel3:g.n3,ordem:APOIO.length,config:{crew:g.crew}});
@@ -23306,22 +23387,10 @@
         await sbUpdateObra(obraId,{eap:EAP});
       }
     }catch(e){}
-    /* Equipes típicas: só onde não há linha de base. Montar equipe muda o histograma ao vivo,
-     * e obra que já combinou um previsto não pode ver esse número mudar porque o sistema foi
-     * atualizado. Lá o botão "Equipes padrão" faz isso quando alguém pedir. */
-    try{
-      if(!activeBaseline()){
-        var eq=catEquipesAplicar();
-        r.equipes=eq.servicos;
-        if(eq.servicos){
-          for(var i=0;i<SERV.length;i++){
-            if(!SVC_DIRTY[i])continue;
-            await sbUpdateServico(SERV[i].id,{config:SERV[i].cfg||{},teams:+SERV[i].eq||1});
-            delete SVC_DIRTY[i];
-          }
-        }
-      }
-    }catch(e){}
+    /* Equipes típicas NÃO entram sozinhas: o histograma da obra começa zerado e cada equipe do
+     * catálogo só vai para o projeto quando alguém escolhe onde ela mora e clica em Montar (ou
+     * no botão "Equipes padrão"). Montar sozinho, na abertura, punha no histograma gente que
+     * ninguém tinha decidido mobilizar. */
     return r;
   }
   /* ---------- marcar e desmarcar serviços na EAP ---------- */
@@ -28423,7 +28492,7 @@
       [26,24,24,30,14,16,15,14,13,10,17]);
     var apoTotQ=0, apoTotRS=0;
     APOIO.forEach(function(a){
-      ((a.cfg&&a.cfg.crew)||[]).forEach(function(item){
+      apoioCrewHist(a).forEach(function(item){
         var rc=RECURSOS.filter(function(x){ return x.id===item.resourceId; })[0];
         if(!rc)return;
         var q=+item.qtyPerTeam||0;
@@ -28970,7 +29039,7 @@
     if(APOIO.length){
       APOIO.forEach(function(a){
         var nome=[a.n1,a.n2,a.n3].filter(Boolean).join(' > ');
-        ((a.cfg&&a.cfg.crew)||[]).forEach(function(item){
+        apoioCrewHist(a).forEach(function(item){
           var r=RECURSOS.filter(function(x){return x.id===item.resourceId;})[0]; if(!r)return;
           summary.push(['[Apoio] '+nome,'',r.n,item.qtyPerTeam,item.qtyPerTeam]);
         });
@@ -29103,6 +29172,7 @@
       if(cTerc>=0?pacSim(row[cTerc],false):(anterior&&anterior.terc))novo.terc=true;
       crew.push(novo);
       a.cfg=Object.assign({},a.cfg,{crew:crew});
+      apoioLiga(a,true);
       APOIO_DIRTY[ai]=true;
       aplicadas++;
     });
@@ -29332,10 +29402,11 @@
         '<td class="r mono">'+(+e[2]||1)+'</td>'+
         '<td><select class="einp" data-eqcatsel="'+escAttr(nome)+'" style="min-width:250px">'+opts+'</select></td>'+
         '<td class="note" style="margin:0">'+situacao+'</td>'+
-        '<td><button class="btn" data-eqcataplica="'+escAttr(nome)+'" style="padding:3px 9px;font-size:11.5px"'+
-          (a?'':' disabled')+'>'+(crew.length?'Remontar':'Montar')+'</button></td></tr>';
+        '<td style="white-space:nowrap"><button class="btn" data-eqcataplica="'+escAttr(nome)+'" style="padding:3px 9px;font-size:11.5px"'+
+          (a?'':' disabled')+'>'+(crew.length?'Remontar':'Montar')+'</button>'+
+          (crew.length?(' <button class="btn" data-eqcatretira="'+escAttr(nome)+'" style="padding:3px 9px;font-size:11.5px" title="Tira a composição do alvo: ela deixa de contar no histograma. O vínculo fica.">Retirar</button>'):'')+'</td></tr>';
     }).join('');
-    return '<div class="note" style="margin-bottom:8px">Cada equipe padrão da construtora aponta para onde ela mora <b>nesta obra</b>: um <b>serviço</b> (a equipe acompanha as equipes ativas dele) ou um <b>macrofluxo / macro-grupo</b> (a equipe fica mobilizada do começo do primeiro serviço ao fim do último). '+
+    return '<div class="note" style="margin-bottom:8px"><b>Nada daqui entra sozinho no histograma.</b> Cada equipe padrão da construtora aponta para onde ela mora <b>nesta obra</b>: um <b>serviço</b> (a equipe acompanha as equipes ativas dele) ou um <b>macrofluxo / macro-grupo</b> (a equipe fica mobilizada do começo do primeiro serviço ao fim do último). '+
       'Quando o nome do serviço bate, o vínculo já vem pronto; no resto, escolha na lista — ao vincular, a composição é montada ali na hora. Alvo já usado por outra equipe aparece travado.</div>'+
       '<div class="tbl-wrap"><table class="edtbl" style="font-size:12px"><thead><tr>'+
       '<th>Equipe padrão</th><th class="r">Recursos</th><th class="r" title="Quantas equipes a construtora costuma pôr nessa frente">Equipes</th>'+
@@ -29382,6 +29453,20 @@
           'Substituir pela composição padrão de "'+nome+'"?'))
           { go('cr-hist'); return; }
         monta(nome,alvo);
+      });
+    });
+    document.querySelectorAll('[data-eqcatretira]').forEach(function(b){
+      b.addEventListener('click',function(){
+        var nome=b.getAttribute('data-eqcatretira'), alvo=catEqAlvoDe(nome);
+        if(!alvo)return;
+        var n=conta(alvo);
+        if(!confirm('Retirar de "'+nomeAlvo(alvo)+'" a equipe montada ('+n+' recurso(s))?'+NL+NL+
+          'Ela deixa de contar no histograma. O vínculo com "'+nome+'" fica, e Montar põe de volta.'))return;
+        if(alvo.tipo==='serv'){
+          var c=Object.assign({},SERV[alvo.si].cfg||{}); delete c.crew; SERV[alvo.si].cfg=c; SVC_DIRTY[alvo.si]=true;
+        } else { macroCfg(alvo.chave).crew=[]; macroDirty(); }
+        go('cr-hist');
+        toast('Equipe retirada de "'+nomeAlvo(alvo)+'". Salve para gravar.');
       });
     });
     document.querySelectorAll('[data-eqcataplica]').forEach(function(b){
@@ -34952,7 +35037,7 @@
         '<button class="btn" data-gertodas="0" style="padding:3px 9px;font-size:11.5px">Nenhuma</button>'+
         '<span class="note" style="margin:0">'+sel.length+' de '+obras.length+' selecionada(s)</span></div>'+
       '<div class="ger-obras">'+chips+'</div>'+
-      gerErrosHTML()+gerCenariosHTML()+
+      gerErrosHTML()+gerCenariosHTML()+gerPreHTML()+
       '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:14px">'+abas.map(function(a){
         return '<button class="subtab'+(GER.aba===a[0]?' active':'')+'" data-geraba="'+a[0]+'">'+a[1]+'</button>'; }).join('')+'</div>'+
       (GER.prog?('<div class="banner" style="margin-bottom:12px"><div>'+escAttr(GER.prog)+'</div></div>'):'');
@@ -35005,6 +35090,161 @@
       '<div class="note" style="margin:6px 0 0;display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span><b>Histograma externo:</b> obra que não é planejada no LPS (crie a obra só com o nome) ou cujo histograma ainda não está fechado — importe o histograma pronto e o painel usa ele no lugar do calculado. Fica gravado na obra. O realizado continua sendo o apontado no LPS.</span>'+
         '<button class="btn" id="gerHimpModelo" style="padding:3px 10px;font-size:12px">⤓ Modelo de histograma</button></div></div></div>';
   }
+  /* ---------- Pré-cadastro (equipes típicas e apoio) nas obras ----------
+   * O pré-cadastro entrava sozinho na abertura da obra. Não há registro de "quem pôs" cada equipe,
+   * então a identificação é pelo conteúdo: composição EXATAMENTE igual à do catálogo (mesmos
+   * recursos e quantidades, sem janela, terceiro ou distribuição) = veio do padrão e ninguém
+   * trabalhou nela. Qualquer diferença = alguém usou, e fica. Obra com linha de base salva não é
+   * tocada. Retirar não apaga: o apoio fica desligado e a equipe do serviço fica guardada. */
+  function gerPreCrewIgual(crew,cat,recDe){
+    if(!Array.isArray(crew)||!crew.length||crew.length!==(cat||[]).length)return false;
+    var esp={};
+    cat.forEach(function(c){ esp[(c[0]==='e'?'equipamento':'funcao')+'::'+chaveNomeServ(c[1])]=+c[2]||0; });
+    return crew.every(function(it){
+      var r=recDe[it.resourceId]; if(!r)return false;
+      var extra=Object.keys(it).some(function(k){
+        var v=it[k]; return k!=='resourceId'&&k!=='qtyPerTeam'&&v!=null&&v!==false&&v!==''&&v!==0;
+      });
+      if(extra)return false;
+      var k=r.tipo+'::'+chaveNomeServ(r.nome);
+      return Object.prototype.hasOwnProperty.call(esp,k)&&Math.abs((+it.qtyPerTeam||0)-esp[k])<1e-9;
+    });
+  }
+  function gerPreAnalisa(d){
+    var recDe={}; (d.rec||[]).forEach(function(r){ recDe[r.id]={nome:r.nome,tipo:r.tipo}; });
+    var catA={}; CAT_APOIO.forEach(function(l){ catA[catChaveApoio(l[0],l[1],l[2])]=l[3]||[]; });
+    var bases=(d.cen||[]).filter(function(c){ return c.tipo==='baseline'; });
+    var out={base:bases.length>0,baseRev:bases.map(function(c){ return c.revisao||''; }).filter(Boolean).join(', '),
+      apoIntacto:[],apoEditado:0,apoProprio:0,apoDesligado:0,apoRetirado:[],svIntacto:[],svEditado:0,svProprio:0,svRetirado:[]};
+    (d.apo||[]).forEach(function(r){
+      var cfg=r.config||{}, crew=cfg.crew||[];
+      if(cfg.aplicarAutoOff){ out.apoRetirado.push(r); return; }
+      if(!crew.length)return;
+      if(cfg.aplicar===false){ out.apoDesligado++; return; }
+      var k=catChaveApoio(r.nivel1,r.nivel2,r.nivel3);
+      if(!catA[k]){ out.apoProprio++; return; }
+      if(gerPreCrewIgual(crew,catA[k],recDe))out.apoIntacto.push(r); else out.apoEditado++;
+    });
+    (d.svc||[]).forEach(function(sv){
+      var cfg=sv.config||{}, temCrew=Array.isArray(cfg.crew)&&cfg.crew.length>0;
+      if(cfg.crewGuardada&&!temCrew){ out.svRetirado.push(sv); return; }
+      if(!temCrew)return;
+      if(!cfg.eqPadrao){ out.svProprio++; return; }
+      var e=catEqDoCatalogo(cfg.eqPadrao);
+      if(e&&gerPreCrewIgual(cfg.crew,e[1],recDe))out.svIntacto.push(sv); else out.svEditado++;
+    });
+    return out;
+  }
+  async function gerPreRecarrega(id){
+    var o=gerObras().filter(function(x){ return x.id===id; })[0];
+    try{
+      var dados=await sbFetchCadastro(id);
+      GER.raw[id]=dados;
+      var ant=GER.cache[id], r=gerHimpAplica(id,gerCalcula(o,JSON.parse(JSON.stringify(dados))));
+      if(ant){ r.ppc=ant.ppc; r.restr=ant.restr; }
+      GER.cache[id]=r; delete GER.erros[id];
+    }catch(e){ GER.erros[id]=(e&&e.message)||String(e); }
+    finally{ selectedObra=null; }
+  }
+  async function gerPreRetiraUma(id){
+    var d=GER.raw[id]; if(!d)return 0;
+    var a=gerPreAnalisa(d);
+    if(a.base)return 0;
+    var agora=new Date().toISOString(), n=0;
+    for(var i=0;i<a.apoIntacto.length;i++){
+      var r=a.apoIntacto[i], cfg=Object.assign({},r.config||{},{aplicar:false,aplicarAutoOff:agora});
+      await sbUpdateApoio(r.id,{config:cfg}); n++;
+    }
+    for(var j=0;j<a.svIntacto.length;j++){
+      var sv=a.svIntacto[j], c=Object.assign({},sv.config||{});
+      c.crewGuardada=c.crew; c.crewGuardadaEm=agora; delete c.crew;
+      await sbUpdateServico(sv.id,{config:c}); n++;
+    }
+    await gerPreRecarrega(id);
+    return n;
+  }
+  async function gerPreRetira(ids){
+    var NL=String.fromCharCode(10), alvo=[];
+    ids.forEach(function(id){
+      var d=GER.raw[id]; if(!d)return;
+      var a=gerPreAnalisa(d); if(a.base)return;
+      var n=a.apoIntacto.length+a.svIntacto.length; if(!n)return;
+      var o=gerObras().filter(function(x){ return x.id===id; })[0];
+      alvo.push({id:id,nome:(o&&o.nome)||id,apo:a.apoIntacto.length,sv:a.svIntacto.length});
+    });
+    if(!alvo.length){ toast('Nenhuma obra sem linha de base tem pré-cadastro intacto para retirar.'); return; }
+    if(!confirm('Retirar do histograma o pré-cadastro que está intacto (igual ao catálogo)?'+NL+NL+
+      alvo.map(function(x){ return '• '+x.nome+': '+x.apo+' item(ns) de apoio, '+x.sv+' equipe(s) de serviço'; }).join(NL)+NL+NL+
+      'Apoio: o item continua cadastrado, só desmarca "Aplicar". Equipe de serviço: a composição sai do serviço e fica guardada. '+
+      'O que foi editado por alguém e as obras com linha de base não são tocados. "Desfazer" devolve tudo.'))return;
+    var tot=0, erros=[];
+    for(var i=0;i<alvo.length;i++){
+      GER.prog='Retirando pré-cadastro de '+alvo[i].nome+' ('+(i+1)+' de '+alvo.length+')…'; gerRender();
+      try{ tot+=await gerPreRetiraUma(alvo[i].id); }catch(e){ erros.push(alvo[i].nome+': '+((e&&e.message)||e)); }
+    }
+    GER.prog=''; gerRender();
+    if(erros.length)alert('Falhou em parte:'+NL+erros.join(NL));
+    toast(tot+' item(ns) retirado(s) do histograma em '+(alvo.length-erros.length)+' obra(s).');
+  }
+  async function gerPreDesfaz(id){
+    var d=GER.raw[id]; if(!d)return;
+    var a=gerPreAnalisa(d), n=a.apoRetirado.length+a.svRetirado.length;
+    if(!n)return;
+    var o=gerObras().filter(function(x){ return x.id===id; })[0];
+    if(!confirm('Devolver ao histograma de '+((o&&o.nome)||'obra')+' o que esta ferramenta retirou?'+String.fromCharCode(10)+
+      a.apoRetirado.length+' item(ns) de apoio e '+a.svRetirado.length+' equipe(s) de serviço.'))return;
+    try{
+      for(var i=0;i<a.apoRetirado.length;i++){
+        var r=a.apoRetirado[i], cfg=Object.assign({},r.config||{}); delete cfg.aplicar; delete cfg.aplicarAutoOff;
+        await sbUpdateApoio(r.id,{config:cfg});
+      }
+      for(var j=0;j<a.svRetirado.length;j++){
+        var sv=a.svRetirado[j], c=Object.assign({},sv.config||{});
+        c.crew=c.crewGuardada; delete c.crewGuardada; delete c.crewGuardadaEm;
+        await sbUpdateServico(sv.id,{config:c});
+      }
+    }catch(e){ alert('Falha ao desfazer: '+((e&&e.message)||e)); }
+    await gerPreRecarrega(id); gerRender();
+    toast('Pré-cadastro devolvido ao histograma.');
+  }
+  function gerPreHTML(){
+    var cab='<button class="btn" data-gerpreabre="1" style="padding:3px 10px;font-size:12px;margin-bottom:'+(GER.preAberto?'8':'12')+'px">'+
+      (GER.preAberto?'▾':'▸')+' Pré-cadastro (equipes típicas e apoio) em cada obra</button>';
+    if(!GER.preAberto)return '<div>'+cab+'</div>';
+    var eleg=[];
+    var linhas=gerSelecionadas().map(function(o){
+      var d=GER.raw[o.id], cel;
+      if(!d)cel='<span class="note" style="margin:0">carregando…</span>';
+      else{
+        var a=gerPreAnalisa(d), nInt=a.apoIntacto.length+a.svIntacto.length, nRet=a.apoRetirado.length+a.svRetirado.length;
+        if(!a.base&&nInt)eleg.push(o.id);
+        var dica=a.apoIntacto.map(function(r){ return 'Apoio: '+[r.nivel2,r.nivel3].filter(Boolean).join(' › '); })
+          .concat(a.svIntacto.map(function(sv){ return 'Equipe: '+sv.nome+' ('+(sv.config&&sv.config.eqPadrao)+')'; })).join('&#10;');
+        var sit=a.base?('<span class="pill">linha de base '+escAttr(a.baseRev)+' — não mexer</span>')
+          :(nInt?'<span style="color:var(--warn);font-weight:600">pré-cadastro intacto no histograma</span>'
+                :'<span style="color:var(--good)">nada do pré-cadastro intacto</span>');
+        cel='<span style="font-size:12px;min-width:250px">'+sit+'</span>'+
+          '<span class="note" style="margin:0;font-size:11.5px"'+(dica?(' title="'+dica.replace(/"/g,'&quot;')+'"'):'')+'>'+
+            'Apoio: <b>'+a.apoIntacto.length+'</b> intacto(s)'+(a.apoEditado?(', '+a.apoEditado+' editado(s)'):'')+(a.apoProprio?(', '+a.apoProprio+' da obra'):'')+(a.apoDesligado?(', '+a.apoDesligado+' desligado(s)'):'')+
+            ' · Equipes: <b>'+a.svIntacto.length+'</b> intacta(s)'+(a.svEditado?(', '+a.svEditado+' editada(s)'):'')+(a.svProprio?(', '+a.svProprio+' montada(s) na obra'):'')+
+            (nRet?(' · <span style="color:var(--accent)">'+nRet+' retirado(s)</span>'):'')+'</span>'+
+          '<span style="margin-left:auto;display:flex;gap:6px;flex:none">'+
+            (!a.base&&nInt?('<button class="btn" data-gerpreret="'+escAttr(o.id)+'" style="padding:3px 10px;font-size:12px">Retirar intactos</button>'):'')+
+            (nRet?('<button class="btn" data-gerpredesf="'+escAttr(o.id)+'" style="padding:3px 10px;font-size:12px">Desfazer</button>'):'')+'</span>';
+      }
+      return '<div style="display:flex;align-items:center;gap:10px;padding:5px 0;border-bottom:1px solid var(--line-2);flex-wrap:wrap">'+
+        '<span class="dot" style="width:9px;height:9px;border-radius:50%;background:'+gerCor(o.id)+';flex:none"></span>'+
+        '<span style="min-width:210px;font-size:12.5px"><b>'+escAttr(o.nome)+'</b></span>'+cel+'</div>';
+    }).join('');
+    return '<div>'+cab+'<div class="card" style="margin-bottom:12px;padding:10px 14px">'+
+      '<div class="note" style="margin:0 0 6px"><b>Intacto</b> = composição exatamente igual ao catálogo padrão (mesmos recursos e quantidades, sem janela, terceiro ou distribuição): veio pelo pré-cadastro e ninguém trabalhou nela. '+
+        '<b>Editado</b> = alguém mexeu, então a obra usa — fica. Obra com <b>linha de base</b> salva não é tocada. Passe o mouse nos números para ver os itens.</div>'+
+      linhas+
+      '<div style="display:flex;gap:8px;align-items:center;margin-top:8px;flex-wrap:wrap">'+
+        '<button class="btn primary" data-gerpreret="'+eleg.join(',')+'" style="padding:4px 12px;font-size:12px"'+(eleg.length?'':' disabled')+'>Retirar intactos em todas as obras sem linha de base ('+eleg.length+')</button>'+
+        '<span class="note" style="margin:0">Retirar não apaga: o apoio fica desmarcado e a equipe do serviço fica guardada — Desfazer devolve.</span></div>'+
+      '</div></div>';
+  }
   function gerHimpLinhaHTML(id){
     var imp=gerHimpDe(id), usa=gerHimpUsa(id);
     return '<span style="margin-left:auto;display:flex;gap:6px;align-items:center;flex:none">'+
@@ -35051,6 +35291,11 @@
       });
     });
     var hm=document.getElementById('gerHimpModelo'); if(hm)hm.addEventListener('click',gerHimpModelo);
+    el.querySelectorAll('[data-gerpreabre]').forEach(function(b){ b.addEventListener('click',function(){ GER.preAberto=!GER.preAberto; gerRender(); }); });
+    el.querySelectorAll('[data-gerpreret]').forEach(function(b){
+      b.addEventListener('click',function(){ var v=b.getAttribute('data-gerpreret'); if(v)gerPreRetira(v.split(',')); });
+    });
+    el.querySelectorAll('[data-gerpredesf]').forEach(function(b){ b.addEventListener('click',function(){ gerPreDesfaz(b.getAttribute('data-gerpredesf')); }); });
     var hab=document.getElementById('gerHimpAbre');
     if(hab)hab.addEventListener('click',function(){ GER.cenAberto=true; gerRender(); var b=document.querySelector('[data-gercenabre]'); if(b)b.scrollIntoView({block:'start'}); });
     el.querySelectorAll('[data-gercen]').forEach(function(sl){
