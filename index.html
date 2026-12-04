@@ -7968,13 +7968,29 @@
    * o dinheiro do item vai para cada serviço na proporção do trabalho, e o avanço é a média dos
    * serviços com esse mesmo peso — sem misturar m³ com m. Serviço do macrofluxo que não está no
    * cronograma não pesa; se nenhum está, todos pesam igual. */
+  /* ---------- Item do orçamento ligado a VÁRIOS serviços ----------
+   * 'mix::id1|id2|…' — o item é executado por mais de um serviço (pavimento rígido de
+   * implantação E de restauração). Anda igual ao macrofluxo, só que a lista de serviços é
+   * escolhida à mão: dinheiro e avanço repartidos pelo esforço planejado de cada um. */
+  function orcEhMix(k){ return String(k||'').indexOf('mix::')===0; }
+  function orcMixIds(k){ return orcEhMix(k)?String(k).slice(5).split('|').filter(Boolean):(k?[k]:[]); }
+  function orcChaveMix(ids){
+    var u=[]; (ids||[]).forEach(function(i){ if(i&&u.indexOf(i)<0)u.push(i); });
+    if(!u.length)return null;
+    if(u.length===1)return u[0];
+    var ordem={}; SERV.forEach(function(sv,i){ ordem[sv.id]=i; });
+    u.sort(function(a,b){ return (ordem[a]==null?1e9:ordem[a])-(ordem[b]==null?1e9:ordem[b]); });
+    return 'mix::'+u.join('|');
+  }
   var _RATEIO=null;
   function orcRateio(chave){
     if(!chave)return [];
-    if(!macroEhEap(chave))return [{id:chave,w:1}];
+    if(!macroEhEap(chave)&&!orcEhMix(chave))return [{id:chave,w:1}];
     if(!_RATEIO){ _RATEIO={}; setTimeout(function(){ _RATEIO=null; },0); }
     if(_RATEIO[chave])return _RATEIO[chave];
-    var membros=orcMembrosMacro(chave);
+    var membros=orcEhMix(chave)
+      ? (function(ids){ return SERV.filter(function(sv){ return ids.indexOf(sv.id)>=0; }); })(orcMixIds(chave))
+      : orcMembrosMacro(chave);
     var esf={}, tot=0;
     if(membros.length){
       var porIdx={};
@@ -8041,6 +8057,9 @@
   function orcVinculoNome(k){
     if(!k)return '';
     if(macroEhEap(k))return 'Macrofluxo: '+macroRotulo(k);
+    if(orcEhMix(k))return orcMixIds(k).map(function(id){
+      var x=SERV.filter(function(s){ return s.id===id; })[0]; return x?x.n:'serviço removido';
+    }).join(' + ');
     var sv=SERV.filter(function(x){ return x.id===k; })[0];
     return sv?sv.n:'serviço removido';
   }
@@ -8048,7 +8067,7 @@
    *  serviços do macrofluxo pelo mesmo peso do rateio. */
   function orcPctMix(pctDe,k){
     if(!k)return null;
-    if(!macroEhEap(k))return pctDe[k]||null;
+    if(!macroEhEap(k)&&!orcEhMix(k))return pctDe[k]||null;
     var out=null, soma=0;
     orcRateio(k).forEach(function(r){
       var p=pctDe[r.id]; if(!p)return;
@@ -24626,6 +24645,10 @@
          * servicos diferentes. Nao e nome de servico e nao pode virar aviso de vinculo perdido. */
         if(sn&&!/^varios/.test(chaveNomeServ(sn))){
           var sid=svcPorNome[chaveNomeServ(sn)];
+          if(!sid&&sn.indexOf(' + ')>0){
+            var partes=sn.split(' + ').map(function(p){ return svcPorNome[chaveNomeServ(p)]; });
+            if(partes.every(Boolean))sid=orcChaveMix(partes);
+          }
           if(sid)it.svc=sid; else if(semServico.indexOf(sn)<0)semServico.push(sn);
         }
       }
@@ -25481,10 +25504,11 @@
     var uni=temFilho?orcRecUni(no):{svc:it.svc||null,misto:false};
     var selId=uni.svc;
     var opts=(uni.misto?'<option value="" selected>— vários —</option>':'<option value=""'+(selId?'':' selected')+'>—</option>')+
+      orcOptMix(selId)+
       '<optgroup label="Serviço">'+SERV.map(function(sv){
         return '<option value="'+sv.id+'"'+(selId===sv.id?' selected':'')+'>'+escAttr(sv.n)+'</option>';
       }).join('')+'</optgroup>';
-    if(selId&&!SERV.some(function(sv){ return sv.id===selId; }))
+    if(selId&&!orcEhMix(selId)&&!SERV.some(function(sv){ return sv.id===selId; }))
       opts+='<option value="'+escAttr(selId)+'" selected>'+escAttr(orcVinculoNome(selId))+'</option>';
     var neg=no.peso<0;
     var h='<tr class="orc-n'+Math.min(it.nivel,4)+'">'+
@@ -25562,12 +25586,84 @@
         if(orcSoLeitura())return;
         var no=orcRecArvore().mapa[sel.getAttribute('data-recsvc')]; if(!no)return;
         var fs=orcRecFolhas(no);
+        if(sel.value==='__multi__'){
+          orcMultiDialogo(no.it,orcRecUni(no).svc,function(chave){
+            fs.forEach(function(f){ f.it.svc=chave; });
+            orcSujo();
+            if(fs.length>1)toast('Aplicado em '+fs.length+' itens do grupo.');
+            go('cad-orc');
+          });
+          return;
+        }
         fs.forEach(function(f){ f.it.svc=sel.value||null; });
         orcSujo();
         if(fs.length>1)toast((sel.value?'Serviço aplicado':'Vínculo removido')+' em '+fs.length+' itens do grupo.');
         go('cad-orc');
       });
     });
+  }
+  /** As opções do seletor para vários serviços: o vínculo atual (quando é um), e a entrada que
+   *  abre a lista de caixas. */
+  function orcOptMix(selId){
+    var h='';
+    if(orcEhMix(selId))
+      h+='<option value="'+escAttr(selId)+'" selected>'+escAttr(orcMixIds(selId).length+' serviços: '+orcVinculoNome(selId))+'</option>';
+    return h+'<option value="__multi__">'+(orcEhMix(selId)?'✎ Editar os serviços…':'☰ Vários serviços…')+'</option>';
+  }
+  /** Lista de caixas pra escolher mais de um serviço. Cancelar redesenha a tela (o seletor
+   *  volta ao que era). */
+  function orcMultiDialogo(it,atual,ok){
+    var sel={};
+    if(!macroEhEap(atual))orcMixIds(atual).forEach(function(id){ sel[id]=true; });
+    var back=document.createElement('div'); back.className='segmenu-backdrop';
+    back.innerHTML='<div class="segmenu-panel card" style="max-width:560px;width:92vw;max-height:84vh;display:flex;flex-direction:column">'+
+      '<div class="eyebrow" style="margin-bottom:2px">Serviços de <b>'+escAttr((it.cod?it.cod+' ':'')+it.nome)+'</b></div>'+
+      '<div class="note" style="margin-bottom:10px">Marque os serviços do app que executam este item. O valor e o avanço são repartidos entre eles '+
+        'pelo <b>esforço planejado</b> no Tempo-Caminho (semanas × equipes), como no macrofluxo. Num grupo, vale para todos os itens dentro dele.</div>'+
+      '<input class="inp" id="mixBusca" placeholder="Buscar serviço…" style="margin-bottom:8px">'+
+      '<div id="mixLista" style="flex:1;overflow:auto;border:1px solid var(--line);border-radius:8px;padding:4px;min-height:120px"></div>'+
+      '<div style="display:flex;gap:8px;align-items:center;margin-top:12px">'+
+        '<span class="note" style="margin:0" id="mixConta"></span>'+
+        '<button class="btn" id="mixNenhum" style="padding:4px 10px;font-size:11.5px">Limpar</button>'+
+        '<span style="flex:1"></span>'+
+        '<button class="btn" id="mixCancela">Cancelar</button>'+
+        '<button class="btn primary" id="mixOk">Aplicar</button></div></div>';
+    document.body.appendChild(back);
+    var lista=back.querySelector('#mixLista'), busca=back.querySelector('#mixBusca');
+    var fecha=function(){ document.removeEventListener('keydown',tecla); if(back.parentNode)back.parentNode.removeChild(back); };
+    var cancela=function(){ fecha(); go(current); };
+    var tecla=function(ev){ if(ev.key==='Escape')cancela(); };
+    document.addEventListener('keydown',tecla);
+    back.addEventListener('click',function(ev){ if(ev.target===back)cancela(); });
+    function conta(){
+      var n=Object.keys(sel).length;
+      back.querySelector('#mixConta').textContent=n?(n+(n===1?' serviço':' serviços')):'nenhum — o item fica sem vínculo';
+    }
+    function desenha(){
+      var q=chaveNomeServ(busca.value||'');
+      var html=SERV.map(function(sv){
+        if(q&&chaveNomeServ(sv.n).indexOf(q)<0&&!sel[sv.id])return '';
+        return '<label style="display:flex;align-items:center;gap:9px;padding:5px 7px;border-radius:6px;cursor:pointer">'+
+          '<input type="checkbox" data-mixid="'+escAttr(sv.id)+'"'+(sel[sv.id]?' checked':'')+'>'+
+          '<span class="swatch" style="background:'+svcColor(sv)+'"></span><span style="flex:1">'+escAttr(sv.n)+'</span></label>';
+      }).join('');
+      lista.innerHTML=html||'<div class="note" style="padding:10px">Nenhum serviço com esse nome.</div>';
+      lista.querySelectorAll('[data-mixid]').forEach(function(cb){
+        cb.addEventListener('change',function(){
+          var id=cb.getAttribute('data-mixid');
+          if(cb.checked)sel[id]=true; else delete sel[id];
+          conta();
+        });
+      });
+    }
+    busca.addEventListener('input',desenha);
+    back.querySelector('#mixNenhum').addEventListener('click',function(){ sel={}; desenha(); conta(); });
+    back.querySelector('#mixCancela').addEventListener('click',cancela);
+    back.querySelector('#mixOk').addEventListener('click',function(){
+      var ids=SERV.filter(function(sv){ return sel[sv.id]; }).map(function(sv){ return sv.id; });
+      fecha(); ok(orcChaveMix(ids));
+    });
+    desenha(); conta(); setTimeout(function(){ busca.focus(); },30);
   }
   function orcLinhaHTML(no,arv,total){
     var it=no.it, temFilho=!!no.filhos.length;
@@ -25587,6 +25683,7 @@
     if(selId&&macroEhEap(selId)&&!fluxos.some(function(f){ return macroChaveEap(f.nome)===selId; }))
       optFluxo+='<option value="'+escAttr(selId)+'" selected>'+escAttr(macroRotulo(selId))+' (sem serviço na EAP)</option>';
     var svcOpts=(temFilho&&uni.misto?'<option value="" selected>— vários —</option>':'<option value=""'+(selId?'':' selected')+'>—</option>')+
+      orcOptMix(selId)+
       '<optgroup label="Serviço">'+
       SERV.map(function(sv){
         return '<option value="'+sv.id+'"'+(selId===sv.id?' selected':'')+'>'+escAttr(sv.n)+'</option>';
@@ -26183,6 +26280,16 @@
         var id=sel.getAttribute('data-orcsvc');
         var no=orcArvore().mapa[id];
         if(!no)return;
+        if(sel.value==='__multi__'){
+          var u=orcSvcSubarvore(no);
+          orcMultiDialogo(no.it,u.svc,function(chave){
+            var n2=orcAplicaSvc(no,chave);
+            orcSujo();
+            if(n2>1)toast('Aplicado em '+n2+' itens do grupo.');
+            go('cad-orc');
+          });
+          return;
+        }
         var n=orcAplicaSvc(no,sel.value||null);
         orcSujo();
         if(n>1)toast((sel.value?'Serviço aplicado':'Vínculo removido')+' em '+n+' itens do grupo.');
@@ -26379,7 +26486,7 @@
   }
   /** Avanço físico acumulado (fração 0..1) de um serviço do app até o fim do mês. */
   function avaAvancoServico(svcId,mes){
-    if(macroEhEap(svcId)){
+    if(macroEhEap(svcId)||orcEhMix(svcId)){
       var sV=0, sP=0;
       orcRateio(svcId).forEach(function(r){
         var v=avaAvancoServico(r.id,mes); if(v==null)return;
