@@ -8161,9 +8161,18 @@
    * A regra continua sendo a automática. mob/demob só CORTAM as pontas: antes da mobilização e
    * depois da desmobilização o recurso não conta, e no meio nada muda. Cada uma é opcional —
    * dá pra marcar só a entrada, só a saída, ou as duas. */
+  /** Semana do Tempo-Caminho (de trabalho: é a que a lista de mobilização mostra, pela data
+   *  de mondayOf) → semana de CALENDÁRIO, que é a régua do histograma. Na primeira a
+   *  paralisação não conta; na segunda conta. Sem converter, toda janela depois de um recesso
+   *  caía tantas semanas antes quantas fossem as do recesso. */
+  function semCalDaTrab(w){
+    w=+w; if(!(w>0))return w;
+    if(!calHolidays().length)return w;
+    return buildCalendarRows(w).length||w;
+  }
   function janelaItem(item,tw){
-    var mob=(+((item&&item.mob)||0)>0)?+item.mob:1;
-    var dem=(+((item&&item.demob)||0)>0)?+item.demob:tw;
+    var mob=(+((item&&item.mob)||0)>0)?semCalDaTrab(+item.mob):1;
+    var dem=(+((item&&item.demob)||0)>0)?semCalDaTrab(+item.demob):tw;
     if(dem<mob){ var t=mob; mob=dem; dem=t; }   // invertido é erro de digitação, não intenção
     return {ini:Math.max(1,mob),fim:Math.min(tw,dem)};
   }
@@ -8229,6 +8238,52 @@
       return n?{distTipo:o.tipo==='semana'?'semana':'mes',dist:v}:null;
     }catch(e){ return null; }
   }
+  /** Faixas: o mesmo recurso em mais de uma linha do mesmo item da planilha, cada linha com a
+   *  sua janela (6,8 carpinteiros de nov a dez, 15 de jan a set…). Uma janela por recurso não
+   *  guarda isso — e a importação ficava só com a ÚLTIMA linha, apagando as outras. Vira UMA
+   *  distribuição semanal (segundas de calendário), somando o que se sobrepõe. Paralisação
+   *  dentro da faixa conta, como em toda janela: ninguém desmobiliza no recesso. */
+  function pacFaixasDist(linhas){
+    var fimMax=0; linhas.forEach(function(l){ fimMax=Math.max(fimMax,l.dem||0,l.mob||0); });
+    var dist={}, porSem={}, wMax=0;
+    linhas.forEach(function(l){
+      var a=semCalDaTrab(l.mob>0?l.mob:1), b=semCalDaTrab(l.dem>0?l.dem:Math.max(fimMax,1));
+      if(b<a){ var t=a; a=b; b=t; }
+      for(var w=a;w<=b;w++)porSem[w]=Math.round(((porSem[w]||0)+(+l.q||0))*1000)/1000;
+      if(b>wMax)wMax=b;
+    });
+    /* Uma faixa termina na véspera do recesso e a seguinte começa na volta: o recesso fica
+     * com a da véspera, senão o histograma mostrava todo mundo indo embora no recesso. */
+    var rows=buildCalendarRows(fimMax||1);
+    for(var h=1;h<=wMax&&h<=rows.length;h++){
+      if(porSem[h]!=null||!rows[h-1].isHoliday||!(porSem[h-1]>0))continue;
+      var nx=h; while(nx<=rows.length&&rows[nx-1].isHoliday)nx++;
+      if(porSem[nx]>0)for(var f=h;f<nx;f++)porSem[f]=porSem[h-1];
+    }
+    Object.keys(porSem).forEach(function(w){ if(porSem[w]>0)dist[apoioDataLocal(calWeekDate(+w))]=porSem[w]; });
+    var pk=0; Object.keys(dist).forEach(function(k){ if(dist[k]>pk)pk=dist[k]; });
+    return {dist:dist,pico:pk};
+  }
+  /** Junta as linhas de um item (macro ou apoio) por recurso. Mesma janela: vale a última
+   *  (planilha corrigida embaixo, como sempre foi). Janelas diferentes: faixas → distribuição
+   *  semanal. campoQ = 'qty' (macro) ou 'qtyPerTeam' (apoio). faixas conta os recursos juntados. */
+  function pacJuntaFaixas(linhas,campoQ,cont){
+    var por={}, ordem=[];
+    linhas.forEach(function(it){ var k=it.resourceId; if(!por[k]){ por[k]=[]; ordem.push(k); } por[k].push(it); });
+    return ordem.map(function(k){
+      var ls=por[k], ult=ls[ls.length-1], jan={};
+      if(ls.length<2||ls.some(apoioTemDist))return ult;
+      ls.forEach(function(x){ jan[(+x.mob||0)+'-'+(+x.demob||0)]=1; });
+      if(Object.keys(jan).length<2)return ult;
+      var fx=pacFaixasDist(ls.map(function(x){ return {q:+x[campoQ]||0,mob:+x.mob||0,dem:+x.demob||0}; }));
+      var it={resourceId:k,distTipo:'semana',dist:fx.dist}; it[campoQ]=fx.pico;
+      if(ls.some(function(x){ return x.terc; }))it.terc=true;
+      if(cont)cont.n++;
+      return it;
+    });
+  }
+  /** Coluna Terceiro: "sim" marca; vazia segue a Classe da função (Terceirizada = terceiro). */
+  function pacTerc(txt,rec){ return txt?pacSim(txt,false):!!(rec&&rec.tipo==='funcao'&&rec.classe==='terceirizado'); }
   var APO_MES={JAN:1,FEV:2,FEB:2,MAR:3,ABR:4,APR:4,MAI:5,MAY:5,JUN:6,JUL:7,AGO:8,AUG:8,SET:9,SEP:9,OUT:10,OCT:10,NOV:11,DEZ:12,DEC:12};
   /** Lê o cabeçalho de uma coluna de período da planilha de distribuição:
    *  {tipo:'mes',k:'2026-05'} | {tipo:'semana',k:'2026-05-04'} | {tipo:'data',iso} | null.
@@ -9183,6 +9238,11 @@
       var mPorEq=macroPorEquipe(eqMacro), mPico=(hist.picoEquipesMacro||{})[eqMacro]||0;
       var mRows=mCrew.map(function(item){
         var r=RECURSOS.filter(function(x){return x.id===item.resourceId;})[0]; if(!r)return '';
+        if(apoioTemDist(item))return '<tr><td>'+escAttr(r.n)+'</td><td class="note">'+(r.tipo==='funcao'?'Função':'Equipamento')+'</td>'+
+          '<td style="white-space:normal"'+(mPorEq?' colspan="2"':'')+'><span class="note" style="margin:0">'+escAttr(apoioDistResumo(item))+'</span></td>'+
+          tercTd('mcrewjan',r.id,item)+
+          '<td colspan="2"><button class="btn" data-mcrewdistfixa="'+escAttr(r.id)+'" style="padding:2px 8px" title="Troca a distribuição (faixas importadas) por uma quantidade fixa (o pico), com janela de mobilização">Usar quantidade fixa</button></td>'+
+          '<td><button class="iconbtn" data-mcrewdel="'+escAttr(r.id)+'">✕</button></td></tr>';
         return '<tr><td>'+escAttr(r.n)+'</td><td class="note">'+(r.tipo==='funcao'?'Função':'Equipamento')+'</td>'+
           '<td><input class="einp" type="number" step="0.1" min="0" data-mcrewres="'+escAttr(r.id)+'" value="'+(+item.qty||0)+'" style="width:80px"></td>'+
           (mPorEq?('<td class="r mono">'+fmtBR((+item.qty||0)*mPico)+'</td>'):'')+
@@ -9217,7 +9277,7 @@
               : 'Marque o macro-grupo dos serviços em <b>Tempo Caminho → Serviços</b> — sem isso o grupo não tem período nem o que executar.')+'</div></div>')
           : (mc.ativo
             ? ('<div class="note" style="margin-bottom:8px">A equipe abaixo responde por <b>'+svcsDoMacro.map(function(s){return escAttr(s.n);}).join(', ')+'</b>'+
-               (jan?(' e fica mobilizada de <b>'+rotSem(mondayOf(jan.ini))+'</b> a <b>'+rotSem(mondayOf(jan.fim))+'</b>'):'')+
+               (jan?(' e fica mobilizada de <b>'+rotSem(calWeekDate(jan.ini))+'</b> a <b>'+rotSem(calWeekDate(jan.fim))+'</b>'):'')+
                (mPorEq?('. A quantidade é de <b>uma equipe</b> e entra no histograma multiplicada, semana a semana, pelas equipes trabalhando nesses serviços no Tempo-Caminho '+
                  '(somando todos os serviços; equipe compartilhada conta uma vez; semana de vão entre serviços mantém o número da semana anterior)'):'')+
                '. A equipe típica desses serviços <b>deixou de contar</b> — o que estiver cadastrada lá continua guardado, só não entra no histograma enquanto isto estiver ligado.</div>')
@@ -17216,6 +17276,15 @@
           saveMacroCrewQty(HIST_MACRO,inp.getAttribute('data-mcrewres'),Math.max(0,parseFloat(inp.value)||0));
         });
       });
+      document.querySelectorAll('[data-mcrewdistfixa]').forEach(function(b){
+        b.addEventListener('click',function(){
+          if(!HIST_MACRO)return;
+          var rid=b.getAttribute('data-mcrewdistfixa'), c=macroCfg(HIST_MACRO);
+          if(!confirm('Trocar a distribuição semanal deste recurso por uma quantidade fixa (o pico, valendo o período todo do grupo)?\n\nAs faixas se perdem — dá pra importar o pacote de novo depois.'))return;
+          c.crew=(c.crew||[]).map(function(x){ return x.resourceId===rid?Object.assign({resourceId:rid,qty:+x.qty||0},x.terc?{terc:true}:{}):x; });
+          macroDirty(); go('cr-hist');
+        });
+      });
       document.querySelectorAll('[data-mcrewdel]').forEach(function(b){
         b.addEventListener('click',function(){ saveMacroCrewQty(HIST_MACRO,b.getAttribute('data-mcrewdel'),0); });
       });
@@ -21272,7 +21341,14 @@
       if(!sg.dur)return;
       var k=sg.si+'::'+sg.team;
       var cur=ocupaByTeam[k]||(ocupaByTeam[k]={si:sg.si,team:sg.team,w:{}});
-      for(var w=sg.start;w<=sg.start+sg.dur-1;w++)cur.w[w]=true;
+      /* Bloco do modo manual com a quantidade de cada semana (DistribuicaoSemanal): semana
+       * com ZERO não é semana de serviço. Um bloco de CBUQ que começa em dezembro, para no
+       * período chuvoso e volta em maio dizia "equipe mobilizada" nas 20 semanas paradas. */
+      var porSem=sg.pinned&&Array.isArray(sg.wq)&&sg.wq.length===sg.dur;
+      for(var w=sg.start;w<=sg.start+sg.dur-1;w++){
+        if(porSem&&!(+sg.wq[w-sg.start]>0))continue;
+        cur.w[w]=true;
+      }
     });
     var continuo=(modo||HIST_MODO)==='continuo';
     var porEquipe=[];   // [{si,team,sem:[semanas de calendário em que a equipe está mobilizada]}]
@@ -21409,8 +21485,20 @@
       cfg.crew.forEach(function(item){
         if(!byResource[item.resourceId])return;
         var qty=+item.qty||0;                    // fixa: total do grupo · por equipe: de UMA equipe
+        /* Distribuição semanal (faixas importadas): a quantidade de cada semana vem dela, ainda
+         * dentro do período do grupo — fora dele o grupo não tem o que executar. */
+        var serie=apoioTemDist(item)?apoioSerieDist(item,tw):null;
+        if(serie){ qty=0; serie.forEach(function(q){ if(q>qty)qty=q; }); }
         perRes[item.resourceId]=(perRes[item.resourceId]||0)+qty*pico;
         mTotal+=qty*pico;
+        if(serie){
+          var arrS=byResource[item.resourceId], arrSD=byResourceDireto[item.resourceId];
+          for(var iS=ini+1;iS<=fim+1&&iS<=arrS.length;iS++){
+            var qS=serie[iS-1]; if(!(qS>0))continue;
+            var vS=porEq?qS*(mult[iS-1]||0):qS; arrS[iS-1]+=vS; arrSD[iS-1]+=vS; if(item.terc)byResourceDiretoT[item.resourceId][iS-1]+=vS;
+          }
+          return;
+        }
         var j=janelaItem(item,tw);
         var de=Math.max(ini+1,j.ini), ate=Math.min(fim+1,j.fim);
         var arr=byResource[item.resourceId], arrD=byResourceDireto[item.resourceId];
@@ -21995,7 +22083,7 @@
       'SemanaInicio','SemanaAlvo','ProdutividadesEquipes','Grupo','EquipeCompartilhada','LimiteCompartilhado','CotaCompartilhada'],
     TempoCaminho:['Servico','Equipe','Lote','SemanaInicio','SemanaFim','Duracao','Quantidade','LoteOrdem','DataInicio','DataFim','DistribuicaoSemanal'],
     Equipes:['Servico','Tipo','Recurso','Quantidade por equipe','Mobiliza (semana)','Desmobiliza (semana)','Terceiro'],
-    EquipesMacro:['Macro','TipoMacro','Ligado','PorEquipe','Tipo','Recurso','Quantidade','Mobiliza (semana)','Desmobiliza (semana)','Terceiro']
+    EquipesMacro:['Macro','TipoMacro','Ligado','PorEquipe','Tipo','Recurso','Quantidade','Mobiliza (semana)','Desmobiliza (semana)','Terceiro','Distribuicao']
   };
   function pacDataBR(d){ return d?(('0'+d.getDate()).slice(-2)+'/'+('0'+(d.getMonth()+1)).slice(-2)+'/'+d.getFullYear()):''; }
   function pacIsoBR(iso){ return iso?String(iso).slice(8,10)+'/'+String(iso).slice(5,7)+'/'+String(iso).slice(0,4):''; }
@@ -22020,6 +22108,7 @@
       ['','Números aceitam 1234,56 ou 1234.56. Datas em dd/mm/aaaa.'],
       ['','Semana = semana do Tempo-Caminho: a semana 1 é o início da matriz (ou da obra), e semana de paralisação não conta. Em TempoCaminho dá para usar DataInicio/DataFim no lugar das semanas.'],
       ['','Equipes, EquipesMacro e Apoio: a composição de cada serviço/macro/item citado é SUBSTITUÍDA pela da planilha. Função ou equipamento que não existir é criado.'],
+      ['','EquipesMacro e Apoio: o mesmo recurso em várias linhas do mesmo macro/item, cada uma com a sua janela (faixas), vira uma distribuição semanal. Terceiro vazio segue a Classe da função (Terceirizado = terceiro).'],
       ['','TempoCaminho: a obra passa para o modo MANUAL e os blocos da prancheta passam a ser os da planilha. Lote com nome repetido: use a coluna LoteOrdem (posição do lote na aba Lotes).'],
       ['','A importação grava na OBRA, não em cenário. Para testar sem mexer numa obra em andamento, crie uma obra nova e importe nela.']]);
     add('LEIA-ME',leia,[16,130]);
@@ -22087,10 +22176,10 @@
       c.crew.forEach(function(it){
         var r=recDe[it.resourceId]; if(!r)return;
         em.push([macroRotulo(m),macroEhEap(m)?'Macrofluxo':'Macro-grupo',c.ativo?'sim':'não',macroPorEquipe(m)?'sim':'não',
-          tipoTxt(r),r.n,+it.qty||0,(+it.mob>0)?+it.mob:'',(+it.demob>0)?+it.demob:'',it.terc?'sim':'']);
+          tipoTxt(r),r.n,+it.qty||0,(+it.mob>0)?+it.mob:'',(+it.demob>0)?+it.demob:'',it.terc?'sim':'',apoioDistTxt(it)]);
       });
     });
-    add('EquipesMacro',em,[26,12,7,9,12,40,10,10,10,9]);
+    add('EquipesMacro',em,[26,12,7,9,12,40,10,10,10,9,30]);
 
     var ap=[APOIO_HEADER.concat(['Distribuicao','Terceiro'])];
     if(!vazio)APOIO.forEach(function(a){
@@ -22212,7 +22301,7 @@
     var opc=await pacDialogo(achadas);
     if(!opc)return;
     var A=opc.abas, res={recNovos:0,recAtu:0,servNovos:0,servAtu:0,lotNovos:0,qtd:0,cal:false,obra:false,
-      equipes:0,equipesSv:0,macros:0,apoioNovos:0,apoioAtu:0,tc:0,tcProb:[],servSem:[],erros:[]};
+      equipes:0,equipesSv:0,macros:0,apoioNovos:0,apoioAtu:0,tc:0,tcProb:[],servSem:[],erros:[],faixas:{n:0}};
     var passo=async function(nome,fn){
       try{ await fn(); }catch(e){ res.erros.push(nome+': '+((e&&e.message)||e)); }
     };
@@ -22320,7 +22409,7 @@
           var it={resourceId:rec.id,qtyPerTeam:qty};
           var mob=parseInt(r[cM],10), dem=parseInt(r[cD],10);
           if(mob>0)it.mob=mob; if(dem>0)it.demob=dem;
-          if(pacSim(pacTxt(r,cTe),false))it.terc=true;
+          if(pacTerc(pacTxt(r,cTe),rec))it.terc=true;
           toc[s.id].crew=toc[s.id].crew.filter(function(c){ return c.resourceId!==rec.id; }).concat([it]);
           res.equipes++;
         }
@@ -22333,7 +22422,8 @@
         var aoa=sheetRows(aba('EquipesMacro')); if(aoa.length<2)return;
         var col=pacCols(aoa[0]);
         var cN=col('Macro'), cTM=col('TipoMacro','Tipo do macro'), cL=col('Ligado'), cP=col('PorEquipe','Por equipe'),
-            cT=col('Tipo'), cR=col('Recurso'), cQ=col('Quantidade'), cM=col('Mobiliza (semana)','Mobiliza'), cD=col('Desmobiliza (semana)','Desmobiliza'), cTe=col('Terceiro');
+            cT=col('Tipo'), cR=col('Recurso'), cQ=col('Quantidade'), cM=col('Mobiliza (semana)','Mobiliza'), cD=col('Desmobiliza (semana)','Desmobiliza'), cTe=col('Terceiro'),
+            cDi=col('Distribuicao');
         if(cN<0)cN=0;
         var toc={};
         for(var i=1;i<aoa.length;i++){
@@ -22348,9 +22438,12 @@
           var it={resourceId:rec.id,qty:qty};
           var mob=parseInt(r[cM],10), dem=parseInt(r[cD],10);
           if(mob>0)it.mob=mob; if(dem>0)it.demob=dem;
-          if(pacSim(pacTxt(r,cTe),false))it.terc=true;
-          c.crew=c.crew.filter(function(x){ return x.resourceId!==rec.id; }).concat([it]);
+          var dlM=apoioDistLe(pacTxt(r,cDi));
+          if(dlM){ it.dist=dlM.dist; it.distTipo=dlM.distTipo; delete it.mob; delete it.demob; }
+          if(pacTerc(pacTxt(r,cTe),rec))it.terc=true;
+          c.crew.push(it);
         }
+        Object.keys(toc).forEach(function(k){ var cm=macroCfg(k); cm.crew=pacJuntaFaixas(cm.crew,'qty',res.faixas); });
         if(Object.keys(toc).length){ EQMACRO_DIRTY=true; await saveEquipeMacro(); }
       });
       if(A.Apoio)await passo('Apoio',async function(){
@@ -22373,12 +22466,13 @@
           if(mob>0)it.mob=mob; if(dem>0)it.demob=dem;
           var dl=apoioDistLe(pacTxt(r,cDi));
           if(dl){ it.dist=dl.dist; it.distTipo=dl.distTipo; delete it.mob; delete it.demob; }
-          if(pacSim(pacTxt(r,cTe),false))it.terc=true;
-          grupos[k].crew=grupos[k].crew.filter(function(x){ return x.resourceId!==rec.id; }).concat([it]);
+          if(pacTerc(pacTxt(r,cTe),rec))it.terc=true;
+          grupos[k].crew.push(it);
           grupos[k].temRec=true;
         }
         for(var j=0;j<ordem.length;j++){
           var g=grupos[ordem[j]];
+          g.crew=pacJuntaFaixas(g.crew,'qtyPerTeam',res.faixas);
           var a=APOIO.filter(function(x){ return apoioChave(x.n1,x.n2,x.n3)===ordem[j]; })[0];
           if(a){
             if(!g.temRec)continue;   // linha só com o item: ele já existe, nada a mudar
@@ -22468,6 +22562,7 @@
     if(res.equipesSv)l.push('• Equipe típica: '+res.equipes+' item(ns) em '+res.equipesSv+' serviço(s)');
     if(res.macros)l.push('• Equipes por macro: '+res.macros);
     if(res.apoioNovos||res.apoioAtu)l.push('• Apoio: '+res.apoioNovos+' item(ns) novo(s), '+res.apoioAtu+' atualizado(s)');
+    if(res.faixas.n)l.push('• Faixas: '+res.faixas.n+' recurso(s) com mais de uma linha (janelas diferentes) viraram distribuição semanal');
     if(res.tc)l.push('• Tempo-Caminho: '+res.tc+' bloco(s) na matriz (modo manual'+(opc.reproduz?', semanas da planilha':', duração pela produtividade')+')');
     if(res.servSem.length)l.push(NL+'Serviços citados que não existem na obra (linhas ignoradas): '+res.servSem.slice(0,10).join(', ')+(res.servSem.length>10?'…':''));
     if(res.tcProb.length)l.push(NL+'Tempo-Caminho — '+res.tcProb.length+' linha(s) ignorada(s):'+NL+res.tcProb.slice(0,12).join(NL)+(res.tcProb.length>12?NL+'…':''));
