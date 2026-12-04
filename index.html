@@ -26244,17 +26244,61 @@
     });
     return {rs:rs,semVinc:semVinc};
   }
+  /* ---------------- Início da distribuição ----------------
+   * Obra que começa no fim de um mês: o cronograma põe produção naquele mês, mas a medição de
+   * verdade só vai acontecer no seguinte. Aqui a pessoa diz a partir de quando a distribuição
+   * vale e o que fazer com o que o cronograma pôs ANTES dessa data:
+   *   posterga  — o cronograma inteiro anda pra frente: a primeira semana com produção passa a
+   *               cair na data escolhida, e todo o resto vai junto (a obra termina depois)
+   *   agrupa    — o que vem antes entra todo no mês da data; o resto fica onde está
+   *   distribui — o que vem antes é espalhado pelos meses seguintes do PRÓPRIO serviço,
+   *               proporcional ao que cada mês já tem (mantém o formato da curva)
+   * Só mexe na DISTRIBUIÇÃO (aba, relatório e Excel). O cronograma do Tempo-Caminho, o avanço
+   * realizado e a COTA da planilha ficam como estão. Fica no cfg do orçamento: grava junto. */
+  var AVA_INI_MODOS=[
+    ['posterga','Postergar tudo — o cronograma passa a começar nesta data'],
+    ['agrupa','Agrupar o que vem antes no primeiro mês'],
+    ['distribui','Distribuir o que vem antes ao longo da obra']
+  ];
+  function avaInicioDist(){
+    var O=orcAtual(), c=O&&O.cfg&&O.cfg.inicioDist;
+    if(!c||!/^\d{4}-\d{2}-\d{2}$/.test(c.data||''))return null;
+    var modo=(c.modo==='agrupa'||c.modo==='distribui')?c.modo:'posterga';
+    var d=new Date(c.data+'T00:00:00'); if(isNaN(d.getTime()))return null;
+    return {iso:c.data,data:d,modo:modo,mes:orcMesKey(d)};
+  }
+  function avaMesSoma(k,n){
+    var a=+k.slice(0,4), m=+k.slice(5,7)-1+n;
+    a+=Math.floor(m/12); m=((m%12)+12)%12;
+    return a+'-'+('0'+(m+1)).slice(-2);
+  }
+  function avaIniTexto(AJ){
+    if(!AJ)return '';
+    var br=AJ.iso.split('-').reverse().join('/');
+    return br+' · '+(AJ.modo==='posterga'?'cronograma postergado':(AJ.modo==='agrupa'?'saldo anterior agrupado no 1º mês':'saldo anterior distribuído ao longo da obra'));
+  }
   function avaDistribuicao(){
     var wq=weeklyQtyBySvc(), tw=wq.tw;
     if(!tw)return null;
     var V=avaRsPorServico();
+    var AJ=avaInicioDist(), desloc=0, antes=[], movRs=0, movMeses=0, pend={};
     // meses do cronograma, mais os do orçamento, pra poder comparar as duas curvas no mesmo eixo
     /* O mês de cada semana sai de mondayOf, que é o calendário do cronograma — o mesmo do
      * relatório do Tempo-Caminho. Com calWeekDate, cada paralisação jogava uma semana de
      * produção pro mês anterior e as duas exportações davam números diferentes. */
     var mesSet={}, mesDaSem=[], monsAva=mondaysDoPlano(tw);
+    if(AJ&&AJ.modo==='posterga'){
+      // a primeira semana com produção, de qualquer serviço, é a que vai cair na data
+      var fw=0;
+      for(var w0=1;w0<=tw&&!fw;w0++)for(var s0=0;s0<SERV.length;s0++){ if(((wq.M[s0]||[])[w0]||0)>0){ fw=w0; break; } }
+      var d0=fw?(monsAva[fw]||calWeekDate(fw)):null;
+      if(d0&&d0<AJ.data)desloc=Math.round((AJ.data-d0)/86400000);
+    }
     for(var w=1;w<=tw;w++){
-      var k=orcMesKey(monsAva[w]||calWeekDate(w));
+      var dw=monsAva[w]||calWeekDate(w);
+      if(desloc){ dw=new Date(dw.getTime()); dw.setDate(dw.getDate()+desloc); }
+      var k=orcMesKey(dw);
+      if(AJ&&AJ.modo!=='posterga'&&dw<AJ.data){ antes[w]=true; k=AJ.mes; }
       mesDaSem[w]=k; mesSet[k]=1;
     }
     var O=orcAtual();
@@ -26271,13 +26315,45 @@
     if(H){
       H.meses.forEach(function(m){ if(idx[m]==null){ idx[m]=meses.length; meses.push(m); } });
       meses.sort(); N=meses.length; idx={}; meses.forEach(function(k,i){ idx[k]=i; });
+      /* O histórico é mensal: o início vale pelo MÊS da data. */
+      var hDesl=0;
+      if(AJ){
+        if(AJ.modo==='posterga'){
+          var prim=null;
+          H.meses.slice().sort().forEach(function(m){
+            if(prim)return;
+            if(SERV.some(function(sv){ return orcNum(H.prev[sv.id+'::'+m])>0; }))prim=m;
+          });
+          if(prim&&prim<AJ.mes){ var a0=+prim.slice(0,4), m0=+prim.slice(5,7), a1=+AJ.mes.slice(0,4), m1=+AJ.mes.slice(5,7); hDesl=(a1-a0)*12+(m1-m0); }
+        }
+        var novos=[];
+        H.meses.forEach(function(m){ novos.push(hDesl?avaMesSoma(m,hDesl):(m<AJ.mes?AJ.mes:m)); });
+        novos.forEach(function(m){ if(idx[m]==null){ idx[m]=meses.length; meses.push(m); } });
+        meses.sort(); N=meses.length; idx={}; meses.forEach(function(k,i){ idx[k]=i; });
+        movMeses=hDesl;
+      }
       SERV.forEach(function(sv,si){
-        var porMes=[], tot=0;
+        var porMes=[], tot=0, saldoH=0;
         for(var i=0;i<N;i++)porMes.push(0);
         H.meses.forEach(function(m){
           var val=orcNum(H.prev[sv.id+'::'+m]); if(!val)return;
-          porMes[idx[m]]+=val; tot+=val;
+          var alvo=m;
+          if(AJ){
+            if(hDesl)alvo=avaMesSoma(m,hDesl);
+            else if(m<AJ.mes){
+              if(AJ.modo==='distribui'){ saldoH+=val; tot+=val; return; }
+              alvo=AJ.mes;
+            }
+            if(!hDesl&&m<AJ.mes)movRs+=val;
+          }
+          porMes[idx[alvo]]+=val; tot+=val;
         });
+        if(saldoH>0){
+          movRs+=saldoH;
+          var restH=0; porMes.forEach(function(v){ restH+=v; });
+          if(restH>0)porMes=porMes.map(function(v){ return v+saldoH*v/restH; });
+          else{ porMes[idx[AJ.mes]]+=saldoH; pend[sv.id]=true; }
+        }
         if(!(tot>0))return;
         var pctH=porMes.map(function(r){ return tot>0?r/tot:0; });
         linhas.push({si:si,sv:sv,un:sv.u||'',qtd:porMes.map(function(){ return 0; }),tot:0,
@@ -26285,20 +26361,45 @@
       });
     }else{
     SERV.forEach(function(sv,si){
-      var serie=wq.M[si]||[], porMes=[], tot=0;
+      var serie=wq.M[si]||[], porMes=[], tot=0, saldo=0, antesQ=0;
       for(var i=0;i<N;i++)porMes.push(0);
       for(var w2=1;w2<=tw;w2++){
         var q=serie[w2]||0; if(!q)continue;
+        if(antes[w2]){
+          antesQ+=q;
+          if(AJ.modo==='distribui'){ saldo+=q; tot+=q; continue; }
+        }
         porMes[idx[mesDaSem[w2]]]+=q; tot+=q;
+      }
+      if(saldo>0){
+        // proporcional ao que o próprio serviço já tem em cada mês daqui pra frente
+        var rest=0; porMes.forEach(function(v){ rest+=v; });
+        if(rest>0)porMes=porMes.map(function(v){ return v+saldo*v/rest; });
+        else{ porMes[idx[AJ.mes]]+=saldo; pend[sv.id]=true; }
       }
       if(!(tot>0))return;
       var valor=V.rs[sv.id]||0;
+      if(antesQ>0)movRs+=valor*antesQ/tot;
       var pct=porMes.map(function(q){ return tot>0?q/tot:0; });
       linhas.push({si:si,sv:sv,un:sv.u||'',qtd:porMes,tot:tot,valor:valor,
         pct:pct,rs:pct.map(function(f){ return f*valor; })});
     });
     }
 
+    /* Serviço que o cronograma punha INTEIRO antes do início não tem curva própria daqui pra
+     * frente: o saldo dele segue a curva da obra (R$ dos outros serviços em cada mês). */
+    if(Object.keys(pend).length){
+      var curva=[], sc=0;
+      for(var ic=0;ic<N;ic++)curva.push(0);
+      linhas.forEach(function(L){ if(!pend[L.sv.id])L.rs.forEach(function(v,i){ curva[i]+=v; }); });
+      curva.forEach(function(v){ sc+=v; });
+      if(sc>0)linhas.forEach(function(L){
+        if(!pend[L.sv.id])return;
+        L.pct=curva.map(function(v){ return v/sc; });
+        if(!L.doHistorico)L.qtd=L.pct.map(function(f){ return f*L.tot; });
+        L.rs=L.pct.map(function(f){ return f*L.valor; });
+      });
+    }
     var totRs=[], somaRs=0;
     for(var i2=0;i2<N;i2++)totRs.push(0);
     linhas.forEach(function(L){ somaRs+=L.valor; L.rs.forEach(function(v,i){ totRs[i]+=v; }); });
@@ -26311,7 +26412,25 @@
     });
     var accRs=[], accCota=[], a1=0, a2=0;
     for(var i4=0;i4<N;i4++){ a1+=totRs[i4]; accRs.push(a1); a2+=cotaMes[i4]; accCota.push(a2); }
+    /* Meses do cronograma que ficaram vazios ANTES do início (sobram do eixo do plano e não
+     * têm COTA da planilha) saem do eixo: mostrar coluna zerada ali só confunde. */
+    if(AJ){
+      var tira={};
+      meses.forEach(function(k,i){
+        if(k>=AJ.mes)return;
+        if(totRs[i]>0||cotaMes[i]>0)return;
+        if(linhas.some(function(L){ return (L.qtd[i]||0)>0; }))return;
+        tira[i]=true;
+      });
+      if(Object.keys(tira).length){
+        var fica=function(a){ return a.filter(function(v,i){ return !tira[i]; }); };
+        meses=fica(meses); totRs=fica(totRs); cotaMes=fica(cotaMes); accRs=fica(accRs); accCota=fica(accCota);
+        linhas.forEach(function(L){ L.qtd=fica(L.qtd); L.pct=fica(L.pct); L.rs=fica(L.rs); });
+        N=meses.length;
+      }
+    }
     return {meses:meses,N:N,linhas:linhas,totRs:totRs,somaRs:somaRs,doHistorico:!!H,
+      ajuste:AJ?{iso:AJ.iso,modo:AJ.modo,mes:AJ.mes,dias:desloc,meses:movMeses,movRs:movRs}:null,
       accRs:accRs,cotaMes:cotaMes,accCota:accCota,semVinc:V.semVinc,
       semValor:linhas.filter(function(L){ return !(L.valor>0); }).length};
   }
@@ -27053,6 +27172,46 @@
     avaComboSVG(el,linhas,barras,D.meses,{W:980,H:320,
       fmt:pct?function(v){ return fmtDec(v,1)+'%'; }:function(v){ return fmtMoedaCurta(v).replace('R$ ',''); }});
   }
+  function avaIniCardHTML(X){
+    var O=orcAtual(), c=(O.cfg&&O.cfg.inicioDist)||{}, AJ=X.ajuste;
+    var modo=c.modo||'posterga';
+    var ops=AVA_INI_MODOS.map(function(o){ return '<option value="'+o[0]+'"'+(modo===o[0]?' selected':'')+'>'+o[1]+'</option>'; }).join('');
+    var efeito='';
+    if(AJ){
+      if(AJ.modo==='posterga'){
+        if(AJ.dias>0)efeito='O cronograma foi empurrado <b>'+AJ.dias+' dias</b> — tudo anda junto, e a distribuição termina mais tarde.';
+        else if(AJ.meses>0)efeito='A distribuição foi empurrada <b>'+AJ.meses+(AJ.meses===1?' mês':' meses')+'</b>.';
+        else efeito='Nada a postergar: o cronograma já começa nesta data ou depois.';
+      }else if(AJ.movRs>0){
+        efeito='<b>'+fmtMoeda(AJ.movRs)+'</b> que o cronograma punha antes de '+escAttr(AJ.iso.split('-').reverse().join('/'))+
+          (AJ.modo==='agrupa'?' entraram em <b>'+orcMesLabel(AJ.mes)+'</b>.':' foram espalhados pelos meses seguintes de cada serviço, no formato da curva dele.');
+      }else efeito='Nada a mover: o cronograma não tem produção antes desta data.';
+      if(X.doHistorico)efeito+=' <span class="note">Com o histórico ligado, o início vale pelo mês.</span>';
+    }
+    return '<div class="card" style="margin-bottom:12px;'+(AJ?'border-color:var(--accent)':'')+'">'+
+      '<div style="display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap">'+
+        '<div class="field" style="margin:0"><label>Início da distribuição</label>'+
+          '<input class="inp" type="date" id="avaIniData" value="'+escAttr(c.data||'')+'" style="width:160px"></div>'+
+        '<div class="field" style="margin:0;flex:1;min-width:260px"><label>O que o cronograma tem antes dessa data</label>'+
+          '<select class="inp" id="avaIniModo"'+(c.data?'':' disabled')+'>'+ops+'</select></div>'+
+        (c.data?'<button class="btn" id="avaIniLimpa" style="padding:6px 12px">Limpar</button>':'')+
+      '</div>'+
+      '<div class="note" style="margin-top:8px">'+(AJ?efeito:
+        'Em branco, a distribuição segue o cronograma do jeito que ele está. Use quando a obra começa no fim de um mês e a produção só vai ser medida no seguinte.')+
+      ' Mexe só na distribuição (tela, relatório e Excel) — o cronograma do Tempo-Caminho, o avanço e a COTA da planilha não mudam. Grava com <b>Salvar</b>.</div></div>';
+  }
+  function avaIniWire(){
+    var d=document.getElementById('avaIniData'), m=document.getElementById('avaIniModo'), l=document.getElementById('avaIniLimpa');
+    var grava=function(data,modo){
+      if(orcSoLeitura())return;
+      var O=orcAtual(); O.cfg=O.cfg||{};
+      if(data)O.cfg.inicioDist={data:data,modo:modo||'posterga'}; else delete O.cfg.inicioDist;
+      orcSujo(); go('ac-ava');
+    };
+    if(d)d.addEventListener('change',function(){ grava(d.value,m?m.value:'posterga'); });
+    if(m)m.addEventListener('change',function(){ if(d&&d.value)grava(d.value,m.value); });
+    if(l)l.addEventListener('click',function(){ grava('',''); });
+  }
   function avaDistHTML(){
     var X=avaDistribuicao();
     if(!X||!X.linhas.length)
@@ -27079,7 +27238,7 @@
       var d=X.accRs[iD]-X.accCota[iD];
       if(Math.abs(d)>Math.abs(maxDif)){ maxDif=d; mesDif=X.meses[iD]; }
     }
-    var kpis='<div class="kpis" style="margin-bottom:12px">'+
+    var kpis=avaIniCardHTML(X)+'<div class="kpis" style="margin-bottom:12px">'+
       kpi('info','Serviços no cronograma',totQtdSvc+'',X.semValor?(X.semValor+' sem valor no orçamento'):'todos com valor')+
       kpi('accent','Valor distribuído',fmtMoedaCurta(X.somaRs),X.semVinc>0?(fmtMoedaCurta(X.semVinc)+' do orçamento sem vínculo'):'orçamento todo vinculado')+
       kpi('warn','Pico mensal',fmtMoedaCurta(pico),mesPico?orcMesLabel(mesPico):'—')+
@@ -27344,6 +27503,7 @@
       ['Valor distribuído pelo cronograma',fmtMoeda(X.somaRs)]
     ];
     if(X.semVinc>0)info.push(['Orçamento sem serviço vinculado',fmtMoeda(X.semVinc)]);
+    if(X.ajuste)info.push(['Início da distribuição',avaIniTexto(X.ajuste)]);
     if(secs.some(function(s){ return s.eixo==='item'; }))info.push(['EAP do orçamento',nivTxt]);
     var fL=filtroLotesTexto(); if(fL)info.push(['Filtro de lotes',fL+' — a quantidade sai só desses lotes']);
     return {secs:secs,info:info,N:N};
@@ -27997,6 +28157,7 @@
     if(x)x.addEventListener('click',function(){ comCarga(exportAvaExcel); });
     var dRel=document.getElementById('avaDistRel');
     if(dRel)dRel.addEventListener('click',avaRelDialogo);
+    avaIniWire();
     document.querySelectorAll('[data-avacusto]').forEach(function(inp){
       inp.addEventListener('change',function(){
         if(orcSoLeitura())return;
