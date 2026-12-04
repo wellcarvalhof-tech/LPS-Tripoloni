@@ -30004,6 +30004,12 @@
       back.innerHTML='<div class="segmenu-panel card" style="max-width:560px">'+
         '<div class="eyebrow" style="margin-bottom:2px">'+escAttr(titulo)+'</div>'+
         '<div class="note" style="margin-bottom:12px">'+explica+'</div>'+
+        (opc.modos?('<div class="eyebrow" style="margin-bottom:6px">'+escAttr(opc.perguntaModo||'Como importar?')+'</div>'+
+          opc.modos.map(function(m,i){
+            return '<label style="display:flex;gap:10px;align-items:flex-start;padding:8px 10px;border:1px solid var(--line);border-radius:6px;margin-bottom:6px;cursor:pointer">'+
+              '<input type="radio" name="impModo" data-impmodo="'+escAttr(m.v)+'"'+(i===0?' checked':'')+' style="margin-top:3px">'+
+              '<span><b style="font-size:13px">'+escAttr(m.rot)+'</b><br><span style="font-size:11.5px;color:var(--muted)">'+m.sub+'</span></span></label>';
+          }).join('')+'<div style="height:6px"></div>'):'')+
         '<div class="eyebrow" style="margin-bottom:6px">'+escAttr(opc.pergunta||'Para onde vão os dados?')+'</div>'+
         obraHTML+itens.join('')+
         (opc.nota===''?'':('<div class="note" style="margin:8px 0 0">'+(opc.nota||'Lote novo e pacote contratual são da obra e entram nela de qualquer jeito — os cenários enxergam os mesmos lotes. O que muda por destino é o <b>saldo</b> (e o calendário, quando a planilha traz).')+'</div>'))+
@@ -30017,6 +30023,7 @@
       back.querySelector('#impDestCancel').addEventListener('click',function(){ fecha(null); });
       back.querySelector('#impDestOk').addEventListener('click',function(){
         var dest={obra:false,cenarios:[]};
+        var rm=back.querySelector('[data-impmodo]:checked'); if(rm)dest.modo=rm.getAttribute('data-impmodo');
         back.querySelectorAll('[data-impdest]').forEach(function(cb){
           if(!cb.checked)return;
           var id=cb.getAttribute('data-impdest');
@@ -30111,7 +30118,29 @@
     var ordDe=function(row){ if(iOrdem<0||!row)return null; var n=parseInt(row[iOrdem],10); return (n>=1)?n:null; };
     var nomeDaLinha=function(row){ return (row&&row[0]!=null)?String(row[0]).trim():''; };
     var nLotesAntes=LOTS.length, porOrdem=false, renomeados=0;
-    if(iOrdem>=0&&nLotesAntes){
+    var modo=dest.modo||'';   // 'sobrepor' | 'complementar' | '' (atualiza o que vier, como sempre foi)
+    /* Sobrepor zera o que não está na planilha: avisa ANTES de mexer em qualquer coisa, com a
+     * conta de lotes e serviços que vão ficar sem quantidade. */
+    if(modo==='sobrepor'&&nLotesAntes){
+      // quantas linhas de cada nome a planilha tem: o 2º "91" da obra só está nela se a planilha tiver dois "91"
+      var nomesPl={}; for(var jn=1;jn<lotAoa.length;jn++){ var nn=nomeDaLinha(lotAoa[jn]); if(nn){ var kk=nn.toLowerCase(); nomesPl[kk]=(nomesPl[kk]||0)+1; } }
+      var vistoObra={};
+      var lotesFora=LOTS.filter(function(l,li){
+        var kk=String(l).trim().toLowerCase(); vistoObra[kk]=(vistoObra[kk]||0)+1;
+        return vistoObra[kk]>(nomesPl[kk]||0)&&(QTY[li]||[]).some(function(v){ return +v>0; });
+      });
+      var colsSi={}; colServ.forEach(function(x){ colsSi[x.si]=1; });
+      var servFora=SERV.filter(function(sv,si){ return !colsSi[si]&&LOTS.some(function(_,li){ return +((QTY[li]||[])[si])>0; }); });
+      if(lotesFora.length||servFora.length){
+        var NLs=String.fromCharCode(10);
+        if(!confirm('Sobrepor: a planilha passa a ser o saldo inteiro.'+NLs+NLs+
+          (lotesFora.length?(lotesFora.length+' lote(s) com quantidade hoje não aparecem na planilha (pelo nome): '+lotesFora.slice(0,8).join(', ')+(lotesFora.length>8?'…':'')+NLs):'')+
+          (servFora.length?(servFora.length+' serviço(s) com quantidade hoje não têm coluna na planilha: '+servFora.slice(0,8).map(function(x){ return x.n; }).join(', ')+(servFora.length>8?'…':'')+NLs):'')+
+          NLs+'As quantidades deles vão ficar ZERADAS (os lotes não são apagados). Continuar?'))
+          return {cancelado:true,createdLot:0,qtyCount:0,semServico:[],naoNumero:0};
+      }
+    }
+    if(iOrdem>=0&&nLotesAntes&&modo!=='complementar'){
       var difs=[];
       for(var jo=1;jo<lotAoa.length;jo++){
         var ro=lotAoa[jo], oo=ordDe(ro); if(oo==null||oo>nLotesAntes)continue;
@@ -30199,6 +30228,7 @@
         var prow=rows[pk];
         var pli=liDaLinha[pk]; if(pli==null)continue;
         var pval=prow[iPacote]!=null?String(prow[iPacote]).trim():'';
+        if(modo==='complementar'&&(String(LOTE_PACOTE[pli]||'').trim()||!pval))continue;   // só preenche pacote em branco
         if((LOTE_PACOTE[pli]||'')!==pval){
           await sbUpdateLote(window._LOTIDS[pli],{pacote_contratual:pval||null});
           LOTE_PACOTE[pli]=pval;
@@ -30240,11 +30270,29 @@
     }
     var pendentes=ordem.map(function(ch){ return porChave[ch]; });
     var erro='';
+    /* Complementar: na obra só entra lote × serviço que hoje está vazio (ou zero).
+     * Sobrepor: o que tem quantidade hoje e não veio na planilha vai a zero. */
+    var idxLoteQ={}; (window._LOTIDS||[]).forEach(function(id,i){ idxLoteQ[id]=i; });
+    var idxServQ={}; SERV.forEach(function(sv,i){ idxServQ[sv.id]=i; });
+    var qAtual=function(p){ var li=idxLoteQ[p.loteId], si=idxServQ[p.servicoId]; return (li==null||si==null)?0:(+((QTY[li]||[])[si])||0); };
+    var listaObra=pendentes, mantidas=0, zerar=[];
+    if(modo==='complementar'){
+      listaObra=pendentes.filter(function(p){ if(qAtual(p)>0){ mantidas++; return false; } return true; });
+    } else if(modo==='sobrepor'){
+      LOTS.forEach(function(_,li){
+        SERV.forEach(function(sv,si){
+          if(!(+((QTY[li]||[])[si])>0))return;
+          var ch=window._LOTIDS[li]+'::'+sv.id;
+          if(!porChave[ch])zerar.push({loteId:window._LOTIDS[li],servicoId:sv.id,quantidade:0,unidade:sv.u,nomeServ:sv.n});
+        });
+      });
+      listaObra=pendentes.concat(zerar);
+    }
     /* O saldo da obra ANTES de gravar: é a base de um cenário que ainda não tem saldo próprio
      * (lia o da obra). Aqui o QTY em memória é o da obra — importDestinoAntes garante isso. */
     var qObra=dest.cenarios.length?captureQuantidades():null;
     if(dest.obra){
-      try{ await sbUpsertQuantidades(selectedObra.id,pendentes); qtyCount=pendentes.length; }
+      try{ await sbUpsertQuantidades(selectedObra.id,listaObra); qtyCount=listaObra.length-zerar.length; }
       catch(e){ erro=(e&&e.message)||String(e); }
       await sbLoadCadastro(selectedObra.id);
     }
@@ -30256,8 +30304,10 @@
      * obra não existe no cenário, o serviço é procurado pelo NOME entre os dele. O que nem pelo
      * nome existe no cenário é avisado: aquele saldo só vale na obra. */
     var cenSemServ={};
+    var mantidasCen=0, zeradasCen=0;
     var aplicaEm=function(snap,rotulo){
       var q=snap.quantidades?snap.quantidades:JSON.parse(JSON.stringify(qObra||{}));
+      if(modo==='sobrepor'){ Object.keys(q).forEach(function(k){ if(+q[k]>0)zeradasCen++; }); q={}; }
       var lista=(snap.servicos&&snap.servicos.length)?snap.servicos:null, idSnap={}, porNome={};
       if(lista)lista.forEach(function(x){ idSnap[x.id]=1; porNome[chaveNomeServ(x.nome)]=x.id; });
       var nomeDe={}; SERV.forEach(function(sv){ nomeDe[sv.id]=sv.n; });
@@ -30268,6 +30318,7 @@
           if(alt)sid=alt;
           else if(rotulo){ (cenSemServ[rotulo]||(cenSemServ[rotulo]={}))[nomeDe[sid]||p.nomeServ||sid]=1; }
         }
+        if(modo==='complementar'&&+q[p.loteId+'::'+sid]>0){ if(rotulo)mantidasCen++; return; }
         q[p.loteId+'::'+sid]=p.quantidade;
       });
       snap.quantidades=q;
@@ -30280,7 +30331,7 @@
       }
       catch(e){ cenErro.push(destinoTexto({obra:false,cenarios:[dest.cenarios[dc]]})+': '+((e&&e.message)||e)); }
     }
-    if(cenOk.length&&!dest.obra)qtyCount=pendentes.length;
+    if(cenOk.length&&!dest.obra)qtyCount=pendentes.length-(dest.cenarios.length===1?mantidasCen:0);
     // o cenário aberto no editor volta com o saldo novo, sem perder o que não tinha sido salvo
     if(destinoInclueTela(dest)&&cenErro.length===0)aplicaEm(dest.telaAtiva);
     // Confere o que REALMENTE ficou gravado. Sem isso, uma escrita recusada pelo banco (RLS,
@@ -30289,7 +30340,7 @@
     if(!erro&&dest.obra){
       var idxLote={}; (window._LOTIDS||[]).forEach(function(id,i){ idxLote[id]=i; });
       var idxServ={}; SERV.forEach(function(sv,i){ idxServ[sv.id]=i; });
-      pendentes.forEach(function(q){
+      listaObra.forEach(function(q){
         var li=idxLote[q.loteId], si=idxServ[q.servicoId];
         if(li==null||si==null)return;
         if(Math.abs((+((QTY[li]||[])[si])||0)-(+q.quantidade||0))>0.005)naoPersistiu++;
@@ -30301,6 +30352,7 @@
     return {createdLot:createdLot,renomeados:renomeados,porOrdem:porOrdem,qtyCount:qtyCount,semServico:Object.keys(unicos),cenSemServ:cenSemServL,
             naoNumero:naoNumero,semLote:Object.keys(unicosL),erro:erro,
             enviadas:pendentes.length,naoPersistiu:naoPersistiu,cenOk:cenOk,cenErro:cenErro,
+            mantidas:(dest.obra?mantidas:mantidasCen),zeradas:(dest.obra?zerar.length:0),
             dupCelulas:dupCelulas,lotesRepetidos:Object.keys(lotesRepetidos),lotesRepDet:lotesRepetidos,servRepetidos:Object.keys(servRepetidos)};
   }
   /** Explica por que uma importação de lotes trouxe menos quantidade do que o esperado. Sem isso
@@ -30531,15 +30583,24 @@
     var wsLot=wb.Sheets['Lotes'];
     if(!wsLot){alert('Essa planilha não tem uma aba "Lotes". Gere um modelo com "Exportar dados".');return;}
     var dest=await escolheDestinoImport('Importar lotes e quantidades',
-      'Só os lotes e as quantidades — serviços, calendário e ajustes manuais não são tocados. As quantidades casam pelo nome dos serviços já cadastrados; lotes com o mesmo nome são atualizados, nomes novos criam lotes novos.');
+      'Só os lotes e as quantidades — serviços, calendário e ajustes manuais não são tocados. As quantidades casam pelo nome dos serviços já cadastrados; nomes de lote novos criam lotes novos.',
+      {modos:[
+        {v:'sobrepor',rot:'Sobrepor — a planilha substitui tudo',
+         sub:'O saldo passa a ser exatamente o da planilha: o que ela traz entra por cima do que existe, e lote × serviço que tem quantidade hoje mas não está na planilha (célula vazia, lote ou serviço fora dela) fica <b>zerado</b>. Lote renomeado na planilha pode ser renomeado pela coluna Ordem. Nenhum lote é apagado.'},
+        {v:'complementar',rot:'Complementar — só o que falta',
+         sub:'Entra só o que ainda não existe: lotes novos e quantidades de lote × serviço que hoje estão vazias (ou zero). Quantidade que já existe <b>não muda</b>, nenhum lote é renomeado e o pacote só é preenchido onde está em branco.'}
+      ]});
     if(!dest)return;
     var r;
     await importDestinoAntes(dest);
     try{ r=await importLotesSection(wsLot,dest); }
     finally{ importDestinoDepois(dest); }
     go(current);
+    if(r&&r.cancelado){ toast('Importação cancelada — nada foi gravado.'); return; }
     var aviso=avisoQuantidades(r);
-    var resumoL='Importado em '+destinoTexto(dest)+': '+r.createdLot+' lote(s) novo(s), '+(r.renomeados?(r.renomeados+' renomeado(s) pela ordem, '):'')+r.qtyCount+' quantidade(s).';
+    var resumoL='Importado em '+destinoTexto(dest)+(dest.modo==='complementar'?' (complementando)':(dest.modo==='sobrepor'?' (sobrepondo)':''))+': '+
+      r.createdLot+' lote(s) novo(s), '+(r.renomeados?(r.renomeados+' renomeado(s) pela ordem, '):'')+r.qtyCount+' quantidade(s)'+
+      (r.mantidas?(', '+r.mantidas+' já existente(s) mantida(s)'):'')+(r.zeradas?(', '+r.zeradas+' zerada(s) por não estar(em) na planilha'):'')+'.';
     if(aviso)alert(resumoL+aviso); else toast(resumoL);
   }
 
