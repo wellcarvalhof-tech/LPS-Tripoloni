@@ -36756,7 +36756,7 @@
           recs.push({n:rc.n,k:chaveNomeServ(rc.n),tipo:rc.tipo==='equipamento'?'equipamento':'funcao',
             classe:resClasse(rc)||'',cat:(rc.cat||'').trim(),prev:pv,real:rv,terc:tv});
         });
-        r.hist2={datas:datasH,recs:recs};
+        r.hist2={datas:datasH,recs:gerJuntaRecs(recs)};
         var pico=function(tipo){ var m=0; datasH.forEach(function(_,i){ var t=0; recs.forEach(function(x){ if(x.tipo===tipo)t+=x.prev[i]||0; }); m=Math.max(m,t); }); return m; };
         r.picoMo=pico('funcao'); r.picoEq=pico('equipamento');
       }catch(e){ r.histErro=(e&&e.message)||String(e); }
@@ -37754,6 +37754,7 @@
     try{
       r.hist2Lps=r.hist2||null;
       r.hist2=gerHimpHist2(imp,r.hist2);
+      r.hist2.recs=gerJuntaRecs(r.hist2.recs);
       r.histFonte={arquivo:imp.arquivo||'',em:imp.em||''};
       delete r.histErro;
       var pico=function(tipo){ var m=0; r.hist2.datas.forEach(function(_,i){ var t=0; r.hist2.recs.forEach(function(x){ if(x.tipo===tipo)t+=x.prev[i]||0; }); m=Math.max(m,t); }); return m; };
@@ -37912,6 +37913,51 @@
     if(Object.prototype.hasOwnProperty.call(GINV.vinc,eqK))return GINV.vinc[eqK]||'';
     return ginvAuto(eqNome);
   }
+  /** Todas as famílias de um equipamento do painel: equipamento juntado (basculantes) soma as
+   *  famílias dele; o resto tem uma ou nenhuma. */
+  function ginvFamsDe(eqK,eqNome){
+    if(Object.prototype.hasOwnProperty.call(GINV.vinc,eqK))return GINV.vinc[eqK]?[GINV.vinc[eqK]]:[];
+    var J=gerJuntaPorK(eqK);
+    if(J){ var F=ginvFamilias(); return J.fams.filter(function(f){ return !!F[f]; }); }
+    var a=ginvAuto(eqNome); return a?[a]:[];
+  }
+  /* ---------- Equipamentos que o painel junta ----------
+   * Caminhão basculante, basculante de minério e basculante noturno fazem o mesmo serviço e
+   * se substituem na obra — no painel são UM equipamento, e a régua soma as famílias CB e CBM
+   * do inventário. Vale só para o painel gerencial: cada obra continua com os seus recursos.
+   * Basculante roll on/roll off (CBR) e de passageiro (CBP) são outra coisa e ficam de fora. */
+  var GER_JUNTA=[
+    {k:'__junta_basculante',n:'CB - CAMINHÃO BASCULANTE (inclui minério e noturno)',cat:'CAMINHAO',fams:['CB','CBM'],
+     casa:function(nome){
+       var p=ginvSepara(nome), c=ginvN(p.cod), n=ginvN(nome), sn=ginvN(p.nome);
+       if(c==='CB'||c==='CBM')return true;
+       if(c&&c!=='CB'&&c!=='CBM')return false;
+       if(!/BASCULANTE/.test(n)||/ROLL|PASSAGEIRO/.test(n))return false;
+       return /NOTURNO|MINERIO/.test(n)||/^CAMINHAO BASCULANTE$/.test(sn)||/^BASCULANTE$/.test(sn);
+     }}
+  ];
+  function gerJuntaPorK(k){ var a=null; GER_JUNTA.forEach(function(j){ if(j.k===k)a=j; }); return a; }
+  function gerJuntaDe(x){ if(!x||x.tipo!=='equipamento')return null; var a=null; GER_JUNTA.forEach(function(j){ if(!a&&j.casa(x.n))a=j; }); return a; }
+  /** Junta, nos recursos do histograma do painel, os equipamentos de GER_JUNTA: soma previsto,
+   *  realizado e terceiro semana a semana num registro só. */
+  function gerJuntaRecs(recs){
+    var out=[], por={};
+    (recs||[]).forEach(function(x){
+      var j=gerJuntaDe(x);
+      if(!j){ out.push(x); return; }
+      var g=por[j.k];
+      if(!g){
+        g=por[j.k]={n:j.n,k:j.k,tipo:'equipamento',classe:'',cat:j.cat,prev:[],real:[],terc:[],juntou:[]};
+        out.push(g);
+      }
+      g.juntou.push(x.n);
+      ['prev','real','terc'].forEach(function(c){
+        (x[c]||[]).forEach(function(v,i){ g[c][i]=Math.round(((g[c][i]||0)+(+v||0))*100)/100; });
+      });
+    });
+    out.forEach(function(g){ if(g.juntou)['prev','real','terc'].forEach(function(c){ for(var i=0;i<g[c].length;i++)if(g[c][i]==null)g[c][i]=0; }); });
+    return out;
+  }
   /** Equipamentos que aparecem no histograma das obras selecionadas: {k: {n, cat}}. */
   function ginvEquipDasObras(rs){
     var E={};
@@ -37929,8 +37975,8 @@
     rs.forEach(function(r){ ((r.hist2&&r.hist2.recs)||[]).forEach(function(x){
       if(x.tipo!=='equipamento'||!gerHfPassa(x)||eqs.indexOf(x.k)>=0)return;
       eqs.push(x.k);
-      var f=ginvFamDe(x.k,x.n);
-      if(f)fams[f]=1; else sem.push(x.n);
+      var fs=ginvFamsDe(x.k,x.n);
+      if(fs.length)fs.forEach(function(f){ fams[f]=1; }); else sem.push(x.n);
     }); });
     var rot=GER.hf.equip
       ? ((gerHfOpcoes(rs).eqp[GER.hf.equip])||GER.hf.equip)
@@ -37973,6 +38019,7 @@
       '<span style="margin-left:auto;display:flex;gap:6px;flex-wrap:wrap">'+
         '<button class="btn" id="ginvImportar" style="padding:4px 11px;font-size:12px" title="Planilha do setor de equipamentos: uma linha por prefixo, com OBRA, PREFIXO, CATEGORIA, FAMÍLIA e SITUAÇÃO">↥ Importar inventário</button>'+
         (GINV.itens?('<button class="btn" id="ginvVinc" style="padding:4px 11px;font-size:12px" title="Qual família do inventário corresponde a cada equipamento do histograma">⇄ Vínculos</button>'+
+          '<button class="btn" id="ginvPad" style="padding:4px 11px;font-size:12px" title="Corrige a categoria (e, se quiser, o nome) dos equipamentos de cada obra pelo inventário">⚙ Padronizar obras</button>'+
           '<button class="btn" id="ginvXls" style="padding:4px 11px;font-size:12px">⤓ Excel</button>'):'')+
       '</span></div>';
     if(GINV.carregando&&!GINV.itens)return '<div class="card" style="margin-top:12px">'+cab+'<div class="note">Carregando o inventário…</div></div>';
@@ -38139,16 +38186,17 @@
     var famOrd=Object.keys(F).sort(function(a,b){ return String(F[a].nome).localeCompare(String(F[b].nome),'pt-BR'); });
     var rotF=function(f){ return (f.cod!==f.nome?(f.cod+' - '):'')+f.nome+' ('+f.n+')'; };
     var linhas=eqs.map(function(e){
-      var auto=ginvAuto(e.n), man=Object.prototype.hasOwnProperty.call(GINV.vinc,e.k), val=man?(GINV.vinc[e.k]||'__nenhum'):'__auto';
-      var ops='<option value="__auto"'+(val==='__auto'?' selected':'')+'>Automático: '+escAttr(auto?rotF(F[auto]):'nenhuma família')+'</option>'+
+      var J=gerJuntaPorK(e.k), auto=J?'':ginvAuto(e.n), man=Object.prototype.hasOwnProperty.call(GINV.vinc,e.k), val=man?(GINV.vinc[e.k]||'__nenhum'):'__auto';
+      var autoTxt=J?J.fams.filter(function(f){ return !!F[f]; }).map(function(f){ return rotF(F[f]); }).join(' + '):(auto?rotF(F[auto]):'');
+      var ops='<option value="__auto"'+(val==='__auto'?' selected':'')+'>Automático: '+escAttr(autoTxt||'nenhuma família')+'</option>'+
         '<option value="__nenhum"'+(val==='__nenhum'?' selected':'')+'>— nenhuma (fica sem régua)</option>'+
         famOrd.map(function(k){ return '<option value="'+escAttr(k)+'"'+(val===k?' selected':'')+'>'+escAttr(rotF(F[k]))+'</option>'; }).join('');
-      var fam=man?(GINV.vinc[e.k]||''):auto;
+      var nIt=0; ginvFamsDe(e.k,e.n).forEach(function(f){ if(F[f])nIt+=F[f].n; });
       return '<tr><td class="note" style="white-space:nowrap">'+escAttr(e.cat||'(sem grupo)')+'</td><td>'+escAttr(e.n)+'</td>'+
         '<td><select class="esel" data-ginvvinc="'+escAttr(e.k)+'" style="max-width:340px">'+ops+'</select></td>'+
-        '<td class="r mono">'+(fam&&F[fam]?fmtBR(F[fam].n):'<span style="color:var(--warn)">—</span>')+'</td></tr>';
+        '<td class="r mono">'+(nIt?fmtBR(nIt):'<span style="color:var(--warn)">—</span>')+'</td></tr>';
     }).join('');
-    var semN=eqs.filter(function(e){ return !ginvFamDe(e.k,e.n); }).length;
+    var semN=eqs.filter(function(e){ return !ginvFamsDe(e.k,e.n).length; }).length;
     var back=document.createElement('div');
     back.className='segmenu-backdrop';
     back.innerHTML='<div class="segmenu-panel card" style="max-width:920px;width:94vw;max-height:88vh;display:flex;flex-direction:column">'+
@@ -38174,6 +38222,136 @@
       catch(e){ GINV.vinc=ant; alert('Não deu para salvar: '+((e&&e.message)||e)); b.disabled=false; b.textContent='Salvar vínculos'; }
     });
   }
+  /* ---------- Padronizar os equipamentos das obras pelo inventário ----------
+   * Cada obra foi cadastrando a categoria dos equipamentos do seu jeito ("Pesados",
+   * "Caminhões"…), e o filtro de grupo do painel junta pelo NOME da categoria — obra com nome
+   * diferente fica de fora do grupo. O modelo é o inventário: a categoria de cada equipamento é
+   * a da família dele no inventário (a mais frequente, quando a família aparece em mais de uma).
+   * Opcionalmente o nome também vira o da família ("ES - ESCAVADEIRA HIDRAULICA"), que é o que
+   * faz o mesmo equipamento casar entre as obras. Grava direto no cadastro de cada obra. */
+  function ginvCatPadrao(fk){
+    var c={}, m='', n=0;
+    (GINV.itens||[]).forEach(function(it){ if(ginvFamK(it[4])!==fk)return; var k=String(it[3]||'').trim(); if(!k||/^N[AÃ]O INFORMADO$/i.test(k))return; c[k]=(c[k]||0)+1; });
+    Object.keys(c).forEach(function(k){ if(c[k]>n){ n=c[k]; m=k; } });
+    return m;
+  }
+  function ginvNomePadrao(fk){ var f=ginvFamilias()[fk]; return f?((f.cod!==f.nome?(f.cod+' - '):'')+f.nome):''; }
+  function ginvPadronizarDialogo(){
+    var rs=gerProntas().filter(function(r){ return GER.raw[r.id]; }), F=ginvFamilias();
+    if(!rs.length){ alert('Nenhuma obra carregada. Selecione as obras e clique em Atualizar.'); return; }
+    var famOrd=Object.keys(F).sort(function(a,b){ return String(F[a].nome).localeCompare(String(F[b].nome),'pt-BR'); });
+    var linhas=[];
+    rs.forEach(function(r){
+      (GER.raw[r.id].rec||[]).forEach(function(rc){
+        if(rc.tipo!=='equipamento')return;
+        var k=chaveNomeServ(rc.nome), fk=ginvFamDe(k,rc.nome), J=null;
+        /* Basculante noturno não tem família própria no inventário: a categoria é a do
+         * basculante, mas o nome fica — ele é outro recurso na obra. */
+        if(!fk&&!Object.prototype.hasOwnProperty.call(GINV.vinc,k)){ J=gerJuntaDe({tipo:'equipamento',n:rc.nome}); if(J)fk=J.fams.filter(function(f){ return !!F[f]; })[0]||''; }
+        linhas.push({obra:r,rc:rc,k:k,fk:fk,semNome:!!(J&&fk)});
+      });
+    });
+    var calc=function(L){
+      L.cat=L.fk?ginvCatPadrao(L.fk):''; L.nome=L.fk?ginvNomePadrao(L.fk):'';
+      L.mudaCat=!!(L.cat&&String(L.rc.categoria||'').trim()!==L.cat);
+      L.mudaNome=!!(L.nome&&!L.semNome&&ginvN(L.rc.nome)!==ginvN(L.nome));
+    };
+    linhas.forEach(calc);
+    var porObra={};
+    rs.forEach(function(r){ porObra[r.id]={}; (GER.raw[r.id].rec||[]).forEach(function(rc){ porObra[r.id][ginvN(rc.nome)]=rc.id; }); });
+    var back=document.createElement('div');
+    back.className='segmenu-backdrop';
+    var desenha=function(){
+      var soDif=back.querySelector('#ginvPSoDif')?back.querySelector('#ginvPSoDif').checked:true;
+      var comNome=back.querySelector('#ginvPNome')?back.querySelector('#ginvPNome').checked:false;
+      var nCat=0, nNome=0, nSem=0, cats={};
+      linhas.forEach(function(L){ if(!L.fk)nSem++; if(L.mudaCat)nCat++; if(L.mudaNome)nNome++; });
+      rs.forEach(function(r){ cats[r.id]={}; (GER.raw[r.id].rec||[]).forEach(function(rc){ if(rc.tipo==='equipamento')cats[r.id][String(rc.categoria||'(sem categoria)').trim()]=1; }); });
+      var resumoObras=rs.map(function(r){
+        var ls=linhas.filter(function(L){ return L.obra===r; }), d=ls.filter(function(L){ return L.mudaCat; }).length;
+        return '<tr><td>'+escAttr(r.nome)+'</td><td class="r mono">'+ls.length+'</td><td class="r mono">'+(d?('<b style="color:var(--warn)">'+d+'</b>'):'0')+'</td>'+
+          '<td class="r mono">'+ls.filter(function(L){ return !L.fk; }).length+'</td><td class="note" style="white-space:normal">'+Object.keys(cats[r.id]).sort().map(escAttr).join(', ')+'</td></tr>';
+      }).join('');
+      var corpo=linhas.filter(function(L){ return !soDif||!L.fk||L.mudaCat||(comNome&&L.mudaNome); }).map(function(L){
+        var i=linhas.indexOf(L);
+        var ops='<option value="">— sem família (não muda)</option>'+famOrd.map(function(fk){ return '<option value="'+escAttr(fk)+'"'+(fk===L.fk?' selected':'')+'>'+escAttr(ginvNomePadrao(fk))+'</option>'; }).join('');
+        var marca=(L.mudaCat||(comNome&&L.mudaNome));
+        return '<tr><td><input type="checkbox" data-ginvpok="'+i+'"'+(marca?' checked':'')+(marca?'':' disabled')+'></td>'+
+          '<td class="note" style="white-space:nowrap">'+escAttr(L.obra.nome)+'</td><td>'+escAttr(L.rc.nome)+'</td>'+
+          '<td><select class="esel" data-ginvpfam="'+i+'" style="max-width:260px">'+ops+'</select></td>'+
+          '<td>'+escAttr(L.rc.categoria||'—')+'</td>'+
+          '<td>'+(L.cat?(L.mudaCat?'<b style="color:var(--good)">'+escAttr(L.cat)+'</b>':'<span class="note" style="margin:0">'+escAttr(L.cat)+'</span>'):'<span style="color:var(--warn)">—</span>')+'</td>'+
+          (comNome?('<td>'+(L.mudaNome?(porObra[L.obra.id][ginvN(L.nome)]&&porObra[L.obra.id][ginvN(L.nome)]!==L.rc.id
+            ?'<span style="color:var(--warn)" title="A obra já tem um recurso com este nome — o nome fica como está">já existe: '+escAttr(L.nome)+'</span>'
+            :'<b style="color:var(--good)">'+escAttr(L.nome)+'</b>'):'<span class="note" style="margin:0">igual</span>')+'</td>'):'')+'</tr>';
+      }).join('');
+      back.innerHTML='<div class="segmenu-panel card" style="max-width:1150px;width:96vw;max-height:90vh;display:flex;flex-direction:column">'+
+        '<div class="eyebrow" style="margin-bottom:2px">Padronizar equipamentos das obras pelo inventário</div>'+
+        '<div class="note" style="margin-bottom:8px">A categoria de cada equipamento passa a ser a da família dele no inventário. Equipamento sem família não muda — escolha a família na coluna própria. '+
+          'Grava no cadastro de cada obra (Histograma → Equipamentos). '+linhas.length+' equipamento(s) em '+rs.length+' obra(s): <b>'+nCat+'</b> com categoria diferente do inventário, <b>'+nSem+'</b> sem família.</div>'+
+        '<div class="tbl-wrap" style="max-height:170px;overflow:auto;margin-bottom:8px"><table class="edtbl" style="font-size:12px;min-width:0"><thead><tr><th>Obra</th><th class="r">Equip.</th><th class="r">Categoria a corrigir</th><th class="r">Sem família</th><th>Categorias usadas hoje</th></tr></thead><tbody>'+resumoObras+'</tbody></table></div>'+
+        '<div style="display:flex;gap:14px;flex-wrap:wrap;align-items:center;margin-bottom:6px">'+
+          '<label style="font-size:12px;display:flex;gap:5px;align-items:center"><input type="checkbox" id="ginvPSoDif"'+(soDif?' checked':'')+'>Só o que muda ou está sem família</label>'+
+          '<label style="font-size:12px;display:flex;gap:5px;align-items:center"><input type="checkbox" id="ginvPNome"'+(comNome?' checked':'')+'>Padronizar também o nome (código e nome da família)</label></div>'+
+        '<div class="tbl-wrap" style="overflow:auto;flex:1"><table class="edtbl" style="font-size:12px;min-width:0"><thead><tr><th></th><th>Obra</th><th>Equipamento</th><th>Família no inventário</th><th>Categoria hoje</th><th>Categoria do inventário</th>'+(comNome?'<th>Nome padronizado</th>':'')+'</tr></thead><tbody>'+
+          (corpo||'<tr><td colspan="7" class="note">Tudo já está igual ao inventário.</td></tr>')+'</tbody></table></div>'+
+        '<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:12px;align-items:center"><span class="note" id="ginvPMsg" style="margin:0 auto 0 0"></span>'+
+          '<button class="btn" id="ginvPCancela">Fechar</button><button class="btn primary" id="ginvPAplica">Aplicar nos marcados</button></div></div>';
+      back.querySelector('#ginvPSoDif').addEventListener('change',desenha);
+      back.querySelector('#ginvPNome').addEventListener('change',desenha);
+      back.querySelector('#ginvPCancela').addEventListener('click',function(){ back.remove(); });
+      back.querySelectorAll('[data-ginvpfam]').forEach(function(sl){
+        sl.addEventListener('change',function(){
+          var L=linhas[+sl.getAttribute('data-ginvpfam')];
+          // a família escolhida aqui vale para o mesmo equipamento em todas as obras
+          linhas.forEach(function(L2){ if(L2.k===L.k){ L2.fk=sl.value; L2.semNome=false; calc(L2); } });
+          desenha();
+        });
+      });
+      back.querySelector('#ginvPAplica').addEventListener('click',aplica);
+    };
+    var aplica=async function(){
+      var b=back.querySelector('#ginvPAplica'), msg=back.querySelector('#ginvPMsg');
+      var comNome=back.querySelector('#ginvPNome').checked;
+      var marcados=[]; back.querySelectorAll('[data-ginvpok]').forEach(function(cb){ if(cb.checked&&!cb.disabled)marcados.push(linhas[+cb.getAttribute('data-ginvpok')]); });
+      if(!marcados.length){ alert('Nada marcado.'); return; }
+      if(!confirm('Gravar '+marcados.length+' equipamento(s) no cadastro das obras?'))return;
+      b.disabled=true;
+      // vínculo escolhido à mão neste quadro fica guardado, igual ao de "Vínculos"
+      var vincMudou=false;
+      linhas.forEach(function(L){
+        var auto=ginvAuto(L.rc.nome);
+        if(L.semNome)return;   // família herdada do basculante: não vira vínculo
+        if(L.fk!==ginvFamDe(L.k,L.rc.nome)){ if(L.fk===auto)delete GINV.vinc[L.k]; else GINV.vinc[L.k]=L.fk; vincMudou=true; }
+      });
+      var ok=0, falhas=[], obrasMex={};
+      for(var i=0;i<marcados.length;i++){
+        var L=marcados[i], patch={};
+        if(L.mudaCat)patch.categoria=L.cat;
+        if(comNome&&L.mudaNome&&!(porObra[L.obra.id][ginvN(L.nome)]&&porObra[L.obra.id][ginvN(L.nome)]!==L.rc.id))patch.nome=L.nome;
+        if(!Object.keys(patch).length)continue;
+        msg.textContent='Gravando '+(i+1)+' de '+marcados.length+'…';
+        try{
+          await sbUpdateRecurso(L.rc.id,patch);
+          if(patch.categoria)L.rc.categoria=patch.categoria;
+          if(patch.nome){ delete porObra[L.obra.id][ginvN(L.rc.nome)]; L.rc.nome=patch.nome; porObra[L.obra.id][ginvN(patch.nome)]=L.rc.id; }
+          ok++; obrasMex[L.obra.id]=1;
+        }catch(e){ falhas.push(L.obra.nome+' · '+L.rc.nome+': '+((e&&e.message)||e)); }
+      }
+      if(vincMudou){ try{ await ginvGravaVinc(); }catch(e){ falhas.push('Vínculos: '+((e&&e.message)||e)); } }
+      Object.keys(obrasMex).forEach(function(id){ gerRecalcula(id); });
+      linhas.forEach(calc);
+      b.disabled=false;
+      desenha();
+      back.querySelector('#ginvPMsg').textContent=ok+' equipamento(s) gravado(s).'+(falhas.length?(' '+falhas.length+' falha(s).'):'');
+      if(falhas.length)alert('Não gravou:'+String.fromCharCode(10)+falhas.slice(0,15).join(String.fromCharCode(10)));
+      else toast(ok+' equipamento(s) padronizado(s).');
+      gerRender();
+    };
+    document.body.appendChild(back);
+    back.addEventListener('pointerdown',function(e){ if(e.target===back)back.remove(); });
+    desenha();
+  }
   function ginvExcel(){
     if(typeof XLSX==='undefined'){ alert('A biblioteca de planilhas não carregou. Recarregue a página e tente de novo.'); return; }
     var rs=gerProntas(), R=ginvResumo(rs), wb=XLSX.utils.book_new();
@@ -38186,8 +38364,9 @@
     var E=ginvEquipDasObras(rs), F=ginvFamilias();
     var vin=[['Grupo','Equipamento (histograma)','Família no inventário','Como','Itens']];
     Object.keys(E).map(function(k){ return E[k]; }).sort(function(a,b){ return String(a.cat).localeCompare(String(b.cat),'pt-BR')||String(a.n).localeCompare(String(b.n),'pt-BR'); }).forEach(function(e){
-      var man=Object.prototype.hasOwnProperty.call(GINV.vinc,e.k), f=ginvFamDe(e.k,e.n);
-      vin.push([e.cat,e.n,f&&F[f]?((F[f].cod!==F[f].nome?F[f].cod+' - ':'')+F[f].nome):'',man?'manual':'automático',f&&F[f]?F[f].n:0]);
+      var man=Object.prototype.hasOwnProperty.call(GINV.vinc,e.k), fs=ginvFamsDe(e.k,e.n).filter(function(f){ return !!F[f]; });
+      vin.push([e.cat,e.n,fs.map(function(f){ return (F[f].cod!==F[f].nome?F[f].cod+' - ':'')+F[f].nome; }).join(' + '),man?'manual':'automático',
+        fs.reduce(function(t,f){ return t+F[f].n; },0)]);
     });
     XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet(vin),'Vínculos');
     var it=[['Obra','Prefixo','Espécie','Categoria','Família','Nome da família','Fabricante','Modelo','Ano','Situação','Conta na régua']];
@@ -38200,6 +38379,7 @@
     var b=el.querySelector('#ginvImportar'); if(b)b.addEventListener('click',ginvImportar);
     var v=el.querySelector('#ginvVinc'); if(v)v.addEventListener('click',ginvVinculosDialogo);
     var x=el.querySelector('#ginvXls'); if(x)x.addEventListener('click',ginvExcel);
+    var pd=el.querySelector('#ginvPad'); if(pd)pd.addEventListener('click',ginvPadronizarDialogo);
     var a=el.querySelector('#ginvAgr'); if(a)a.addEventListener('change',function(){ GINV.agr=a.value; ginvCfgGrava(); gerRender(); });
     var f=el.querySelector('#ginvSoFiltro'); if(f)f.addEventListener('change',function(){ GINV.soFiltro=f.checked; ginvCfgGrava(); gerRender(); });
     el.querySelectorAll('[data-ginvsit]').forEach(function(cb){
