@@ -7889,8 +7889,20 @@
    * trazem a quantidade por mês e uma coluna "Qtde. Pico" ao lado — somar semanas daria
    * recurso-semana, que é outra unidade e outro gráfico.
    * O acumulado e o IAH não mudam com isso: são somas das semanas, iguais nos dois períodos. */
-  var HIST_PERIODO='semana';   // 'semana' | 'mes'
-  function histPeriodoMes(){ return HIST_PERIODO==='mes'; }
+  /* Mês pela MÉDIA ('mesmedia'): a média das semanas do mês — o "equivalente mensal" de quem
+   * fecha histograma por custo (pessoas-mês). Em mês de subida ou descida fica abaixo do pico,
+   * e as duas leituras são legítimas: o pico diz quanto precisa estar mobilizado, a média diz
+   * quanto foi consumido. */
+  var HIST_PERIODO='semana';   // 'semana' | 'mes' (pico do mês) | 'mesmedia' (média do mês)
+  function histPeriodoMes(){ return HIST_PERIODO==='mes'||HIST_PERIODO==='mesmedia'; }
+  function histMesMedia(){ return HIST_PERIODO==='mesmedia'; }
+  function histMesRot(){ return histMesMedia()?'média do mês':'pico do mês'; }
+  /** Número do histograma: na média do mês aparece com uma casa (6,9 recursos), no resto inteiro. */
+  function fmtHQ(n){
+    if(!histMesMedia())return fmtBR(n);
+    var r=Math.round((+n||0)*10)/10;
+    return Math.abs(r-Math.round(r))>1e-9?fmtDec(r,1):fmtBR(r);
+  }
   /** Agrupa semanas do projeto em períodos de leitura. A semana entra no mês da sua segunda-feira. */
   function histPeriodos(semanas){
     if(!histPeriodoMes())
@@ -7903,8 +7915,13 @@
     });
     return ord;
   }
-  /** Pico do período: o maior valor entre as semanas dele. serie é indexada por semana-1. */
+  /** Valor do período: o maior valor entre as semanas dele (pico) ou, com Mês (média), a média
+   *  das semanas. serie é indexada por semana-1. */
   function histPico(serie,per){
+    if(histMesMedia()){
+      var t=0; per.semanas.forEach(function(w){ t+=(serie[w-1]||0); });
+      return per.semanas.length?t/per.semanas.length:0;
+    }
     var m=0; per.semanas.forEach(function(w){ m=Math.max(m,(serie[w-1]||0)); });
     return m;
   }
@@ -8615,14 +8632,16 @@
     // (mesmos números da linha do serviço, só que sem somar os recursos — pra expandir a linha).
     var previstoRes={}, realizadoRes={};
     function zeros(){ var a=[]; for(var i=0;i<tw;i++)a.push(0); return a; }
+    var t2s={};
     SERV.forEach(function(s,si){
       var arr=zeros(), key='s'+si;
       previsto[key]=arr; previstoRes[key]={}; realizadoRes[key]={};
-      var crew=((s.cfg&&s.cfg.crew)||[]).filter(crewMatch), teams=teamsByService[si]||[];
+      var crew=((s.cfg&&s.cfg.crew)||[]).filter(crewMatch), teams=teamsByService[si]||[], t2=turno2Semanas(s,tw);
+      t2s[si]=t2;
       crew.forEach(function(item){
         var pr=previstoRes[key][item.resourceId]||(previstoRes[key][item.resourceId]=zeros());
         if(!realizadoRes[key][item.resourceId])realizadoRes[key][item.resourceId]=zeros();
-        for(var w2=0;w2<tw;w2++){ var v=(teams[w2]||0)*(item.qtyPerTeam||0); arr[w2]+=v; pr[w2]+=v; }
+        for(var w2=0;w2<tw;w2++){ var v=(teams[w2]||0)*(item.qtyPerTeam||0)*turno2Mult(t2,s,item.resourceId,w2); arr[w2]+=v; pr[w2]+=v; }
       });
       realizado[key]=zeros();
     });
@@ -8653,7 +8672,7 @@
           var crew=((s.cfg&&s.cfg.crew)||[]).filter(crewMatch);
           var item=crew.filter(function(c){return c.resourceId===r.id;})[0];
           if(!item)return;
-          var teams=(teamsByService[si]||[])[w-1]||0, p=teams*item.qtyPerTeam;
+          var teams=(teamsByService[si]||[])[w-1]||0, p=teams*item.qtyPerTeam*turno2Mult(t2s[si],s,r.id,w-1);
           if(p>0){shares.push({key:'s'+si,p:p}); totalPrev+=p;}
         });
         var apoioP=0;
@@ -8733,8 +8752,8 @@
           var p=valPer(pa,pers[w2]), rv=valPer(ra,pers[w2]), has=p>0||rv>0;
           var bg=has?(rv>p?'var(--crit-bg)':(rv<p?'var(--warn-bg)':'var(--good-bg)')):'transparent';
           var fg=has?(rv>p?'var(--crit)':(rv<p?'var(--warn)':'var(--good)')):'var(--muted)';
-          cells+='<td class="r mono" style="color:var(--muted);font-size:10px">'+(p>0?fmtBR(p):'—')+'</td>'+
-            '<td class="r mono" style="background:'+bg+';color:'+fg+';font-size:10px">'+(rv>0?fmtBR(rv):'—')+'</td>';
+          cells+='<td class="r mono" style="color:var(--muted);font-size:10px">'+(p>0?fmtHQ(p):'—')+'</td>'+
+            '<td class="r mono" style="background:'+bg+';color:'+fg+';font-size:10px">'+(rv>0?fmtHQ(rv):'—')+'</td>';
         }
         var q=eqLabel?eqLabel(r.id):'';
         return '<tr style="background:var(--elev)"><td style="padding-left:32px;font-size:11px">'+r.n+' <span class="note">'+(r.tipo==='funcao'?'Mão de obra':'Equipamento')+(q?' · '+q:'')+'</span></td>'+cells+'</tr>';
@@ -8750,12 +8769,12 @@
         var has=p>0||rv>0;
         var bg=has?(rv>p?'var(--crit-bg)':(rv<p?'var(--warn-bg)':'var(--good-bg)')):'transparent';
         var fg=has?(rv>p?'var(--crit)':(rv<p?'var(--warn)':'var(--good)')):'var(--muted)';
-        cells+='<td class="r mono" style="color:var(--muted);font-size:10.5px">'+(p>0?fmtBR(p):'—')+'</td>'+
-          '<td class="r mono" style="background:'+bg+';color:'+fg+';font-size:10.5px">'+(rv>0?fmtBR(rv):'—')+'</td>';
+        cells+='<td class="r mono" style="color:var(--muted);font-size:10.5px">'+(p>0?fmtHQ(p):'—')+'</td>'+
+          '<td class="r mono" style="background:'+bg+';color:'+fg+';font-size:10.5px">'+(rv>0?fmtHQ(rv):'—')+'</td>';
       }
       var key='s'+si, open=!!SVCPR_OPEN[key];
       var r='<tr><td><button class="iconbtn" data-svcprtoggle="'+key+'" style="margin-right:4px">'+(open?'▾':'▸')+'</button><span class="swatch" style="background:'+svcColor(s)+'"></span>'+s.n+'</td>'+cells+'</tr>';
-      if(open)r+=resourceRows(key,function(rid){ var it=((s.cfg&&s.cfg.crew)||[]).filter(function(c){return c.resourceId===rid;})[0]; return it?fmtBR(it.qtyPerTeam||0)+'/equipe × '+s.eq:''; });
+      if(open)r+=resourceRows(key,function(rid){ var it=((s.cfg&&s.cfg.crew)||[]).filter(function(c){return c.resourceId===rid;})[0]; return it?fmtHQ(it.qtyPerTeam||0)+'/equipe × '+s.eq:''; });
       return r;
     }).join('');
     if(apoioHas){
@@ -8766,8 +8785,8 @@
         var hasA=pA>0||rvA>0;
         var bgA=hasA?(rvA>pA?'var(--crit-bg)':(rvA<pA?'var(--warn-bg)':'var(--good-bg)')):'transparent';
         var fgA=hasA?(rvA>pA?'var(--crit)':(rvA<pA?'var(--warn)':'var(--good)')):'var(--muted)';
-        cellsA+='<td class="r mono" style="color:var(--muted);font-size:10.5px">'+(pA>0?fmtBR(pA):'—')+'</td>'+
-          '<td class="r mono" style="background:'+bgA+';color:'+fgA+';font-size:10.5px">'+(rvA>0?fmtBR(rvA):'—')+'</td>';
+        cellsA+='<td class="r mono" style="color:var(--muted);font-size:10.5px">'+(pA>0?fmtHQ(pA):'—')+'</td>'+
+          '<td class="r mono" style="background:'+bgA+';color:'+fgA+';font-size:10.5px">'+(rvA>0?fmtHQ(rvA):'—')+'</td>';
       }
       var apoOpen=!!SVCPR_OPEN.apoio;
       rows+='<tr><td><button class="iconbtn" data-svcprtoggle="apoio" style="margin-right:4px">'+(apoOpen?'▾':'▸')+'</button><span class="swatch" style="background:var(--ink-2)"></span><i>Apoio Administrativo (indireto)</i></td>'+cellsA+'</tr>';
@@ -8779,7 +8798,7 @@
       for(var w2c=0;w2c<nP;w2c++){
         var rvS=valPer(spR,pers[w2c]);
         cellsS+='<td class="r mono" style="color:var(--muted);font-size:10.5px">—</td>'+
-          '<td class="r mono" style="'+(rvS>0?'background:var(--crit-bg);color:var(--crit)':'color:var(--muted)')+';font-size:10.5px">'+(rvS>0?fmtBR(rvS):'—')+'</td>';
+          '<td class="r mono" style="'+(rvS>0?'background:var(--crit-bg);color:var(--crit)':'color:var(--muted)')+';font-size:10.5px">'+(rvS>0?fmtHQ(rvS):'—')+'</td>';
       }
       var spOpen=!!SVCPR_OPEN.semprev;
       rows+='<tr><td><button class="iconbtn" data-svcprtoggle="semprev" style="margin-right:4px">'+(spOpen?'▾':'▸')+'</button><span class="swatch" style="background:var(--crit)"></span><i>Sem serviço previsto</i> <span class="note" title="Recurso cadastrado com realizado apontado numa semana em que nenhum serviço nem apoio o previa — não dá pra ratear por serviço">?</span></td>'+cellsS+'</tr>';
@@ -8791,8 +8810,8 @@
         var p3=valPer(totP,pers[w3]), r3=valPer(totR,pers[w3]);
         var bg3=r3>p3?'var(--crit-bg)':(r3<p3?'var(--warn-bg)':'var(--good-bg)');
         var fg3=r3>p3?'var(--crit)':(r3<p3?'var(--warn)':'var(--good)');
-        totCells+='<td class="r mono" style="font-weight:700">'+(p3>0?fmtBR(p3):'—')+'</td>'+
-          '<td class="r mono" style="background:'+bg3+';color:'+fg3+';font-weight:700">'+(r3>0?fmtBR(r3):'—')+'</td>';
+        totCells+='<td class="r mono" style="font-weight:700">'+(p3>0?fmtHQ(p3):'—')+'</td>'+
+          '<td class="r mono" style="background:'+bg3+';color:'+fg3+';font-weight:700">'+(r3>0?fmtHQ(r3):'—')+'</td>';
       }
       rows+='<tr style="background:var(--elev)"><td style="font-weight:700">Total geral</td>'+totCells+'</tr>';
     }
@@ -8802,7 +8821,7 @@
     }).join('');
     return sectionCard('servicopr','Previsto × Realizado por serviço',
       'Mostra só serviços (e Apoio Administrativo) com previsto ou realizado apontado. O realizado apontado por recurso é rateado entre todos os consumidores (serviços + apoio) que o utilizam naquela semana, proporcional ao previsto. Filtro Mão de obra/Equipamentos limita o previsto/realizado só aos recursos desse tipo. Clique em ▸ pra abrir os recursos do serviço, '+(mes?'mês a mês.':'semana a semana.')+
-      (mes?' <b>Por mês</b> a célula é o <b>pico do mês</b> — o maior número de recursos que esteve mobilizado nele.':''),
+      (mes?(histMesMedia()?' <b>Por mês</b> a célula é a <b>média do mês</b> — a média das semanas dele.':' <b>Por mês</b> a célula é o <b>pico do mês</b> — o maior número de recursos que esteve mobilizado nele.'):''),
       svcprFiltBtns,
       (visible.length||apoioHas||spHas)?'<div class="tbl-wrap"><table class="edtbl" style="font-size:11px"><thead><tr>'+th+'</tr><tr>'+th2+'</tr></thead><tbody>'+rows+'</tbody></table></div>':'<div class="note">Nenhum serviço ou item de apoio com previsto ou realizado apontado ainda.</div>'
     );
@@ -9003,7 +9022,7 @@
       '<div class="print-only" style="font-weight:700;font-size:14px;margin-bottom:4px">'+escAttr((window._OBRA&&window._OBRA.nome)||'')+' — Relatório do histograma</div>'+
       '<div class="note" style="margin-bottom:6px">Período: <b>'+periodoTxt+'</b>'+(filtroTxt.length?' · '+filtroTxt.join(' · '):'')+'. IAH = realizado ÷ previsto (verde entre 95% e 105%; amarelo abaixo; vermelho acima).</div>'+
       kpis+
-      '<div class="card" style="padding:10px 14px;margin-bottom:14px"><div class="eyebrow" style="margin-bottom:2px">'+(mesR?'Mês a mês — previsto (linha) × realizado (barras), o pico de cada mês':'Semana a semana — previsto (linha) × realizado (barras)')+' · acumulado no período (eixo da direita)</div><svg class="chart" id="repSvg" viewBox="0 0 900 290" style="max-height:44vh"></svg>'+
+      '<div class="card" style="padding:10px 14px;margin-bottom:14px"><div class="eyebrow" style="margin-bottom:2px">'+(mesR?('Mês a mês — previsto (linha) × realizado (barras), '+(histMesMedia()?'a média':'o pico')+' de cada mês'):'Semana a semana — previsto (linha) × realizado (barras)')+' · acumulado no período (eixo da direita)</div><svg class="chart" id="repSvg" viewBox="0 0 900 290" style="max-height:44vh"></svg>'+
         '<div class="legend" style="margin-top:4px"><span><span class="swatch" style="background:var(--accent)"></span>Realizado (barras)</span><span><span class="swatch" style="background:var(--ink-2)"></span>Previsto (linha)</span><span><span class="swatch" style="background:var(--muted)"></span>Previsto acumulado (tracejado)</span><span><span class="swatch" style="background:var(--accent);border:2px solid var(--accent)"></span>Realizado acumulado (linha cheia)</span></div></div>'+
       mobilizacaoHTML(hist)+
       '<div class="grid g2" style="gap:14px">'+
@@ -9082,14 +9101,14 @@
           var bg=rv>p?'var(--crit-bg)':(rv<p?'var(--warn-bg)':'var(--good-bg)');
           var fg=rv>p?'var(--crit)':(rv<p?'var(--warn)':'var(--good)');
           var inpCel=function(campo,valor){
-            if(mes)return '<td class="r mono" style="font-size:10.5px">'+(valor>0?fmtBR(valor):'—')+'</td>';
+            if(mes)return '<td class="r mono" style="font-size:10.5px">'+(valor>0?fmtHQ(valor):'—')+'</td>';
             return '<td><input class="einp" type="number" min="0" data-realres="'+r.id+'" data-realdate="'+d+'" data-realcampo="'+campo+'" value="'+(valor||0)+'" style="width:42px;background:transparent;border-color:transparent;color:var(--ink);text-align:right;padding:2px 3px;font-size:10.5px"></td>';
           };
           cells+='<td class="r mono" style="color:var(--muted);font-size:10.5px"'+
-            (pT>0?(' title="Previsto: '+fmtBR(Math.max(0,p-pT))+' próprio + '+fmtBR(pT)+' de terceiro"'):'')+'>'+
-            (p>0?fmtBR(p):'—')+(pT>0?'<sup style="color:var(--warn)">T</sup>':'')+'</td>'+
+            (pT>0?(' title="Previsto: '+fmtHQ(Math.max(0,p-pT))+' próprio + '+fmtHQ(pT)+' de terceiro"'):'')+'>'+
+            (p>0?fmtHQ(p):'—')+(pT>0?'<sup style="color:var(--warn)">T</sup>':'')+'</td>'+
             inpCel('proprio',rp)+inpCel('terceiro',rt)+
-            '<td class="r mono" style="background:'+bg+';color:'+fg+';font-weight:700;font-size:10.5px">'+(rv>0?fmtBR(rv):'—')+'</td>';
+            '<td class="r mono" style="background:'+bg+';color:'+fg+';font-weight:700;font-size:10.5px">'+(rv>0?fmtHQ(rv):'—')+'</td>';
         }
         rowsInner+='<tr><td>'+r.n+'</td>'+cells+'</tr>';
       });
@@ -9098,10 +9117,10 @@
         var pC=valPer(catP,pers[wc2]), rC=valPer(catR,pers[wc2]), tC=valPer(catT,pers[wc2]), prC=valPer(catPr,pers[wc2]);
         var bgC=rC>pC?'var(--crit-bg)':(rC<pC?'var(--warn-bg)':'var(--good-bg)');
         var fgC=rC>pC?'var(--crit)':(rC<pC?'var(--warn)':'var(--good)');
-        catCells+='<td class="r mono" style="font-weight:700">'+(pC>0?fmtBR(pC):'—')+'</td>'+
-          '<td class="r mono" style="font-weight:700">'+(prC>0?fmtBR(prC):'—')+'</td>'+
-          '<td class="r mono" style="font-weight:700">'+(tC>0?fmtBR(tC):'—')+'</td>'+
-          '<td class="r mono" style="background:'+bgC+';color:'+fgC+';font-weight:700">'+(rC>0?fmtBR(rC):'—')+'</td>';
+        catCells+='<td class="r mono" style="font-weight:700">'+(pC>0?fmtHQ(pC):'—')+'</td>'+
+          '<td class="r mono" style="font-weight:700">'+(prC>0?fmtHQ(prC):'—')+'</td>'+
+          '<td class="r mono" style="font-weight:700">'+(tC>0?fmtHQ(tC):'—')+'</td>'+
+          '<td class="r mono" style="background:'+bgC+';color:'+fgC+';font-weight:700">'+(rC>0?fmtHQ(rC):'—')+'</td>';
       }
       rows+='<tr style="background:var(--elev)"><td style="font-weight:700"><button class="iconbtn" data-realcat="'+escAttr(cat)+'" style="margin-right:4px">'+(catOpen?'▾':'▸')+'</button>'+cat+'</td>'+catCells+'</tr>';
       if(catOpen)rows+=rowsInner;
@@ -9112,10 +9131,10 @@
         var p3=valPer(totP,pers[w3]), r3=valPer(totR,pers[w3]), t3=valPer(totT,pers[w3]), pr3=valPer(totPr,pers[w3]);
         var bg3=r3>p3?'var(--crit-bg)':(r3<p3?'var(--warn-bg)':'var(--good-bg)');
         var fg3=r3>p3?'var(--crit)':(r3<p3?'var(--warn)':'var(--good)');
-        totCells+='<td class="r mono" style="font-weight:700">'+(p3>0?fmtBR(p3):'—')+'</td>'+
-          '<td class="r mono" style="font-weight:700">'+(pr3>0?fmtBR(pr3):'—')+'</td>'+
-          '<td class="r mono" style="font-weight:700">'+(t3>0?fmtBR(t3):'—')+'</td>'+
-          '<td class="r mono" style="background:'+bg3+';color:'+fg3+';font-weight:700">'+(r3>0?fmtBR(r3):'—')+'</td>';
+        totCells+='<td class="r mono" style="font-weight:700">'+(p3>0?fmtHQ(p3):'—')+'</td>'+
+          '<td class="r mono" style="font-weight:700">'+(pr3>0?fmtHQ(pr3):'—')+'</td>'+
+          '<td class="r mono" style="font-weight:700">'+(t3>0?fmtHQ(t3):'—')+'</td>'+
+          '<td class="r mono" style="background:'+bg3+';color:'+fg3+';font-weight:700">'+(r3>0?fmtHQ(r3):'—')+'</td>';
       }
       rows+='<tr style="background:var(--elev)"><td style="font-weight:700">Total geral</td>'+totCells+'</tr>';
     }
@@ -9125,7 +9144,7 @@
     }).join('');
     return sectionCard('realizado','Realizado (previsto × realizado)',
       (mes
-        ? 'Visão <b>por mês</b>: cada coluna é o <b>pico do mês</b> — quantos recursos chegaram a estar mobilizados nele. Aqui a célula é só leitura, porque o apontamento é semanal: volte para <b>Período: Semana</b> no gráfico acima para lançar.'
+        ? 'Visão <b>por mês</b>: cada coluna é '+(histMesMedia()?'a <b>média do mês</b> — a média das semanas dele.':'o <b>pico do mês</b> — quantos recursos chegaram a estar mobilizados nele.')+' Aqui a célula é só leitura, porque o apontamento é semanal: volte para <b>Período: Semana</b> no gráfico acima para lançar.'
         : 'Cada semana tem <b>P</b> (previsto), <b>Próp</b> e <b>Terc</b> (realizado com recurso próprio e de terceiro — os dois editáveis) e <b>Total</b> (soma, comparada com o previsto: acima fica vermelho, abaixo amarelo, igual verde). P com <sup style="color:var(--warn)">T</sup> tem parte prevista de terceiro (caixa Terceiro do dimensionamento) — passe o mouse pra ver quanto.')+(realDirty?' <b style="color:var(--warn)">Há apontamentos não salvos.</b>':''),
       filtBtns+'<button class="btn" id="histExp" title="Planilha com o quadro previsto × realizado, o fechamento por semana e por categoria, o previsto × realizado por serviço e os gráficos">↧ Exportar histograma</button><button class="btn" id="histRealImp">↥ Importar realizado</button><button class="btn" id="histDpCeqImp" title="Planilha de acompanhamento com as abas Dados EFETIVO DP e DADOS Realizado CEQ">↥ Importar DP + CEQ</button><button class="btn primary" id="saveRealizado"'+(realDirty?'':' disabled')+'>💾 Salvar apontamentos</button>',
       list.length?'<div class="tbl-wrap"><table class="edtbl" style="font-size:11px"><thead><tr>'+th+'</tr><tr>'+th2+'</tr></thead><tbody>'+rows+'</tbody></table></div>':'<div class="note">Nenhum recurso com previsto ou realizado apontado ainda.</div>'
@@ -9340,6 +9359,7 @@
       corpoEquipe=
         (SERV.length?'<div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:10px">'+equipeSel+
           (svc?'<span class="note">'+svc.eq+' equipe(s) — total mobilizado: <b style="color:var(--ink)">'+fmtBR(hist.totalByService[svcSel]||0)+'</b></span>':'')+'</div>':'')+
+        (svc?turno2HTML(svc):'')+
         (sobMacro?('<div class="banner" style="margin-bottom:8px;background:var(--accent-soft);border-color:var(--accent)"><div>'+
           'Este serviço está em <b>'+escAttr(sobMacro)+'</b>, que está dimensionado por macro-grupo — então a equipe abaixo <b>não entra no histograma</b>. '+
           'Ela fica guardada e volta a valer se o macro-grupo for desligado.</div></div>'):'')+
@@ -9497,8 +9517,8 @@
         HIST_CLASSE_EQ,'Previsto: pela caixa Terceiro do dimensionamento (equipe típica, macro e apoio). Realizado: pelas colunas Próp/Terc do apontamento')+
       histSel('modo','Contagem',[['continuo','Mobilização → desmobilização'],['execucao','Durante a execução']],
         HIST_MODO,'O que fazer com a semana em que a equipe está na obra mas sem frente liberada. Mobilização → desmobilização conta da primeira à última semana dela, inclusive as paradas entre frentes; Durante a execução conta só as semanas com serviço acontecendo.')+
-      histSel('periodo','Período',[['semana','Semana'],['mes','Mês']],
-        HIST_PERIODO,'No mês, cada barra é o pico — quantos recursos chegaram a estar mobilizados. Acumulado e IAH não mudam.')+
+      histSel('periodo','Período',[['semana','Semana'],['mes','Mês (pico)'],['mesmedia','Mês (média)']],
+        HIST_PERIODO,'Mês (pico): cada barra é o maior número de recursos mobilizados numa semana do mês. Mês (média): a média das semanas do mês — o equivalente mensal, como no histograma por custo. Acumulado e IAH não mudam.')+
       '</div>';
     var grafico=sectionCard('grafico','Histograma de recursos no tempo',null,
       histFiltrosHTML,
@@ -11208,9 +11228,9 @@
    *  na vertical e com fonte menor pra não encavalar; some de vez se nem assim couber. */
   /** De quantas em quantas barras dá pra rotular sem encavalar (pitch = distância entre elas). */
   function labelStep(pitch,fs){ return Math.max(1,Math.ceil((fs+1.5)/Math.max(0.1,pitch))); }
-  function barLabelSVG(xCentro,yTopo,larguraBarra,valor){
+  function barLabelSVG(xCentro,yTopo,larguraBarra,valor,fmt){
     if(!(valor>0))return '';
-    var txt=fmtBR(valor), rot=larguraBarra<txt.length*5.2;
+    var txt=(fmt||fmtBR)(valor), rot=larguraBarra<txt.length*5.2;
     var fs=rot?(larguraBarra<5?5.5:6.5):Math.min(9,Math.max(6,larguraBarra/txt.length*1.6));
     if(rot&&larguraBarra<3.2)return '';
     if(rot)return '<text class="axm" font-size="'+fs+'" transform="translate('+(xCentro+fs*0.35).toFixed(1)+','+(yTopo-3).toFixed(1)+') rotate(-90)" text-anchor="start">'+txt+'</text>';
@@ -17322,6 +17342,15 @@
       }
       wireMacroAdd('funcao','mcrewAddInputFuncao','mcrewAddQtyFuncao','mcrewAddBtnFuncao');
       wireMacroAdd('equipamento','mcrewAddInputEquip','mcrewAddQtyEquip','mcrewAddBtnEquip');
+      document.querySelectorAll('[data-turno2]').forEach(function(el){
+        var ev=el.tagName==='BUTTON'?'click':'change';
+        el.addEventListener(ev,function(){
+          var svcSel=HIST_SVC==null?(SERV.length?0:null):HIST_SVC;
+          if(svcSel==null)return;
+          var k=el.getAttribute('data-turno2');
+          saveTurno2(svcSel,k,k==='eq'?el.checked:(k==='limpa'?null:el.value));
+        });
+      });
       document.querySelectorAll('[data-crewres]').forEach(function(inp){
         inp.addEventListener('change',function(){
           var svcSel=HIST_SVC==null?(SERV.length?0:null):HIST_SVC;
@@ -19275,25 +19304,26 @@
     for(var w4=0;w4<nW;w4++){
       var pe=pers[w4];
       var pv=valP[w4], rv=valR[w4]; if(pv<=0&&rv<=0)continue;
-      var x0=xx(w4), wkLbl=pe.lab+(mes?(' (pico de '+pe.semanas.length+' semana'+(pe.semanas.length===1?'':'s')+')'):'');
+      var x0=xx(w4), wkLbl=pe.lab+(mes?(' ('+(histMesMedia()?'média':'pico')+' de '+pe.semanas.length+' semana'+(pe.semanas.length===1?'':'s')+')'):'');
       if(parCabe){
-        s+=barLabelSVG(x0+barW/2,yy(pv),barW,pv);
-        s+=barLabelSVG(x0+barW*1.15+barW/2,yy(rv),barW,rv);
+        s+=barLabelSVG(x0+barW/2,yy(pv),barW,pv,fmtHQ);
+        s+=barLabelSVG(x0+barW*1.15+barW/2,yy(rv),barW,rv,fmtHQ);
       } else if(w4%passoLbl===0){
-        var txtL=fmtBR(pv)+(rv>0?'·'+fmtBR(rv):'');
+        var txtL=fmtHQ(pv)+(rv>0?'·'+fmtHQ(rv):'');
         s+='<text class="axm" font-size="'+fsLbl+'" transform="translate('+(x0+grpW/2+fsLbl*0.35).toFixed(1)+','+(Math.min(yy(pv),yy(rv))-3).toFixed(1)+') rotate(-90)" text-anchor="start">'+txtL+'</text>';
       }
-      var extraP=mes?('\nmédia '+fmtDec(histSoma(prevWeek,pe)/pe.semanas.length,1)+' · '+fmtBR(histSoma(prevWeek,pe))+' recurso-semana'):'';
-      var extraR=mes?('\nmédia '+fmtDec(histSoma(realWeek,pe)/pe.semanas.length,1)+' · '+fmtBR(histSoma(realWeek,pe))+' recurso-semana'):'';
+      var pkS=function(se){ var m=0; pe.semanas.forEach(function(w){ m=Math.max(m,se[w-1]||0); }); return m; };
+      var extraP=mes?((histMesMedia()?('\npico '+fmtHQ(pkS(prevWeek))):('\nmédia '+fmtDec(histSoma(prevWeek,pe)/pe.semanas.length,1)))+' · '+fmtHQ(histSoma(prevWeek,pe))+' recurso-semana'):'';
+      var extraR=mes?((histMesMedia()?('\npico '+fmtHQ(pkS(realWeek))):('\nmédia '+fmtDec(histSoma(realWeek,pe)/pe.semanas.length,1)))+' · '+fmtHQ(histSoma(realWeek,pe))+' recurso-semana'):'';
       if(pv>0){
         var yP1=yy(pv), yP2=yy(0);
-        s+='<rect x="'+x0.toFixed(1)+'" y="'+yP1.toFixed(1)+'" width="'+barW.toFixed(1)+'" height="'+Math.max(0,yP2-yP1).toFixed(1)+'" fill="var(--line-2)" stroke="var(--muted)"><title>Previsto — '+escAttr(wkLbl)+': '+fmtBR(pv)+escAttr(extraP)+'</title></rect>';
+        s+='<rect x="'+x0.toFixed(1)+'" y="'+yP1.toFixed(1)+'" width="'+barW.toFixed(1)+'" height="'+Math.max(0,yP2-yP1).toFixed(1)+'" fill="var(--line-2)" stroke="var(--muted)"><title>Previsto — '+escAttr(wkLbl)+': '+fmtHQ(pv)+escAttr(extraP)+'</title></rect>';
 
       }
       if(rv>0){
         var col=rv>pv?'var(--crit)':(rv<pv?'var(--warn)':'var(--good)');
         var yR1=yy(rv), yR2=yy(0);
-        s+='<rect x="'+(x0+barW*1.15).toFixed(1)+'" y="'+yR1.toFixed(1)+'" width="'+barW.toFixed(1)+'" height="'+Math.max(0,yR2-yR1).toFixed(1)+'" fill="'+col+'"><title>Realizado — '+escAttr(wkLbl)+': '+fmtBR(rv)+escAttr(extraR)+'</title></rect>';
+        s+='<rect x="'+(x0+barW*1.15).toFixed(1)+'" y="'+yR1.toFixed(1)+'" width="'+barW.toFixed(1)+'" height="'+Math.max(0,yR2-yR1).toFixed(1)+'" fill="'+col+'"><title>Realizado — '+escAttr(wkLbl)+': '+fmtHQ(rv)+escAttr(extraR)+'</title></rect>';
 
       }
     }
@@ -19341,7 +19371,7 @@
       prevAcum:pAc,realAcum:rAc,iahAcum:pAc>0?rAc/pAc:null,
       aviso:mistura?'realizado atribuído aos lotes em exibição':'',
       ajuda:(mes
-        ? ('No mês, Previsto e Realizado são o pico de '+(perRef?perRef.lab:'')+'. O acumulado fecha em '+rotSem(calWeekDate(wRef))+', a última semana com apontamento — é soma de semanas, igual na visão semanal.')
+        ? ('No mês, Previsto e Realizado são '+(histMesMedia()?'a média':'o pico')+' de '+(perRef?perRef.lab:'')+'. O acumulado fecha em '+rotSem(calWeekDate(wRef))+', a última semana com apontamento — é soma de semanas, igual na visão semanal.')
         : 'Previsto e Realizado da semana de referência, e o acumulado até ela. IAH = realizado ÷ previsto.')});
     el.setAttribute('viewBox','0 0 '+W+' '+H); el.innerHTML=s;
     var avisoEl=document.getElementById('histJanela');
@@ -21411,6 +21441,37 @@
    * esses itens não têm equipes/cronograma próprio (indireto). byResource é a soma dos dois —
    * byResourceDireto/byResourceIndireto ficam disponíveis à parte pra quem quiser decompor
    * (gráfico, filtro por origem). */
+  /* ---------------- 2º turno ----------------
+   * Frente que trabalha em dois turnos tem uma turma a mais de MÃO DE OBRA por equipe — a
+   * máquina é a mesma, só troca o operador. Fica na config do serviço:
+   * cfg.turno2 = {de:'AAAA-MM-DD', ate:'AAAA-MM-DD' ou vazio (até o fim), eq:true quando o
+   * equipamento também dobra}. A semana entra no 2º turno se tiver algum dia no período. */
+  function turno2Cfg(s){ var t=s&&s.cfg&&s.cfg.turno2; return (t&&t.de)?t:null; }
+  /** Por semana (índice 0), true quando o serviço está em 2º turno. null = sem 2º turno. */
+  function turno2Semanas(s,tw){
+    var t=turno2Cfg(s); if(!t)return null;
+    var ini=new Date(t.de+'T00:00:00'), fim=t.ate?new Date(t.ate+'T00:00:00'):null, out=[], algum=false;
+    for(var i=0;i<tw;i++){
+      var seg=calWeekDate(i+1), dom=new Date(seg.getTime()+6*864e5);
+      var on=!(dom<ini)&&!(fim&&seg>fim);
+      out.push(on); if(on)algum=true;
+    }
+    return algum?out:null;
+  }
+  /** Multiplicador do recurso na semana: 2 no 2º turno (mão de obra; equipamento só se marcado). */
+  function turno2Mult(t2,s,rid,i){
+    if(!t2||!t2[i])return 1;
+    var r=recursoPorId(rid);
+    if(r&&r.tipo!=='funcao'&&!s.cfg.turno2.eq)return 1;
+    return 2;
+  }
+  var _RECPORID=null, _RECPORID_REF=null, _RECPORID_N=-1;
+  function recursoPorId(id){
+    if(_RECPORID_REF!==RECURSOS||_RECPORID_N!==RECURSOS.length){
+      _RECPORID={}; RECURSOS.forEach(function(r){ _RECPORID[r.id]=r; }); _RECPORID_REF=RECURSOS; _RECPORID_N=RECURSOS.length;
+    }
+    return _RECPORID[id]||null;
+  }
   function computeHistogramVivo(modo){
     var atbw=activeTeamsByWeek(modo), tw=atbw.tw, teamsByService=atbw.teamsByService, isHoliday=atbw.isHoliday||[];
     var byResource={}, byResourceDireto={}, byResourceIndireto={};
@@ -21425,17 +21486,17 @@
       /* Serviço sob macro-grupo ligado não conta equipe própria: quem responde por ele é a
        * equipe do grupo. Contar os dois seria contar a mesma gente duas vezes. */
       if(servicoSobMacro(s)){ totalByServiceResource[si]={}; totalByService[si]=0; return; }
-      var crew=(s.cfg&&s.cfg.crew)||[], svcTotal=0, perRes={};
+      var crew=(s.cfg&&s.cfg.crew)||[], svcTotal=0, perRes={}, t2=turno2Semanas(s,tw);
       crew.forEach(function(item){
         if(!byResource[item.resourceId])return;
-        var mobilized=(item.qtyPerTeam||0)*(s.eq||0);
+        var mobilized=(item.qtyPerTeam||0)*(s.eq||0)*((t2&&(s.cfg.turno2.eq||(recursoPorId(item.resourceId)||{}).tipo==='funcao'))?2:1);
         perRes[item.resourceId]=(perRes[item.resourceId]||0)+mobilized;
         svcTotal+=mobilized;
         var arr=byResource[item.resourceId], arrD=byResourceDireto[item.resourceId], teams=teamsByService[si]||[];
         var j=janelaItem(item,tw);
         for(var i=0;i<arr.length;i++){
           if(i+1<j.ini||i+1>j.fim)continue;        // fora da janela de mobilização
-          var v=(teams[i]||0)*(item.qtyPerTeam||0);
+          var v=(teams[i]||0)*(item.qtyPerTeam||0)*turno2Mult(t2,s,item.resourceId,i);
           arr[i]+=v; arrD[i]+=v; if(item.terc)byResourceDiretoT[item.resourceId][i]+=v;
         }
       });
@@ -21641,6 +21702,32 @@
     if(onde==='macro')macroDirty();
     else if(onde==='servico'){ SERV[alvo].cfg=Object.assign({},SERV[alvo].cfg,{crew:crew}); SVC_DIRTY[alvo]=true; }
     else { APOIO[alvo].cfg=Object.assign({},APOIO[alvo].cfg,{crew:crew}); APOIO_DIRTY[alvo]=true; }
+    go('cr-hist');
+  }
+  /** Linha do 2º turno na equipe típica do serviço. */
+  function turno2HTML(svc){
+    var t=(svc.cfg&&svc.cfg.turno2)||{}, on=!!t.de;
+    return '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:-2px 0 10px;padding:7px 10px;border:1px dashed '+(on?'var(--accent)':'var(--line)')+';border-radius:8px">'+
+      '<b style="font-size:12.5px">2º turno</b>'+
+      '<span class="note" style="margin:0">a partir de</span><input class="einp" type="date" data-turno2="de" value="'+escAttr(t.de||'')+'" style="width:140px">'+
+      '<span class="note" style="margin:0">até</span><input class="einp" type="date" data-turno2="ate" value="'+escAttr(t.ate||'')+'" style="width:140px" title="Em branco: até o fim do serviço">'+
+      '<label class="note" style="margin:0;display:flex;align-items:center;gap:4px"><input type="checkbox" class="einp" data-turno2="eq"'+(t.eq?' checked':'')+(on?'':' disabled')+'> equipamento também dobra</label>'+
+      (on?'<button class="btn" data-turno2="limpa" style="padding:3px 9px;font-size:12px">Tirar 2º turno</button>':'')+
+      '<span class="note" style="margin:0;flex-basis:100%">'+(on
+        ? ('Nas semanas do período, a <b>mão de obra</b> da equipe abaixo conta em dobro (uma turma por turno)'+(t.eq?' e os <b>equipamentos</b> também':'; os equipamentos são os mesmos nos dois turnos')+'.')
+        : 'Preencha a data pra contar uma turma a mais de mão de obra por equipe a partir dela. O fim é opcional.')+'</span>'+
+    '</div>';
+  }
+  function saveTurno2(si,campo,val){
+    var s=SERV[si]; if(!s)return;
+    var t=Object.assign({},(s.cfg&&s.cfg.turno2)||{});
+    if(campo==='limpa')t={};
+    else if(campo==='eq'){ if(val)t.eq=true; else delete t.eq; }
+    else { if(val)t[campo]=val; else delete t[campo]; }
+    if(t.de&&t.ate&&t.ate<t.de){ alert('O fim do 2º turno é antes do início. Confira as datas.'); go('cr-hist'); return; }
+    var cfg=Object.assign({},s.cfg);
+    if(t.de)cfg.turno2=t; else delete cfg.turno2;
+    s.cfg=cfg; SVC_DIRTY[si]=true;
     go('cr-hist');
   }
   function saveCrewQty(si,resourceId,qty){
@@ -29205,7 +29292,7 @@
   /** Rótulo da coluna de totais — no mês ela soma picos mensais (como as abas HISTOGRAMA da obra);
    *  na semana soma recurso-semana. São unidades diferentes, então o cabeçalho diz qual é. */
   function histXlsTotalLabel(D){
-    return D.periodo==='mes'?'Total (soma dos meses)':'Total (recurso-semana)';
+    return D.periodo==='mes'?(D.media?'Total (soma das médias mensais)':'Total (soma dos meses)'):'Total (recurso-semana)';
   }
   function histXlsDadosCore(modo){
     var hist=computeHistogram(modo), twObra=hist.tw||0;
@@ -29243,13 +29330,17 @@
     linhas.forEach(function(L){ if(!porCat[L.cat]){porCat[L.cat]=[];cats.push(L.cat);} porCat[L.cat].push(L); });
     /* Agrupamento de leitura. No mês cada coluna é o PICO do período — recurso mobilizado é
      * estoque, não fluxo, e é assim que as abas HISTOGRAMA MO/EQUIPTO da obra leem. */
-    var pers=histPeriodos(semanas), mes=histPeriodoMes();
+    var pers=histPeriodos(semanas), mes=histPeriodoMes(), media=histMesMedia();
     function porPeriodo(serie){
-      // serie vem indexada pela JANELA (0 = semanas[0]); histPico espera índice por semana-1
+      // serie vem indexada pela JANELA (0 = semanas[0]). O critério (pico ou média) é o da hora
+      // em que os dados foram montados: a planilha é escrita depois que o período da tela volta.
       var porSem=[]; semanas.forEach(function(w,i){ porSem[w-1]=serie[i]||0; });
-      return pers.map(function(pe){ return histPico(porSem,pe); });
+      return pers.map(function(pe){
+        var m=0, t=0; pe.semanas.forEach(function(w){ var v=porSem[w-1]||0; t+=v; if(v>m)m=v; });
+        return media?(pe.semanas.length?t/pe.semanas.length:0):m;
+      });
     }
-    return {hist:hist,modo:modo||HIST_MODO,periodo:mes?'mes':'semana',pers:pers,porPeriodo:porPeriodo,
+    return {hist:hist,modo:modo||HIST_MODO,periodo:mes?'mes':'semana',media:media,pers:pers,porPeriodo:porPeriodo,
       tw:tw,twObra:twObra,jan:jan,semanas:semanas,datas:datas,
       linhas:linhas,cats:cats,porCat:porCat,soma:soma,
       geral:soma(function(){return true;}),
@@ -29528,7 +29619,8 @@
       '<div style="display:flex;align-items:center;gap:10px;margin-top:12px">'+
         '<span class="note" style="margin:0">Período das colunas:</span>'+
         '<button class="subtab" data-hper="semana">Semana</button>'+
-        '<button class="subtab" data-hper="mes">Mês</button>'+
+        '<button class="subtab" data-hper="mes">Mês (pico)</button>'+
+        '<button class="subtab" data-hper="mesmedia">Mês (média)</button>'+
       '</div>'+
       '<div class="note" id="hperNota" style="margin-top:6px"></div>'+
       '<div class="note" id="hmodoDif" style="margin-top:10px"></div>'+
@@ -29546,7 +29638,9 @@
       back.querySelectorAll('[data-hper]').forEach(function(b){
         b.classList.toggle('active',b.getAttribute('data-hper')===periodo);
       });
-      back.querySelector('#hperNota').innerHTML=(periodo==='mes')
+      back.querySelector('#hperNota').innerHTML=(periodo==='mesmedia')
+        ? 'No mês cada coluna é a <b>média</b> das semanas do mês — o equivalente mensal, como no histograma por custo. Fica abaixo do pico nos meses de subida e descida.'
+        : (periodo==='mes')
         ? 'No mês cada coluna é o <b>pico</b> — quantos recursos chegaram a estar mobilizados nele. É a leitura das abas HISTOGRAMA MO e EQUIPTO da planilha da obra. Somar as semanas daria recurso-semana, que é outra unidade.'
         : 'Uma coluna por semana do cronograma.';
       try{
@@ -29581,7 +29675,7 @@
     var nome=(window._OBRA&&window._OBRA.nome)||(selectedObra&&selectedObra.nome)||'Obra';
     var tw=D.tw, wb=new ExcelJS.Workbook();
     wb.creator='LPS Tripoloni'; wb.created=new Date();
-    var num=function(r,de,ate){ for(var i=de;i<=ate;i++)r.getCell(i).numFmt='#,##0'; };
+    var num=function(r,de,ate){ for(var i=de;i<=ate;i++)r.getCell(i).numFmt=D.media?'#,##0.0':'#,##0'; };
     // A ordem das abas é a de criação: o resumo nasce aqui pra abrir primeiro, e só é preenchido
     // no fim, quando os totais já existem.
     var wsR=wb.addWorksheet('Resumo');
@@ -29694,7 +29788,7 @@
     if(wsV.rowCount===1)wsV.addRow(['(nenhum serviço com recurso previsto ou apontado)']);
     wsV.addRow([]);
     var notaV=wsV.addRow(['O previsto por serviço vem da equipe típica × equipes ativas na semana. O realizado é apontado por recurso e semana, sem serviço: aqui ele é rateado entre os serviços que previam aquele recurso na semana, proporcional ao previsto de cada um. O que foi apontado sem nenhum serviço prevendo aparece em "Sem serviço previsto".'+
-      (D.periodo==='mes'?' Por mês, cada coluna é o pico do mês e o total soma os meses — é a leitura das abas HISTOGRAMA da planilha da obra, não recurso-semana.':'')]);
+      (D.periodo==='mes'?(D.media?' Por mês, cada coluna é a média das semanas do mês e o total soma os meses.':' Por mês, cada coluna é o pico do mês e o total soma os meses — é a leitura das abas HISTOGRAMA da planilha da obra, não recurso-semana.'):'')]);
     notaV.font={size:9,italic:true};
 
     /* ---- Curva ABC ---- */
@@ -29703,14 +29797,16 @@
 
     /* ---- Equipe típica de cada serviço ---- */
     var wsE=wb.addWorksheet('Serviços · equipe típica',{views:[{state:'frozen',ySplit:1}]});
-    relCabecalho(wsE,['Serviço','Equipes','Recurso','Tipo','Categoria','Qtd por equipe','Total mobilizado'],
-      [34,10,30,14,18,16,17]);
+    relCabecalho(wsE,['Serviço','Equipes','Recurso','Tipo','Categoria','Qtd por equipe','Total mobilizado','2º turno'],
+      [34,10,30,14,18,16,17,30]);
+    var dBR=function(iso){ return iso?iso.split('-').reverse().join('/'):''; };
     SERV.forEach(function(s){
       ((s.cfg&&s.cfg.crew)||[]).forEach(function(item){
         var rc=RECURSOS.filter(function(x){ return x.id===item.resourceId; })[0];
         if(!rc)return;
         var q=+item.qtyPerTeam||0, eq=+s.eq||0;
-        var r=wsE.addRow([s.n,eq,rc.n,(rc.tipo==='equipamento'?'Equipamento':'Mão de obra'),rc.cat||'',q,q*eq]);
+        var t2=turno2Cfg(s), t2txt=(t2&&(rc.tipo==='funcao'||t2.eq))?('dobra de '+dBR(t2.de)+(t2.ate?(' a '+dBR(t2.ate)):' em diante')):'';
+        var r=wsE.addRow([s.n,eq,rc.n,(rc.tipo==='equipamento'?'Equipamento':'Mão de obra'),rc.cat||'',q,q*eq,t2txt]);
         r.font={size:10}; num(r,6,7);
       });
     });
@@ -29833,7 +29929,7 @@
         ?' — conta as semanas paradas entre frentes'
         :' — só as semanas com serviço (o recesso conta)')],
      ['Período das colunas',D.periodo==='mes'
-        ?'Mês — cada coluna é o pico do mês (quantos recursos chegaram a estar mobilizados)'
+        ?(D.media?'Mês — cada coluna é a média das semanas do mês (equivalente mensal)':'Mês — cada coluna é o pico do mês (quantos recursos chegaram a estar mobilizados)')
         :'Semana'],
      ['Recursos com previsto ou realizado',D.linhas.length],
      ['Mão de obra',D.linhas.filter(function(L){return L.r.tipo==='funcao';}).length],
@@ -30260,7 +30356,7 @@
       pers.forEach(function(pe){ row.push(mes?histPico(serie,pe):(serie[pe.semanas[0]-1]||0)); });
       rows.push(row);
     });
-    if(mes)rows.push([],['Coluna por mês: o pico do mês — quantos recursos chegaram a estar mobilizados nele. Para a série semana a semana, troque Período para Semana no gráfico.']);
+    if(mes)rows.push([],[(histMesMedia()?'Coluna por mês: a média das semanas do mês.':'Coluna por mês: o pico do mês — quantos recursos chegaram a estar mobilizados nele.')+' Para a série semana a semana, troque Período para Semana no gráfico.']);
     XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet(rows),'Histograma');
     var summary=[['Serviço','Equipes','Recurso','Qtd/equipe','Total']];
     SERV.forEach(function(s,si){
@@ -37552,7 +37648,7 @@
    *  maior total) — assim, no consolidado mensal, as barras de cada obra são as da MESMA
    *  semana, e a pilha mostra o pico simultâneo, não a soma de picos de semanas diferentes. */
   function gerPeriodos(datas){
-    if(GER.hf.per!=='mes')return datas.map(function(d,i){ return {lab:rotSem(new Date(d+'T00:00:00')),d:d,idx:[i]}; });
+    if(GER.hf.per==='semana')return datas.map(function(d,i){ return {lab:rotSem(new Date(d+'T00:00:00')),d:d,idx:[i]}; });
     var out=[], por={};
     datas.forEach(function(d,i){
       var k=gerMesDe(d);
@@ -37561,7 +37657,12 @@
     });
     return out;
   }
-  function gerPico(serie,per){ var m=0; per.idx.forEach(function(i){ m=Math.max(m,serie[i]||0); }); return m; }
+  function gerMedia(){ return GER.hf.per==='mesmedia'; }
+  /** Valor do período: pico das semanas ou, em Mensal (média), a média delas. */
+  function gerPico(serie,per){
+    if(gerMedia()){ var t=0; per.idx.forEach(function(i){ t+=serie[i]||0; }); return per.idx.length?t/per.idx.length:0; }
+    var m=0; per.idx.forEach(function(i){ m=Math.max(m,serie[i]||0); }); return m;
+  }
   /** Opções dos filtros, juntando o que existe nas obras selecionadas. */
   function gerHfOpcoes(rs){
     var fun={}, grp={}, eqp={};
@@ -37593,19 +37694,21 @@
       h+=sel('equip','Equipamento',[['','Todos']].concat(O.eqpK.map(function(k){ return [k,O.eqp[k]]; })),hf.equip);
     }
     h+=sel('parte','Realizado',[['todos','Próprio + terceiro'],['proprio','Só próprio'],['terceiro','Só terceiro']],hf.parte);
-    h+=sel('per','Período',[['semana','Semanal'],['mes','Mensal (pico)']],hf.per);
+    h+=sel('per','Período',[['semana','Semanal'],['mes','Mensal (pico)'],['mesmedia','Mensal (média)']],hf.per);
     return '<div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">'+h+
       '<button class="btn" id="gerHimpAbre" style="padding:4px 11px;font-size:12px;margin-left:auto" title="Importar o histograma pronto de uma obra (feito em outra ferramenta)">↥ Histograma externo…</button>'+
       '<button class="btn" id="gerHistXls" style="padding:4px 11px;font-size:12px" title="Planilha com o consolidado, uma aba por obra e todos os dados por recurso">⤓ Exportar Excel</button></div>';
   }
   function gerHistHTML(rs){
     var com=rs.filter(function(r){ return r.hist2&&r.hist2.datas.length; });
-    var nota='<div class="note" style="margin-top:6px">'+(GER.hf.per==='mes'
+    var nota='<div class="note" style="margin-top:6px">'+(gerMedia()
+      ?'Mensal (média): cada barra é a média das semanas do mês — no consolidado, a soma das médias das obras. O realizado também é a média do mês.'
+      :GER.hf.per==='mes'
       ?'Mensal: no consolidado, as barras são da semana de maior total no mês (o pico simultâneo das obras); por obra, o pico de cada uma. O realizado é o pico do mês.'
       :'Semanal: quantos recursos estão mobilizados em cada semana.')+
       ' Realizado = apontado no histograma de cada obra'+(GER.hf.parte!=='todos'?(' ('+(GER.hf.parte==='proprio'?'só próprio':'só terceiro')+')'):'')+'.</div>';
     if(GER.modo==='junto'){
-      return '<div class="card"><div class="eyebrow" style="margin-bottom:8px">Histograma consolidado — recursos por '+(GER.hf.per==='mes'?'mês':'semana')+'</div>'+
+      return '<div class="card"><div class="eyebrow" style="margin-bottom:8px">Histograma consolidado — recursos por '+(GER.hf.per==='semana'?'semana':(gerMedia()?'mês (média)':'mês (pico)'))+'</div>'+
         gerHistSel(rs)+
         '<svg class="chart" data-gerhistjunto="1" viewBox="0 0 900 320" style="max-height:56vh;margin-top:8px"></svg>'+
         '<div class="legend" style="margin-top:4px">'+com.map(function(r){
@@ -37647,7 +37750,7 @@
     var pers=gerPeriodos(eixo);
     var rep=pers.map(function(p){ var b=p.idx[0]; p.idx.forEach(function(i){ if(totP[i]>totP[b])b=i; }); return b; });
     return {datas:pers.map(function(p){ return p.d; }),rots:pers.map(function(p){ return p.lab; }),pers:pers,eixo:eixo,series:series,
-      pilhas:series.map(function(x){ return {nome:x.r.nome,cor:gerCor(x.r.id),v:rep.map(function(i){ return x.prev[i]; })}; }),
+      pilhas:series.map(function(x){ return {nome:x.r.nome,cor:gerCor(x.r.id),v:gerMedia()?pers.map(function(p){ return gerPico(x.prev,p); }):rep.map(function(i){ return x.prev[i]; })}; }),
       real:pers.map(function(p){ return gerPico(totR,p); }),totP:totP,totR:totR,rep:rep};
   }
   /** Barras empilhadas por período e uma linha de realizado. rots = rótulos (semana ou mês). */
@@ -37666,7 +37769,7 @@
       var base=0, lab=rot(i);
       pilhas.forEach(function(p){
         var v2=p.v[i]||0; if(!(v2>0))return;
-        s+='<rect x="'+(xx(i)+bw*0.1).toFixed(1)+'" y="'+yy(base+v2).toFixed(1)+'" width="'+Math.max(0.5,bw*0.8).toFixed(1)+'" height="'+Math.max(0,yy(base)-yy(base+v2)).toFixed(1)+'" fill="'+p.cor+'" opacity="'+(pilhas.length>1?'.85':'.5')+'"><title>'+escAttr(p.nome)+' · '+escAttr(lab)+': '+fmtBR(v2)+'</title></rect>';
+        s+='<rect x="'+(xx(i)+bw*0.1).toFixed(1)+'" y="'+yy(base+v2).toFixed(1)+'" width="'+Math.max(0.5,bw*0.8).toFixed(1)+'" height="'+Math.max(0,yy(base)-yy(base+v2)).toFixed(1)+'" fill="'+p.cor+'" opacity="'+(pilhas.length>1?'.85':'.5')+'"><title>'+escAttr(p.nome)+' · '+escAttr(lab)+': '+(gerMedia()&&Math.abs(v2-Math.round(v2))>0.05?fmtDec(v2,1):fmtBR(v2))+'</title></rect>';
         base+=v2;
       });
     }
@@ -37692,7 +37795,7 @@
     if(typeof XLSX==='undefined'){ alert('A biblioteca de planilhas não carregou. Recarregue a página e tente de novo.'); return; }
     var rs=gerProntas().filter(function(r){ return r.hist2&&r.hist2.datas.length; });
     if(!rs.length){ alert('Nenhuma obra selecionada tem histograma.'); return; }
-    var hf=GER.hf, mes=hf.per==='mes', wb=XLSX.utils.book_new(), usados={};
+    var hf=GER.hf, mes=hf.per!=='semana', media=gerMedia(), wb=XLSX.utils.book_new(), usados={};
     var nomeAba=function(t){
       var b=String(t).replace(/[\[\]:*?\/\\]/g,' ').replace(/\s+/g,' ').trim().slice(0,28)||'Obra', n=b, i=2;
       while(usados[n.toLowerCase()]){ n=b.slice(0,26)+' '+(i++); }
@@ -37705,29 +37808,32 @@
     var hoje=new Date();
     // Filtros
     var fl=[['Histograma gerencial — exportado em',hoje.toLocaleString('pt-BR')],
-      ['Período',mes?'Mensal (pico do mês)':'Semanal'],['Recursos',rotTipo],['Mão de obra',clas],
+      ['Período',mes?(media?'Mensal (média das semanas do mês)':'Mensal (pico do mês)'):'Semanal'],['Recursos',rotTipo],['Mão de obra',clas],
       ['Função',hf.funcao?(O.fun[hf.funcao]||hf.funcao):'Todas'],['Grupo de equipamento',hf.grupo?(O.grp[hf.grupo]||hf.grupo):'Todos'],
       ['Equipamento',hf.equip?(O.eqp[hf.equip]||hf.equip):'Todos'],
       ['Realizado',hf.parte==='proprio'?'Só próprio':(hf.parte==='terceiro'?'Só terceiro':'Próprio + terceiro')],[],
       ['Obra','Cronograma considerado']];
     rs.forEach(function(r){ fl.push([r.nome,r.cenarioUsado||'']); });
     fl.push([]); fl.push(['As abas "Consolidado" e de cada obra seguem os filtros acima. A aba "Dados" traz todos os recursos, sem filtro.']);
-    fl.push(['Em todas as abas: um recurso (ou obra) por linha e um período por coluna — a 1ª linha é o rótulo do período, a 2ª a segunda-feira em que ele começa.'+(mes?' No mês vale o pico.':'')]);
+    fl.push(['Em todas as abas: um recurso (ou obra) por linha e um período por coluna — a 1ª linha é o rótulo do período, a 2ª a segunda-feira em que ele começa.'+(mes?(media?' No mês vale a média das semanas.':' No mês vale o pico.'):'')]);
     /* Layout pedido pela obra: RECURSO por linha, PERÍODO (semana ou mês) por coluna — duas
      * linhas de cabeçalho, o rótulo do período e a segunda-feira em que ele começa. */
     var cabPer=function(fixas,pers){
       return [fixas.concat(pers.map(function(p){ return p.lab; })),
               fixas.map(function(){ return ''; }).concat(pers.map(function(p){ return p.d; }))];
     };
-    var picoSoma=function(recs,p,fn){ var m=0; p.idx.forEach(function(i){ var t=0; recs.forEach(function(x){ t+=fn(x,i); }); m=Math.max(m,t); }); return m; };
+    var picoSoma=function(recs,p,fn){
+      var m=0, s2=0; p.idx.forEach(function(i){ var t=0; recs.forEach(function(x){ t+=fn(x,i); }); m=Math.max(m,t); s2+=t; });
+      return media?(p.idx.length?s2/p.idx.length:0):m;
+    };
     // Consolidado: uma linha por obra (previsto), o total e o realizado
     var C=gerHistConsolidado(rs);
     var linhas=cabPer(['Obra','Cronograma considerado'],C.pers);
     C.series.forEach(function(x){
       linhas.push([x.r.nome,x.r.cenarioUsado||''].concat(C.pers.map(function(p,j){
-        return r1(mes?x.prev[C.rep[j]]:x.prev[p.idx[0]]); })));
+        return r1(media?gerPico(x.prev,p):(mes?x.prev[C.rep[j]]:x.prev[p.idx[0]])); })));
     });
-    linhas.push(['Total previsto',''].concat(C.pers.map(function(p,j){ return r1(mes?C.totP[C.rep[j]]:C.totP[p.idx[0]]); })));
+    linhas.push(['Total previsto',''].concat(C.pers.map(function(p,j){ return r1(media?gerPico(C.totP,p):(mes?C.totP[C.rep[j]]:C.totP[p.idx[0]])); })));
     linhas.push(['Realizado',''].concat(C.pers.map(function(p,j){ return r1(C.real[j]); })));
     XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet(fl),'Filtros');
     XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet(linhas),'Consolidado');
