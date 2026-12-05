@@ -8013,8 +8013,39 @@
    * andam pelo mesmo caminho — mesma configuração, mesma janela, mesma conta. */
   function macroChaveEap(nome){ return 'eap::'+nome; }
   function macroEhEap(m){ return String(m||'').indexOf('eap::')===0; }
-  function macroRotulo(m){ return macroEhEap(m)?String(m).slice(5):String(m||''); }
-  function macroTipoTxt(m){ return macroEhEap(m)?'macrofluxo':'macro-grupo'; }
+  /* ---------- Equipe compartilhada do HISTOGRAMA ('cmp::id') ----------
+   * Uma equipe física que atende vários serviços escolhidos à mão — sem depender de macro-grupo
+   * nem de macrofluxo. Mora no mesmo lugar do macro (EQUIPE_MACRO, da obra) e anda pelo mesmo
+   * caminho: os serviços marcados param de contar equipe própria e a equipe do conjunto fica
+   * mobilizada do começo do primeiro ao fim do último. A diferença está em quantas equipes
+   * contam numa semana: a equipe 1 de um serviço e a equipe 1 de outro são a MESMA gente, então
+   * contam uma vez — igual à equipe compartilhada de produção do cadastro de serviços.
+   * {ativo, porEquipe, nome, svcs:[id do serviço], crew:[{resourceId,qty,mob,demob,terc}]} */
+  function macroEhCmp(m){ return String(m||'').indexOf('cmp::')===0; }
+  function macroRotulo(m){
+    if(macroEhCmp(m)){ var c=EQUIPE_MACRO[m]; return (c&&c.nome)||'Equipe compartilhada'; }
+    return macroEhEap(m)?String(m).slice(5):String(m||'');
+  }
+  function macroTipoTxt(m){ return macroEhCmp(m)?'equipe compartilhada':macroEhEap(m)?'macrofluxo':'macro-grupo'; }
+  /** Cria uma equipe compartilhada. Com um serviço de partida, ele já entra nela e a equipe
+   *  típica dele vira a do conjunto — o histograma não muda até outro serviço ser marcado. */
+  function cmpNova(si){
+    var sv=(si!=null&&SERV[si])?SERV[si]:null;
+    var nome=prompt('Nome da equipe compartilhada (ex.: Equipe de drenagem):',sv?('Equipe '+sv.n):'Equipe compartilhada');
+    if(nome==null)return null;
+    nome=String(nome).trim()||'Equipe compartilhada';
+    var k='cmp::'+Date.now().toString(36)+Math.random().toString(36).slice(2,6);
+    var crew=[];
+    if(sv)((sv.cfg&&sv.cfg.crew)||[]).forEach(function(it){
+      if(!it||!it.resourceId)return;
+      var n={resourceId:it.resourceId,qty:+it.qtyPerTeam||0};
+      if(+it.mob>0)n.mob=+it.mob; if(+it.demob>0)n.demob=+it.demob; if(it.terc)n.terc=true;
+      crew.push(n);
+    });
+    EQUIPE_MACRO[k]={ativo:true,porEquipe:true,nome:nome,svcs:sv?[sv.id]:[],crew:crew};
+    macroDirty();
+    return k;
+  }
   /** Os macrofluxos da EAP que têm serviço nesta obra, na ordem da EAP. */
   function macrosDaEap(){
     var vistos={}, out=[];
@@ -8029,6 +8060,7 @@
   /** Este serviço pertence a este macro? Vale para os dois tipos. */
   function macroTem(m,sv){
     if(!sv)return false;
+    if(macroEhCmp(m)){ var cc=EQUIPE_MACRO[m]; return !!(cc&&Array.isArray(cc.svcs)&&cc.svcs.indexOf(sv.id)>=0); }
     if(!macroEhEap(m))return macroDe(sv)===m;
     var e=(typeof retiEtapaDe==='function')?retiEtapaDe(sv.id):null;
     return !!(e&&e.nome===macroRotulo(m));
@@ -8162,6 +8194,10 @@
       var k=macroChaveEap(n);
       if(!vistos[k]){ vistos[k]=true; out.push(k); }
     });
+    // As equipes compartilhadas do histograma, por último e na ordem do nome.
+    Object.keys(EQUIPE_MACRO).filter(function(k){ return macroEhCmp(k)&&EQUIPE_MACRO[k]&&!vistos[k]; })
+      .sort(function(a,b){ return macroRotulo(a).localeCompare(macroRotulo(b),'pt-BR'); })
+      .forEach(function(k){ vistos[k]=true; out.push(k); });
     return out;
   }
   function macroCfg(m){
@@ -8177,7 +8213,7 @@
   function macroPorEquipe(m){
     var c=EQUIPE_MACRO[m];
     if(c&&c.porEquipe!=null)return !!c.porEquipe;
-    return macroEhEap(m);
+    return macroEhEap(m)||macroEhCmp(m);
   }
   /** O serviço está sob um macro-grupo ligado? Então a equipe típica dele não conta. */
   /** O macro LIGADO que responde por este serviço (macro-grupo primeiro, macrofluxo depois),
@@ -8186,6 +8222,7 @@
     var m=macroDe(s);
     if(m&&macroAtivo(m))return m;
     var achou='';
+    Object.keys(EQUIPE_MACRO).forEach(function(k){ if(!achou&&macroEhCmp(k)&&macroAtivo(k)&&macroTem(k,s))achou=k; });
     macrosDaEap().forEach(function(n){
       var k=macroChaveEap(n);
       if(!achou&&macroAtivo(k)&&macroTem(k,s))achou=k;
@@ -8209,8 +8246,9 @@
     var limpo={};
     Object.keys(EQUIPE_MACRO).forEach(function(m){
       var c=EQUIPE_MACRO[m];
-      if(c&&(c.ativo||(c.crew&&c.crew.length))){
+      if(c&&(c.ativo||(c.crew&&c.crew.length)||macroEhCmp(m))){
         limpo[m]={ativo:!!c.ativo,crew:(c.crew||[]).slice()};
+        if(macroEhCmp(m)){ limpo[m].nome=c.nome||''; limpo[m].svcs=(c.svcs||[]).slice(); }
         if(c.eqPadrao)limpo[m].eqPadrao=c.eqPadrao;   // de qual equipe padrão veio
         if(c.porEquipe!=null)limpo[m].porEquipe=!!c.porEquipe;
       }
@@ -9285,14 +9323,19 @@
       return '<option value="m::'+escAttr(m)+'"'+(eqMacro===m?' selected':'')+'>'+escAttr(macroRotulo(m))+
         ' ('+n+' serviço'+(n===1?'':'s')+')'+(macroAtivo(m)?' · ligado':'')+'</option>';
     };
-    var listaMacro=macrosEmUso().filter(function(m){ return !macroEhEap(m); });
+    var listaMacro=macrosEmUso().filter(function(m){ return !macroEhEap(m)&&!macroEhCmp(m); });
     var listaFluxo=macrosEmUso().filter(macroEhEap);
+    var listaCmp=macrosEmUso().filter(macroEhCmp);
     var equipeSel='<select class="esel" id="histSvcSel" style="max-width:300px">'+
       '<optgroup label="Macro-grupo (equipe fica o período todo)">'+
         listaMacro.map(optMacro).join('')+
       '</optgroup>'+
       (listaFluxo.length?('<optgroup label="Macrofluxo da EAP (equipe fica o período todo)">'+
         listaFluxo.map(optMacro).join('')+'</optgroup>'):'')+
+      '<optgroup label="Equipe compartilhada (uma equipe para os serviços que você escolher)">'+
+        listaCmp.map(optMacro).join('')+
+        '<option value="m::__novacmp">+ Nova equipe compartilhada…</option>'+
+      '</optgroup>'+
       '<optgroup label="Serviço (equipe acompanha as equipes ativas)">'+
         SERV.map(function(s,si){
           var sob=servicoSobMacro(s);
@@ -9310,6 +9353,25 @@
       });
       var jan=(hist.janelaMacro||{})[eqMacro];
       var mPorEq=macroPorEquipe(eqMacro), mPico=(hist.picoEquipesMacro||{})[eqMacro]||0;
+      var ehCmp=macroEhCmp(eqMacro), cmpBloco='';
+      if(ehCmp){
+        cmpBloco=
+          '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px">'+
+            '<span class="note" style="margin:0;font-weight:600">Nome</span>'+
+            '<input class="einp" id="cmpNome" value="'+escAttr(mc.nome||'')+'" style="width:260px">'+
+            '<button class="btn" id="cmpExcluir" title="Apaga esta equipe compartilhada. Os serviços voltam a contar a equipe típica deles.">Excluir equipe compartilhada</button>'+
+          '</div>'+
+          '<div class="note" style="margin:0 0 4px">Serviços que dividem esta equipe — a mesma gente faz todos eles:</div>'+
+          '<div class="lotchips" style="margin-bottom:10px">'+
+            SERV.map(function(x){
+              var on=macroTem(eqMacro,x), outro='';
+              if(!on){ var sob=servicoSobMacro(x); if(sob)outro=' · em '+macroRotulo(sob); }
+              return '<label class="lotchip'+(on?' on':' other')+'" style="cursor:pointer" title="'+escAttr(x.n+outro)+'">'+
+                '<input type="checkbox" data-cmpsvc="'+escAttr(x.id)+'"'+(on?' checked':'')+'>'+escAttr(x.n)+
+                (outro?'<span class="note" style="margin:0 0 0 4px">'+escAttr(outro)+'</span>':'')+'</label>';
+            }).join('')+
+          '</div>';
+      }
       var mRows=mCrew.map(function(item){
         var r=RECURSOS.filter(function(x){return x.id===item.resourceId;})[0]; if(!r)return '';
         if(apoioTemDist(item))return '<tr><td>'+escAttr(r.n)+'</td><td class="note">'+(r.tipo==='funcao'?'Função':'Equipamento')+'</td>'+
@@ -9330,9 +9392,10 @@
       corpoEquipe=
         '<div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:10px">'+equipeSel+
           '<label class="lotchip'+(mc.ativo?' on':' other')+'" style="cursor:pointer">'+
-            '<input type="checkbox" id="macroAtivo"'+(mc.ativo?' checked':'')+'>Dimensionar '+escAttr(macroRotulo(eqMacro))+' por '+macroTipoTxt(eqMacro)+'</label>'+
+            '<input type="checkbox" id="macroAtivo"'+(mc.ativo?' checked':'')+'>'+
+            (ehCmp?'Contar esta equipe no histograma':('Dimensionar '+escAttr(macroRotulo(eqMacro))+' por '+macroTipoTxt(eqMacro)))+'</label>'+
           '<select class="esel" id="macroPorEquipe" title="Como a quantidade abaixo entra no histograma">'+
-            '<option value="1"'+(mPorEq?' selected':'')+'>Quantidade por equipe × equipes ativas no Tempo-Caminho</option>'+
+            '<option value="1"'+(mPorEq?' selected':'')+'>'+(ehCmp?'Quantidade por equipe × equipes trabalhando (equipe 1 de um serviço = equipe 1 do outro)':'Quantidade por equipe × equipes ativas no Tempo-Caminho')+'</option>'+
             '<option value="0"'+(mPorEq?'':' selected')+'>Quantidade fixa no período todo</option>'+
           '</select>'+
           '<span class="note">'+svcsDoMacro.length+' serviço(s) no grupo'+
@@ -9340,20 +9403,26 @@
             ' · total mobilizado'+(mPorEq?' no pico':'')+': <b style="color:var(--ink)">'+
             fmtBR((hist.totalByMacro||{})[eqMacro]||0)+'</b></span>'+
         '</div>'+
+        cmpBloco+
         (SEM_COL_EQMACRO?'<div class="banner" style="margin-bottom:8px;border-color:var(--crit)">A coluna <b>equipe_macro</b> ainda não existe no banco. Rode <b>sql/36_equipe_macro.sql</b> no Supabase pra poder salvar.</div>':'')+
         (conflitos.length?('<div class="banner" style="margin-bottom:8px;border-color:var(--warn)">Serviços deste '+macroTipoTxt(eqMacro)+
           ' também estão sob <b>'+conflitos.map(function(k){ return escAttr(macroRotulo(k)); }).join('</b>, <b>')+
           '</b>, que está ligado. As duas equipes contam no histograma — se for a mesma gente, desligue uma.</div>'):'')+
         (!svcsDoMacro.length
           ? ('<div class="banner" style="margin-bottom:8px"><div>Nenhum serviço está em <b>'+escAttr(macroRotulo(eqMacro))+'</b>. '+
-            (macroEhEap(eqMacro)
+            (ehCmp
+              ? 'Marque acima os serviços que esta equipe atende — sem serviço ela não tem período nem o que executar.'
+              : macroEhEap(eqMacro)
               ? 'Ligue os serviços a itens deste macrofluxo em <b>Cadastro → EAP de serviços</b> — sem isso o macrofluxo não tem período nem o que executar.'
               : 'Marque o macro-grupo dos serviços em <b>Tempo Caminho → Serviços</b> — sem isso o grupo não tem período nem o que executar.')+'</div></div>')
           : (mc.ativo
             ? ('<div class="note" style="margin-bottom:8px">A equipe abaixo responde por <b>'+svcsDoMacro.map(function(s){return escAttr(s.n);}).join(', ')+'</b>'+
                (jan?(' e fica mobilizada de <b>'+rotSem(calWeekDate(jan.ini))+'</b> a <b>'+rotSem(calWeekDate(jan.fim))+'</b>'):'')+
-               (mPorEq?('. A quantidade é de <b>uma equipe</b> e entra no histograma multiplicada, semana a semana, pelas equipes trabalhando nesses serviços no Tempo-Caminho '+
-                 '(somando todos os serviços; equipe compartilhada conta uma vez; semana de vão entre serviços mantém o número da semana anterior)'):'')+
+               (mPorEq?(ehCmp
+                 ?('. A quantidade é de <b>uma equipe</b> e entra no histograma multiplicada, semana a semana, pelas equipes trabalhando nesses serviços no Tempo-Caminho — '+
+                   'a equipe 1 de um serviço e a equipe 1 de outro são a mesma gente e contam uma vez; semana de vão entre um serviço e outro mantém o número da semana anterior (a equipe não desmobiliza)')
+                 :('. A quantidade é de <b>uma equipe</b> e entra no histograma multiplicada, semana a semana, pelas equipes trabalhando nesses serviços no Tempo-Caminho '+
+                 '(somando todos os serviços; equipe compartilhada conta uma vez; semana de vão entre serviços mantém o número da semana anterior)')):'')+
                '. A equipe típica desses serviços <b>deixou de contar</b> — o que estiver cadastrada lá continua guardado, só não entra no histograma enquanto isto estiver ligado.</div>')
             : ('<div class="note" style="margin-bottom:8px">Ligue a chave acima pra esta equipe entrar no histograma. Enquanto estiver desligada, cada serviço d'+(macroEhEap(eqMacro)?'o macrofluxo':'o grupo')+' continua contando a equipe típica dele.</div>')))+
         (!mCrew.length?'<div class="note">Nenhum recurso nesta equipe de macro-grupo ainda. Busque abaixo pra adicionar.</div>':
@@ -9413,11 +9482,14 @@
       ):'';
       corpoEquipe=
         (SERV.length?'<div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:10px">'+equipeSel+
-          (svc?'<span class="note">'+svc.eq+' equipe(s) — total mobilizado: <b style="color:var(--ink)">'+fmtBR(hist.totalByService[svcSel]||0)+'</b></span>':'')+'</div>':'')+
+          (svc?'<span class="note">'+svc.eq+' equipe(s) — total mobilizado: <b style="color:var(--ink)">'+fmtBR(hist.totalByService[svcSel]||0)+'</b></span>':'')+
+          (svc&&!sobMacro?'<button class="btn" id="cmpDoServico" title="Cria uma equipe compartilhada começando por este serviço (com a equipe típica dele) — depois é só marcar os outros serviços que a mesma equipe faz">⇄ Compartilhar esta equipe com outros serviços</button>':'')+
+          '</div>':'')+
         (svc?turno2HTML(svc):'')+
         (sobMacro?('<div class="banner" style="margin-bottom:8px;background:var(--accent-soft);border-color:var(--accent)"><div>'+
-          'Este serviço está em <b>'+escAttr(sobMacro)+'</b>, que está dimensionado por macro-grupo — então a equipe abaixo <b>não entra no histograma</b>. '+
-          'Ela fica guardada e volta a valer se o macro-grupo for desligado.</div></div>'):'')+
+          'Este serviço está em <b>'+escAttr(macroRotulo(sobMacro))+'</b> ('+macroTipoTxt(sobMacro)+(macroEhCmp(sobMacro)?' ligada':' ligado')+' no histograma) — então a equipe abaixo <b>não entra no histograma</b>. '+
+          'Ela fica guardada e volta a valer se '+(macroEhCmp(sobMacro)?'o serviço sair da equipe compartilhada ou ela for desligada':'o '+macroTipoTxt(sobMacro)+' for desligado')+'.</div>'+
+          '<button class="btn" data-abremacro="'+escAttr(sobMacro)+'" style="margin-left:auto">Abrir '+escAttr(macroRotulo(sobMacro))+'</button></div>'):'')+
         (!svc?'<div class="note">Cadastre um serviço pra montar a equipe típica.</div>':
           (!crew.length?'<div class="note">Nenhum recurso na equipe deste serviço ainda. Busque abaixo pra adicionar.</div>':
           '<div class="tbl-wrap"><table class="edtbl"><thead><tr><th>Recurso</th><th>Tipo</th><th>Qtd. por equipe</th><th class="r">Total ('+svc.eq+' equipe'+(svc.eq>1?'s':'')+')</th>'+JANELA_TH+'<th></th></tr></thead><tbody>'+crewRows+'</tbody></table></div>')
@@ -17330,9 +17402,45 @@
       var svcSelEl=document.getElementById('histSvcSel');
       if(svcSelEl)svcSelEl.addEventListener('change',function(){
         var v=String(svcSelEl.value||'');
+        if(v==='m::__novacmp'){
+          var k=cmpNova(HIST_MACRO?null:(HIST_SVC==null?(SERV.length?0:null):HIST_SVC));
+          if(k)HIST_MACRO=k;
+          go('cr-hist'); return;
+        }
         if(v.indexOf('m::')===0){ HIST_MACRO=v.slice(3); }
         else { HIST_MACRO=null; HIST_SVC=+v.slice(3); }
         go('cr-hist');
+      });
+      var cmpSv=document.getElementById('cmpDoServico');
+      if(cmpSv)cmpSv.addEventListener('click',function(){
+        var k=cmpNova(HIST_SVC==null?(SERV.length?0:null):HIST_SVC);
+        if(k){ HIST_MACRO=k; go('cr-hist'); }
+      });
+      document.querySelectorAll('[data-abremacro]').forEach(function(b){
+        b.addEventListener('click',function(){ HIST_MACRO=b.getAttribute('data-abremacro'); go('cr-hist'); });
+      });
+      var cmpNomeEl=document.getElementById('cmpNome');
+      if(cmpNomeEl)cmpNomeEl.addEventListener('change',function(){
+        if(!HIST_MACRO||!macroEhCmp(HIST_MACRO))return;
+        macroCfg(HIST_MACRO).nome=cmpNomeEl.value.trim()||'Equipe compartilhada';
+        macroDirty(); go('cr-hist');
+      });
+      var cmpDel=document.getElementById('cmpExcluir');
+      if(cmpDel)cmpDel.addEventListener('click',function(){
+        if(!HIST_MACRO||!macroEhCmp(HIST_MACRO))return;
+        if(!confirm('Excluir a equipe compartilhada "'+macroRotulo(HIST_MACRO)+'"?\n\nOs serviços dela voltam a contar a equipe típica de cada um.'))return;
+        delete EQUIPE_MACRO[HIST_MACRO]; HIST_MACRO=null;
+        macroDirty(); go('cr-hist');
+      });
+      document.querySelectorAll('[data-cmpsvc]').forEach(function(cb){
+        cb.addEventListener('change',function(){
+          if(!HIST_MACRO||!macroEhCmp(HIST_MACRO))return;
+          var c=macroCfg(HIST_MACRO), id=cb.getAttribute('data-cmpsvc');
+          var l=(c.svcs||[]).filter(function(x){ return x!==id; });
+          if(cb.checked)l.push(id);
+          c.svcs=l;
+          macroDirty(); go('cr-hist');
+        });
       });
       var mAtivo=document.getElementById('macroAtivo');
       if(mAtivo)mAtivo.addEventListener('change',function(){
@@ -21586,7 +21694,7 @@
         var vistos=[]; for(var w0=0;w0<tw;w0++)vistos.push({});
         (atbw.porEquipe||[]).forEach(function(eq){
           var sv=SERV[eq.si]; if(!macroTem(m,sv))return;
-          var ec=ecDe(sv), chave=ec?('g:'+ec.g+'::'+eq.team):(eq.si+'::'+eq.team);
+          var ec=ecDe(sv), chave=macroEhCmp(m)?('t::'+eq.team):ec?('g:'+ec.g+'::'+eq.team):(eq.si+'::'+eq.team);
           eq.sem.forEach(function(c){ if(c>=1&&c<=tw)vistos[c-1][chave]=true; });
         });
         var ult=0; pico=0;
@@ -22213,7 +22321,7 @@
     ['Lotes','Lotes na sequência executiva (Ordem), pacote contratual e uma coluna por serviço com a quantidade — o cabeçalho da coluna é o nome exato do serviço.'],
     ['TempoCaminho','Uma linha por equipe em cada lote × serviço: Servico, Equipe (1, 2…), Lote, SemanaInicio (ou DataInicio). Com SemanaFim + Quantidade (ou DistribuicaoSemanal "q1;q2;…") a importação reproduz as semanas da planilha.'],
     ['Equipes','Equipe típica de cada serviço: Servico, Tipo (Função/Equipamento), Recurso, Quantidade POR EQUIPE e, opcional, semana de mobilização/desmobilização.'],
-    ['EquipesMacro','Equipe dimensionada pelo macrofluxo da EAP ou por macro-grupo: Macro, TipoMacro (Macrofluxo/Macro-grupo), Ligado, PorEquipe (sim = multiplica pelas equipes ativas), Tipo, Recurso, Quantidade.'],
+    ['EquipesMacro','Equipe dimensionada pelo macrofluxo da EAP, por macro-grupo ou compartilhada entre serviços: Macro, TipoMacro (Macrofluxo/Macro-grupo/Equipe compartilhada), Ligado, PorEquipe (sim = multiplica pelas equipes ativas), Tipo, Recurso, Quantidade. Na equipe compartilhada, Servicos traz os serviços dela separados por ";".'],
     ['Apoio','Apoio administrativo (indireto): Nivel 1/2/3, Tipo, Recurso, Quantidade e janela. Item que não existe é criado.'],
     ['Histograma','Só referência: o histograma calculado, recurso × semana. NÃO é importado — aqui o histograma sai da equipe típica × equipes trabalhando no Tempo-Caminho.']
   ];
@@ -22225,7 +22333,7 @@
       'SemanaInicio','SemanaAlvo','ProdutividadesEquipes','Grupo','EquipeCompartilhada','LimiteCompartilhado','CotaCompartilhada'],
     TempoCaminho:['Servico','Equipe','Lote','SemanaInicio','SemanaFim','Duracao','Quantidade','LoteOrdem','DataInicio','DataFim','DistribuicaoSemanal'],
     Equipes:['Servico','Tipo','Recurso','Quantidade por equipe','Mobiliza (semana)','Desmobiliza (semana)','Terceiro'],
-    EquipesMacro:['Macro','TipoMacro','Ligado','PorEquipe','Tipo','Recurso','Quantidade','Mobiliza (semana)','Desmobiliza (semana)','Terceiro','Distribuicao']
+    EquipesMacro:['Macro','TipoMacro','Ligado','PorEquipe','Tipo','Recurso','Quantidade','Mobiliza (semana)','Desmobiliza (semana)','Terceiro','Distribuicao','Servicos']
   };
   function pacDataBR(d){ return d?(('0'+d.getDate()).slice(-2)+'/'+('0'+(d.getMonth()+1)).slice(-2)+'/'+d.getFullYear()):''; }
   function pacIsoBR(iso){ return iso?String(iso).slice(8,10)+'/'+String(iso).slice(5,7)+'/'+String(iso).slice(0,4):''; }
@@ -22315,13 +22423,14 @@
     var em=[PAC_CAB.EquipesMacro];
     if(!vazio)Object.keys(EQUIPE_MACRO).forEach(function(m){
       var c=EQUIPE_MACRO[m]; if(!c||!Array.isArray(c.crew))return;
+      var svs=macroEhCmp(m)?SERV.filter(function(x){ return macroTem(m,x); }).map(function(x){ return x.n; }).join('; '):'';
       c.crew.forEach(function(it){
         var r=recDe[it.resourceId]; if(!r)return;
-        em.push([macroRotulo(m),macroEhEap(m)?'Macrofluxo':'Macro-grupo',c.ativo?'sim':'não',macroPorEquipe(m)?'sim':'não',
-          tipoTxt(r),r.n,+it.qty||0,(+it.mob>0)?+it.mob:'',(+it.demob>0)?+it.demob:'',it.terc?'sim':'',apoioDistTxt(it)]);
+        em.push([macroRotulo(m),macroEhCmp(m)?'Equipe compartilhada':macroEhEap(m)?'Macrofluxo':'Macro-grupo',c.ativo?'sim':'não',macroPorEquipe(m)?'sim':'não',
+          tipoTxt(r),r.n,+it.qty||0,(+it.mob>0)?+it.mob:'',(+it.demob>0)?+it.demob:'',it.terc?'sim':'',apoioDistTxt(it),svs]);
       });
     });
-    add('EquipesMacro',em,[26,12,7,9,12,40,10,10,10,9,30]);
+    add('EquipesMacro',em,[26,12,7,9,12,40,10,10,10,9,30,40]);
 
     var ap=[APOIO_HEADER.concat(['Distribuicao','Terceiro'])];
     if(!vazio)APOIO.forEach(function(a){
@@ -22565,15 +22674,31 @@
         var col=pacCols(aoa[0]);
         var cN=col('Macro'), cTM=col('TipoMacro','Tipo do macro'), cL=col('Ligado'), cP=col('PorEquipe','Por equipe'),
             cT=col('Tipo'), cR=col('Recurso'), cQ=col('Quantidade'), cM=col('Mobiliza (semana)','Mobiliza'), cD=col('Desmobiliza (semana)','Desmobiliza'), cTe=col('Terceiro'),
-            cDi=col('Distribuicao');
+            cDi=col('Distribuicao'), cSv=col('Servicos','Serviços');
         if(cN<0)cN=0;
         var toc={};
         for(var i=1;i<aoa.length;i++){
           var r=aoa[i], nome=pacTxt(r,cN), nomeR=pacTxt(r,cR); if(!nome||!nomeR)continue;
-          var tm=normName(pacTxt(r,cTM));
-          var chave=(/GRUPO/.test(tm))?nome:macroChaveEap(nome);   // sem tipo: macrofluxo da EAP
+          var tm=normName(pacTxt(r,cTM)), ehC=/COMPART/.test(tm), chave;
+          if(ehC){
+            // a equipe compartilhada é achada pelo nome; não existindo, nasce aqui
+            chave=null;
+            Object.keys(EQUIPE_MACRO).forEach(function(k){ if(!chave&&macroEhCmp(k)&&normName(macroRotulo(k))===normName(nome))chave=k; });
+            if(!chave){ chave='cmp::'+Date.now().toString(36)+Math.random().toString(36).slice(2,6); EQUIPE_MACRO[chave]={ativo:true,porEquipe:true,nome:nome,svcs:[],crew:[]}; }
+          } else chave=(/GRUPO/.test(tm))?nome:macroChaveEap(nome);   // sem tipo: macrofluxo da EAP
           var c=macroCfg(chave);
-          if(!toc[chave]){ toc[chave]=true; c.crew=[]; c.ativo=pacSim(pacTxt(r,cL),true); res.macros++; }
+          if(!toc[chave]){
+            toc[chave]=true; c.crew=[]; c.ativo=pacSim(pacTxt(r,cL),true); res.macros++;
+            if(ehC&&pacTxt(r,cSv)){
+              var porNome={}; SERV.forEach(function(x){ porNome[normName(x.n)]=x.id; });
+              c.svcs=[];
+              pacTxt(r,cSv).split(';').forEach(function(n){
+                var id=porNome[normName(n)];
+                if(id&&c.svcs.indexOf(id)<0)c.svcs.push(id);
+                else if(!id&&n.trim()&&res.servSem.indexOf(n.trim())<0)res.servSem.push(n.trim());
+              });
+            }
+          }
           if(cP>=0&&pacTxt(r,cP))c.porEquipe=pacSim(pacTxt(r,cP),true);
           var qty=numPlanilha(r[cQ])||0; if(!(qty>0))continue;
           var rec=await pacRecurso(pacTipoRec(pacTxt(r,cT)),nomeR,res);
@@ -30756,7 +30881,7 @@
         return '<option value="'+escAttr(v)+'"'+(sel?' selected':'')+(travadoPor?' disabled':'')+'>'+
           escAttr(rot)+(travadoPor?(' · já é '+escAttr(travadoPor)):'')+'</option>';
       };
-      var fluxos=macros.filter(macroEhEap), grupos=macros.filter(function(m){ return !macroEhEap(m); });
+      var fluxos=macros.filter(macroEhEap), cmps=macros.filter(macroEhCmp), grupos=macros.filter(function(m){ return !macroEhEap(m)&&!macroEhCmp(m); });
       var optsMacro=function(lista){
         return lista.map(function(m){
           var travado=usadoMacro[m]&&catEqKey(usadoMacro[m])!==catEqKey(nome);
@@ -30772,7 +30897,8 @@
           }).join('')+
         '</optgroup>'+
         (fluxos.length?('<optgroup label="Macrofluxo da EAP (equipe fica o período todo)">'+optsMacro(fluxos)+'</optgroup>'):'')+
-        '<optgroup label="Macro-grupo (equipe fica o período todo)">'+optsMacro(grupos)+'</optgroup>';
+        '<optgroup label="Macro-grupo (equipe fica o período todo)">'+optsMacro(grupos)+'</optgroup>'+
+        (cmps.length?('<optgroup label="Equipe compartilhada entre serviços">'+optsMacro(cmps)+'</optgroup>'):'');
       var situacao;
       if(!a)situacao='<span class="note" style="margin:0">sem alvo nesta obra</span>';
       else if(s)situacao=crew.length
