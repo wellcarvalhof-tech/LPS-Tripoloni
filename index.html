@@ -1162,7 +1162,7 @@
      * outra pessoa, toda escrita no banco é recusada aqui, com o motivo — a leitura segue
      * normal. Presença e a própria trava passam. */
     if(!SB||!SB.from)return;
-    var LIVRE={presenca:1,edicao_travas:1,sugestoes:1};
+    var LIVRE={presenca:1,edicao_travas:1,sugestoes:1,inventario_equipamentos:1};
     var recusa=function(){
       var res={data:null,error:{message:'Esta tela está sendo editada por '+(TRAVA.email||'outra pessoa')+' — você está em modo de visualização e nada foi gravado.',code:'LPS_TRAVA'}};
       var p=new Proxy(function(){},{
@@ -36600,6 +36600,7 @@
     // Legendas ligadas ou desligadas: vale para todas as abas do painel e fica lembrado.
     try{ GER.semLeg=safeStore.getItem('lps-tripoloni-ger-semleg')==='1'; }catch(e){ GER.semLeg=false; }
     gerRender();
+    ginvCarrega(false).then(function(){ if(GER.aba==='hist')gerRender(); });
     await gerCarrega(false);
   }
   function gerFechar(){
@@ -37370,6 +37371,7 @@
     });
     var xh=document.getElementById('gerHistXls');
     if(xh)xh.addEventListener('click',gerExportaHist);
+    ginvLiga(el);
   }
   function gerAbreBtn(r){ return '<button class="btn" data-gerabre="'+escAttr(r.id)+'" style="padding:2px 8px;font-size:11px" title="Abrir a obra">abrir ↗</button>'; }
   function gerCardTit(r,extra){
@@ -37840,6 +37842,374 @@
     XLSX.utils.book_append_sheet(wb,wc,'Como preencher');
     XLSX.writeFile(wb,'modelo_histograma_obra.xlsx');
   }
+  /* ---------- Inventário de equipamentos ----------
+   * O histograma consolidado diz quanto as obras PRECISAM de cada equipamento; o inventário
+   * da empresa diz quanto ela TEM. Os dois se encontram pela FAMÍLIA do equipamento: o catálogo
+   * do app já usa o formato do setor de equipamentos ("ES - ESCAVADEIRA HIDRAULICA"), então o
+   * vínculo sai quase sempre sozinho — pelo nome da família e, se não der, pelo código com a
+   * mesma primeira palavra (o código sozinho engana: CP é caminhão pipa no inventário e
+   * carreta prancha no catálogo). O que não casar se acerta à mão em "Vínculos".
+   *
+   * Com um grupo ou um equipamento escolhido no histograma, a régua é a frota dessas famílias
+   * nas situações marcadas; a parte das barras acima dela é o que falta. Mora na tabela
+   * inventario_equipamentos (migração 45); sem ela, fica guardado só neste navegador. */
+  // item: [obra, prefixo, espécie, categoria, família, nome da família, fabricante, modelo, ano, situação]
+  var GINV={itens:null,arquivo:'',em:'',id:null,vinc:{},lido:false,carregando:false,semTabela:false,erro:'',
+    sitOff:{},agr:'categoria',soFiltro:true};
+  (function(){ try{
+    var c=JSON.parse(safeStore.getItem('lps-tripoloni-ginv-cfg')||'{}')||{};
+    if(c.sitOff)GINV.sitOff=c.sitOff; if(c.agr)GINV.agr=c.agr; if(c.soFiltro!=null)GINV.soFiltro=!!c.soFiltro;
+  }catch(e){} })();
+  function ginvCfgGrava(){ try{ safeStore.setItem('lps-tripoloni-ginv-cfg',JSON.stringify({sitOff:GINV.sitOff,agr:GINV.agr,soFiltro:GINV.soFiltro})); }catch(e){} }
+  /* Planilha exportada de outro sistema às vezes traz caractere de controle no lugar de letra
+   * acentuada ("VEI\x8dCULO"): sai na leitura e na comparação. */
+  function ginvLimpa(v){ return String(v==null?'':v).replace(/[\u0000-\u001f\u007f-\u009f]/g,''); }
+  function ginvN(v){ return normName(ginvLimpa(v)); }
+  function ginvSitK(v){ return ginvN(v)||'(SEM SITUACAO)'; }
+  /** Situações do inventário, da mais frequente para a menos: [{k, nome, n}]. */
+  function ginvSits(){
+    var por={}, out=[];
+    (GINV.itens||[]).forEach(function(it){
+      var k=ginvSitK(it[9]);
+      if(!por[k]){ por[k]={k:k,nome:String(it[9]||'').trim()||'(sem situação)',n:0}; out.push(por[k]); }
+      por[k].n++;
+    });
+    return out.sort(function(a,b){ return b.n-a.n; });
+  }
+  function ginvSitConta(k){ return GINV.sitOff[k]!==true; }
+  function ginvFamK(v){ return ginvN(v); }
+  /** Famílias do inventário: {chave: {k, cod, nome, cat, n}}. */
+  var _GINVF=null, _GINVF_REF=null;
+  function ginvFamilias(){
+    if(_GINVF&&_GINVF_REF===GINV.itens)return _GINVF;
+    var F={};
+    (GINV.itens||[]).forEach(function(it){
+      var k=ginvFamK(it[4]); if(!k)return;
+      if(!F[k])F[k]={k:k,cod:String(it[4]).trim(),nome:String(it[5]||it[4]).trim(),cat:String(it[3]||'').trim(),n:0};
+      F[k].n++;
+    });
+    _GINVF=F; _GINVF_REF=GINV.itens;
+    return F;
+  }
+  function ginvSepara(nome){
+    var m=/^\s*([A-Za-z0-9]{1,6})\s+-\s+(.+)$/.exec(String(nome||''));
+    return m?{cod:m[1],nome:m[2]}:{cod:'',nome:String(nome||'')};
+  }
+  function ginvPal1(t){ return (ginvN(t).split(' ')[0])||''; }
+  /** A família que o app acha sozinho para um equipamento do histograma, ou ''. */
+  function ginvAuto(eqNome){
+    var F=ginvFamilias(), p=ginvSepara(eqNome), nN=ginvN(p.nome), nA=ginvN(eqNome), achou='';
+    Object.keys(F).forEach(function(k){
+      if(achou)return;
+      var fn=ginvN(F[k].nome);
+      if(fn===nN||fn===nA||k===nA)achou=k;
+    });
+    if(!achou&&p.cod){ var f=F[ginvN(p.cod)]; if(f&&(ginvPal1(f.nome)===ginvPal1(p.nome)||ginvN(f.nome)===f.k))achou=f.k; }
+    return achou;
+  }
+  /** A família de um equipamento: a escolhida à mão (pode ser "nenhuma") ou a automática. */
+  function ginvFamDe(eqK,eqNome){
+    if(Object.prototype.hasOwnProperty.call(GINV.vinc,eqK))return GINV.vinc[eqK]||'';
+    return ginvAuto(eqNome);
+  }
+  /** Equipamentos que aparecem no histograma das obras selecionadas: {k: {n, cat}}. */
+  function ginvEquipDasObras(rs){
+    var E={};
+    rs.forEach(function(r){ ((r.hist2&&r.hist2.recs)||[]).forEach(function(x){
+      if(x.tipo!=='equipamento'||E[x.k])return;
+      E[x.k]={k:x.k,n:x.n,cat:x.cat||''};
+    }); });
+    return E;
+  }
+  /** As famílias que entram na régua com os filtros de agora. null = sem régua (é preciso
+   *  olhar equipamentos e escolher um grupo ou um equipamento). */
+  function ginvFiltro(rs){
+    if(!GINV.itens||GER.hist!=='eq'||!(GER.hf.grupo||GER.hf.equip))return null;
+    var fams={}, sem=[], eqs=[];
+    rs.forEach(function(r){ ((r.hist2&&r.hist2.recs)||[]).forEach(function(x){
+      if(x.tipo!=='equipamento'||!gerHfPassa(x)||eqs.indexOf(x.k)>=0)return;
+      eqs.push(x.k);
+      var f=ginvFamDe(x.k,x.n);
+      if(f)fams[f]=1; else sem.push(x.n);
+    }); });
+    var rot=GER.hf.equip
+      ? ((gerHfOpcoes(rs).eqp[GER.hf.equip])||GER.hf.equip)
+      : ((gerHfOpcoes(rs).grp[GER.hf.grupo])||GER.hf.grupo);
+    return {fams:fams,famK:Object.keys(fams),sem:sem,rot:rot};
+  }
+  /** A régua: quantos itens das famílias filtradas, nas situações que contam. */
+  function ginvCapacidade(rs){
+    var F=ginvFiltro(rs); if(!F)return null;
+    var n=0, porSit={};
+    GINV.itens.forEach(function(it){
+      if(!F.fams[ginvFamK(it[4])])return;
+      var sk=ginvSitK(it[9]); porSit[sk]=(porSit[sk]||0)+1;
+      if(ginvSitConta(sk))n++;
+    });
+    return {v:n,porSit:porSit,F:F};
+  }
+  function ginvRotAgr(it){
+    if(GINV.agr==='familia'){ var f=ginvFamilias()[ginvFamK(it[4])]; return f?((f.cod!==f.nome?f.cod+' - ':'')+f.nome):'(sem família)'; }
+    if(GINV.agr==='obra')return String(it[0]||'').trim()||'(sem obra)';
+    return String(it[3]||'').trim()||'(sem categoria)';
+  }
+  /** Resumo por situação, agrupado por categoria, família ou obra do inventário. */
+  function ginvResumo(rs){
+    var F=GINV.soFiltro?ginvFiltro(rs):null, sits=ginvSits(), por={}, ordem=[], tot={n:0};
+    GINV.itens.forEach(function(it){
+      if(F&&!F.fams[ginvFamK(it[4])])return;
+      var g=ginvRotAgr(it), sk=ginvSitK(it[9]);
+      if(!por[g]){ por[g]={g:g,n:0}; ordem.push(g); }
+      por[g][sk]=(por[g][sk]||0)+1; por[g].n++;
+      tot[sk]=(tot[sk]||0)+1; tot.n++;
+    });
+    var linhas=ordem.map(function(g){ return por[g]; }).sort(function(a,b){ return b.n-a.n||String(a.g).localeCompare(String(b.g),'pt-BR'); });
+    return {sits:sits,linhas:linhas,tot:tot,F:F};
+  }
+  function ginvCardHTML(rs){
+    var cab='<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">'+
+      '<div class="eyebrow" style="margin:0">Inventário de equipamentos da empresa</div>'+
+      (GINV.itens?('<span class="note" style="margin:0">'+fmtBR(GINV.itens.length)+' itens · '+escAttr(GINV.arquivo||'')+(GINV.em?(' · importado em '+gerDataBR(String(GINV.em).slice(0,10))):'')+'</span>'):'')+
+      '<span style="margin-left:auto;display:flex;gap:6px;flex-wrap:wrap">'+
+        '<button class="btn" id="ginvImportar" style="padding:4px 11px;font-size:12px" title="Planilha do setor de equipamentos: uma linha por prefixo, com OBRA, PREFIXO, CATEGORIA, FAMÍLIA e SITUAÇÃO">↥ Importar inventário</button>'+
+        (GINV.itens?('<button class="btn" id="ginvVinc" style="padding:4px 11px;font-size:12px" title="Qual família do inventário corresponde a cada equipamento do histograma">⇄ Vínculos</button>'+
+          '<button class="btn" id="ginvXls" style="padding:4px 11px;font-size:12px">⤓ Excel</button>'):'')+
+      '</span></div>';
+    if(GINV.carregando&&!GINV.itens)return '<div class="card" style="margin-top:12px">'+cab+'<div class="note">Carregando o inventário…</div></div>';
+    var aviso=GINV.semTabela?'<div class="banner" style="margin-bottom:8px;border-color:var(--warn)"><div>A tabela do inventário ainda não existe no banco: o inventário está guardado <b>só neste navegador</b>. Rode <b>sql/45_inventario_equipamentos.sql</b> no Supabase e importe de novo para ele valer em qualquer computador.</div></div>':
+      (GINV.erro?'<div class="banner" style="margin-bottom:8px;border-color:var(--crit)"><div>'+escAttr(GINV.erro)+'</div></div>':'');
+    if(!GINV.itens)return '<div class="card" style="margin-top:12px">'+cab+aviso+
+      '<div class="note">Importe a planilha de inventário para ver a <b>frota da empresa</b> como uma régua no histograma (escolha um grupo ou um equipamento) e o resumo por situação.</div></div>';
+    var R=ginvResumo(rs), sits=R.sits;
+    var chips='<div class="lotchips" style="margin:4px 0 8px">'+sits.map(function(x){
+      var on=ginvSitConta(x.k);
+      return '<label class="lotchip'+(on?' on':' other')+'" style="cursor:pointer"><input type="checkbox" data-ginvsit="'+escAttr(x.k)+'"'+(on?' checked':'')+'>'+escAttr(x.nome)+' <span class="note" style="margin:0 0 0 3px">'+fmtBR(x.n)+'</span></label>';
+    }).join('')+'</div>';
+    var ctl='<div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap">'+
+      '<label style="font-size:12px;display:flex;align-items:center;gap:5px">Agrupar por <select class="esel" id="ginvAgr">'+
+        [['categoria','Categoria'],['familia','Família'],['obra','Obra (do inventário)']].map(function(o){ return '<option value="'+o[0]+'"'+(GINV.agr===o[0]?' selected':'')+'>'+o[1]+'</option>'; }).join('')+'</select></label>'+
+      '<label style="font-size:12px;display:flex;align-items:center;gap:5px"><input type="checkbox" id="ginvSoFiltro"'+(GINV.soFiltro?' checked':'')+'>Só o grupo/equipamento escolhido no histograma</label>'+
+      (R.F?('<span class="note" style="margin:0">mostrando <b>'+escAttr(R.F.rot)+'</b> ('+R.F.famK.length+' família'+(R.F.famK.length===1?'':'s')+')</span>'):'')+'</div>';
+    var th='<th>'+({categoria:'Categoria',familia:'Família',obra:'Obra'}[GINV.agr])+'</th>'+sits.map(function(x){
+      return '<th class="r"'+(ginvSitConta(x.k)?'':' style="opacity:.55" title="Não conta na régua"')+'>'+escAttr(x.nome)+'</th>'; }).join('')+'<th class="r">Total</th>';
+    var td=function(o,b){ return sits.map(function(x){ var v=o[x.k]||0; return '<td class="r mono"'+(ginvSitConta(x.k)?'':' style="opacity:.55"')+'>'+(v?(b?'<b>'+fmtBR(v)+'</b>':fmtBR(v)):'<span style="opacity:.35">–</span>')+'</td>'; }).join(''); };
+    var corpo=R.linhas.map(function(l){ return '<tr><td>'+escAttr(l.g)+'</td>'+td(l)+'<td class="r mono"><b>'+fmtBR(l.n)+'</b></td></tr>'; }).join('');
+    var tabela=R.linhas.length
+      ? '<div class="tbl-wrap" style="max-height:420px;overflow:auto"><table class="edtbl" style="font-size:12px;min-width:0"><thead><tr>'+th+'</tr></thead><tbody>'+corpo+
+        '<tr style="border-top:2px solid var(--line)"><td><b>Total</b></td>'+td(R.tot,true)+'<td class="r mono"><b>'+fmtBR(R.tot.n)+'</b></td></tr></tbody></table></div>'
+      : '<div class="note">'+(R.F?'Nenhum item do inventário nas famílias deste filtro — confira em <b>Vínculos</b>.':'Inventário vazio.')+'</div>';
+    return '<div class="card" style="margin-top:12px">'+cab+aviso+
+      '<div class="note" style="margin:0">Contam na régua do histograma as situações marcadas:</div>'+chips+ctl+
+      '<div style="margin-top:8px">'+tabela+'</div></div>';
+  }
+  /** O recado embaixo do histograma consolidado: frota × necessidade. */
+  function ginvReguaNota(rs){
+    if(!GINV.itens)return '';
+    if(GER.hist!=='eq'||!(GER.hf.grupo||GER.hf.equip))
+      return '<div class="note" style="margin-top:4px">Escolha um <b>grupo de equipamento</b> ou um <b>equipamento</b> para ver a régua da frota da empresa.</div>';
+    var cap=ginvCapacidade(rs); if(!cap)return '';
+    var semV=cap.F.sem.length?(' <span style="color:var(--warn)">Sem vínculo com o inventário: '+cap.F.sem.slice(0,6).map(escAttr).join(', ')+(cap.F.sem.length>6?'…':'')+' — acerte em Vínculos.</span>'):'';
+    if(!cap.F.famK.length)return '<div class="note" style="margin-top:4px;color:var(--warn)">Nenhum equipamento deste filtro está ligado a uma família do inventário — use <b>Vínculos</b>, no quadro do inventário.</div>';
+    if(GER.modo!=='junto')return '<div class="note" style="margin-top:4px">Frota da empresa para <b>'+escAttr(cap.F.rot)+'</b>: <b>'+fmtBR(cap.v)+'</b>. A régua aparece no histograma <b>Tudo junto</b>, que soma a necessidade das obras.'+semV+'</div>';
+    var C=gerHistConsolidado(rs), tot=C.datas.map(function(_,i){ var t=0; C.pilhas.forEach(function(p){ t+=p.v[i]||0; }); return t; });
+    var acima=0, pico=0, falta=0, prim='';
+    tot.forEach(function(v,i){ pico=Math.max(pico,v); if(v>cap.v+1e-9){ acima++; falta=Math.max(falta,v-cap.v); if(!prim)prim=C.rots[i]; } });
+    var perTxt=GER.hf.per==='semana'?'semana':'mês';
+    return '<div class="note" style="margin-top:4px">Frota da empresa para <b>'+escAttr(cap.F.rot)+'</b>: <b>'+fmtBR(cap.v)+'</b> (situações marcadas no quadro do inventário). '+
+      (acima
+        ? '<b style="color:var(--crit)">A necessidade passa da frota em '+acima+' '+perTxt+(acima>1?(perTxt==='mês'?'es':'s'):'')+'</b> — a partir de '+escAttr(prim)+'; falta até <b>'+fmtBR(Math.ceil(falta-1e-9))+'</b> '+(perTxt==='semana'?'na pior semana':'no pior mês')+' (pico de '+fmtBR(Math.round(pico*10)/10)+'). A parte vermelha das barras é o que falta.'
+        : '<b style="color:var(--good)">A frota atende</b> — o pico da necessidade é '+fmtBR(Math.round(pico*10)/10)+'.')+semV+'</div>';
+  }
+  async function ginvCarrega(forca){
+    if(GINV.carregando||(GINV.lido&&!forca))return;
+    GINV.carregando=true; GINV.erro='';
+    try{
+      await sbRequireSession();
+      var r=await SB.from('inventario_equipamentos').select('id,created_at,arquivo,itens,vinculos').order('created_at',{ascending:false}).limit(1);
+      if(r.error)throw r.error;
+      var d=(r.data||[])[0];
+      GINV.semTabela=false;
+      if(d){ GINV.id=d.id; GINV.itens=Array.isArray(d.itens)?d.itens:[]; GINV.arquivo=d.arquivo||''; GINV.em=d.created_at||''; GINV.vinc=(d.vinculos&&typeof d.vinculos==='object')?d.vinculos:{}; }
+      else ginvLeLocal();
+    }catch(e){
+      var m=String((e&&e.message)||e);
+      if(/inventario_equipamentos|relation|does not exist|schema cache/i.test(m)){ GINV.semTabela=true; ginvLeLocal(); }
+      else{ GINV.erro='Não deu para ler o inventário: '+m; ginvLeLocal(); }
+    }finally{ GINV.carregando=false; GINV.lido=true; }
+  }
+  function ginvLeLocal(){
+    try{
+      var l=JSON.parse(safeStore.getItem('lps-tripoloni-ginv')||'null');
+      if(l&&Array.isArray(l.itens)){ GINV.id=null; GINV.itens=l.itens; GINV.arquivo=l.arquivo||''; GINV.em=l.em||''; GINV.vinc=l.vinc||{}; }
+    }catch(e){}
+  }
+  function ginvGravaLocal(){
+    try{ safeStore.setItem('lps-tripoloni-ginv',JSON.stringify({itens:GINV.itens,arquivo:GINV.arquivo,em:GINV.em,vinc:GINV.vinc})); return true; }catch(e){ return false; }
+  }
+  async function ginvGrava(){
+    if(!GINV.semTabela){
+      try{
+        await sbRequireSession();
+        var r=await SB.from('inventario_equipamentos').insert({arquivo:GINV.arquivo,itens:GINV.itens,vinculos:GINV.vinc}).select('id,created_at');
+        if(r.error)throw r.error;
+        if(!r.data||!r.data.length)throw new Error('O banco não gravou o inventário: nenhuma linha foi criada.');
+        GINV.id=r.data[0].id; GINV.em=r.data[0].created_at||GINV.em;
+        try{ safeStore.removeItem('lps-tripoloni-ginv'); }catch(e2){}
+        return;
+      }catch(e){
+        var m=String((e&&e.message)||e);
+        if(!/inventario_equipamentos|relation|does not exist|schema cache/i.test(m))throw e;
+        GINV.semTabela=true;
+      }
+    }
+    GINV.id=null;
+    if(!ginvGravaLocal())throw new Error('Não coube no armazenamento do navegador. Rode sql/45_inventario_equipamentos.sql no Supabase e importe de novo.');
+  }
+  async function ginvGravaVinc(){
+    if(GINV.id&&!GINV.semTabela){
+      await sbRequireSession();
+      var r=await SB.from('inventario_equipamentos').update({vinculos:GINV.vinc}).eq('id',GINV.id).select('id');
+      if(r.error)throw r.error;
+      if(!r.data||!r.data.length)throw new Error('O banco não gravou os vínculos.');
+      return;
+    }
+    ginvGravaLocal();
+  }
+  /** Lê a planilha: a aba com PREFIXO e SITUAÇÃO no cabeçalho; a aba de grupos ("AA - ARADO
+   *  AIVECA") dá o nome de cada família. Devolve {itens, avisos} ou lança o motivo. */
+  function ginvLePlanilha(wb){
+    var nomes={}, aba=null, cab=-1, rows=null;
+    wb.SheetNames.forEach(function(n){
+      var aoa=sheetRows(wb.Sheets[n]);
+      if(!aba)for(var i=0;i<Math.min(15,aoa.length);i++){
+        var h=(aoa[i]||[]).map(function(c){ return normName(c); });
+        if(h.indexOf('PREFIXO')>=0&&h.some(function(c){ return c.indexOf('SITUACAO')===0; })){ aba=n; cab=i; rows=aoa; break; }
+      }
+      aoa.forEach(function(r){
+        var v=String((r&&r[0])==null?'':r[0]), m=/^\s*([^\s-][^-]{0,8}?)\s+-\s+(.+)$/.exec(v);
+        if(m&&r.length<=2)nomes[ginvN(m[1])]=ginvLimpa(m[2]).trim();
+      });
+    });
+    if(!aba)throw new Error('Não achei a aba do inventário: o cabeçalho precisa ter as colunas PREFIXO e SITUAÇÃO.');
+    var h=rows[cab].map(function(c){ return normName(c); });
+    var col=function(){ for(var a=0;a<arguments.length;a++){ var i=h.indexOf(normName(arguments[a])); if(i>=0)return i; } return -1; };
+    var cO=col('OBRA'), cP=col('PREFIXO'), cE=col('ESPECIE','ESPÉCIE'), cC=col('CATEGORIA'), cF=col('FAMILIA','FAMÍLIA'),
+        cFa=col('FABRICANTE'), cM=col('MODELO'), cA=col('ANO FAB.','ANO FAB','ANO'), cS=h.findIndex(function(c){ return c.indexOf('SITUACAO')===0; });
+    if(cF<0&&cC<0)throw new Error('A planilha não tem as colunas FAMÍLIA nem CATEGORIA — sem elas não dá para ligar ao histograma.');
+    var t=function(r,i){ return (i<0||r[i]==null)?'':ginvLimpa(r[i]).trim(); };
+    var itens=[], semSit=0, semFam=0, vistos={}, dup=0;
+    for(var i=cab+1;i<rows.length;i++){
+      var r=rows[i]||[], pre=t(r,cP); if(!pre)continue;
+      if(vistos[normName(pre)]){ dup++; continue; }
+      vistos[normName(pre)]=1;
+      var fam=t(r,cF), sit=t(r,cS);
+      if(!sit)semSit++; if(!fam)semFam++;
+      var anoV=t(r,cA);
+      itens.push([t(r,cO),pre,t(r,cE),t(r,cC),fam,nomes[ginvN(fam)]||fam,t(r,cFa),t(r,cM),anoV,sit]);
+    }
+    if(!itens.length)throw new Error('Nenhuma linha com PREFIXO preenchido na aba "'+aba+'".');
+    var avisos=[];
+    if(semSit)avisos.push(semSit+' item(ns) sem SITUAÇÃO — entram como "(sem situação)".');
+    if(semFam)avisos.push(semFam+' item(ns) sem FAMÍLIA — não entram em régua nenhuma.');
+    if(dup)avisos.push(dup+' prefixo(s) repetido(s) — valeu a primeira linha.');
+    return {itens:itens,avisos:avisos,aba:aba};
+  }
+  function ginvImportar(){
+    pickExcelFile(function(file){
+      readWorkbookFile(file).then(async function(wb){
+        var L;
+        try{ L=ginvLePlanilha(wb); }catch(e){ alert((e&&e.message)||String(e)); return; }
+        var NL=String.fromCharCode(10), por={};
+        L.itens.forEach(function(it){ var k=String(it[9]||'(sem situação)'); por[k]=(por[k]||0)+1; });
+        if(!confirm('Inventário "'+file.name+'" (aba '+L.aba+'): '+L.itens.length+' equipamentos.'+NL+NL+
+          Object.keys(por).map(function(k){ return '• '+k+': '+por[k]; }).join(NL)+
+          (L.avisos.length?(NL+NL+L.avisos.join(NL)):'')+NL+NL+
+          (GINV.itens?'Substituir o inventário atual? Os vínculos feitos à mão continuam valendo.':'Importar?')))return;
+        GINV.itens=L.itens; GINV.arquivo=file.name; GINV.em=new Date().toISOString();
+        GER.prog='Gravando o inventário…'; gerRender();
+        try{ await ginvGrava(); toast('Inventário importado: '+L.itens.length+' equipamentos.'); }
+        catch(e){ alert('O inventário entrou na tela, mas não foi gravado: '+((e&&e.message)||e)); }
+        GER.prog=''; gerRender();
+      }).catch(function(err){ alert('Falha ao ler o arquivo: '+((err&&err.message)||err)); });
+    });
+  }
+  function ginvVinculosDialogo(){
+    var rs=gerProntas(), E=ginvEquipDasObras(rs), F=ginvFamilias();
+    var eqs=Object.keys(E).map(function(k){ return E[k]; }).sort(function(a,b){ return String(a.cat).localeCompare(String(b.cat),'pt-BR')||String(a.n).localeCompare(String(b.n),'pt-BR'); });
+    var famOrd=Object.keys(F).sort(function(a,b){ return String(F[a].nome).localeCompare(String(F[b].nome),'pt-BR'); });
+    var rotF=function(f){ return (f.cod!==f.nome?(f.cod+' - '):'')+f.nome+' ('+f.n+')'; };
+    var linhas=eqs.map(function(e){
+      var auto=ginvAuto(e.n), man=Object.prototype.hasOwnProperty.call(GINV.vinc,e.k), val=man?(GINV.vinc[e.k]||'__nenhum'):'__auto';
+      var ops='<option value="__auto"'+(val==='__auto'?' selected':'')+'>Automático: '+escAttr(auto?rotF(F[auto]):'nenhuma família')+'</option>'+
+        '<option value="__nenhum"'+(val==='__nenhum'?' selected':'')+'>— nenhuma (fica sem régua)</option>'+
+        famOrd.map(function(k){ return '<option value="'+escAttr(k)+'"'+(val===k?' selected':'')+'>'+escAttr(rotF(F[k]))+'</option>'; }).join('');
+      var fam=man?(GINV.vinc[e.k]||''):auto;
+      return '<tr><td class="note" style="white-space:nowrap">'+escAttr(e.cat||'(sem grupo)')+'</td><td>'+escAttr(e.n)+'</td>'+
+        '<td><select class="esel" data-ginvvinc="'+escAttr(e.k)+'" style="max-width:340px">'+ops+'</select></td>'+
+        '<td class="r mono">'+(fam&&F[fam]?fmtBR(F[fam].n):'<span style="color:var(--warn)">—</span>')+'</td></tr>';
+    }).join('');
+    var semN=eqs.filter(function(e){ return !ginvFamDe(e.k,e.n); }).length;
+    var back=document.createElement('div');
+    back.className='segmenu-backdrop';
+    back.innerHTML='<div class="segmenu-panel card" style="max-width:920px;width:94vw;max-height:88vh;display:flex;flex-direction:column">'+
+      '<div class="eyebrow" style="margin-bottom:2px">Vínculos — equipamento do histograma × família do inventário</div>'+
+      '<div class="note" style="margin-bottom:8px">O app liga sozinho pelo nome da família (e pelo código, quando a primeira palavra bate). Troque onde estiver errado; "nenhuma" deixa o equipamento fora da régua. '+
+        eqs.length+' equipamento(s) nas obras selecionadas'+(semN?(', <b style="color:var(--warn)">'+semN+' sem família</b>'):', todos com família')+'.</div>'+
+      '<div class="tbl-wrap" style="overflow:auto;flex:1"><table class="edtbl" style="font-size:12px;min-width:0"><thead><tr><th>Grupo</th><th>Equipamento (histograma)</th><th>Família no inventário</th><th class="r">Itens</th></tr></thead><tbody>'+
+        (linhas||'<tr><td colspan="4" class="note">Nenhum equipamento no histograma das obras selecionadas.</td></tr>')+'</tbody></table></div>'+
+      '<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:12px"><button class="btn" id="ginvVCancela">Cancelar</button><button class="btn primary" id="ginvVSalva">Salvar vínculos</button></div></div>';
+    document.body.appendChild(back);
+    var fecha=function(){ back.remove(); };
+    back.addEventListener('pointerdown',function(e){ if(e.target===back)fecha(); });
+    back.querySelector('#ginvVCancela').addEventListener('click',fecha);
+    back.querySelector('#ginvVSalva').addEventListener('click',async function(){
+      var b=this; b.disabled=true; b.textContent='Salvando…';
+      var novo=Object.assign({},GINV.vinc);
+      back.querySelectorAll('[data-ginvvinc]').forEach(function(sl){
+        var k=sl.getAttribute('data-ginvvinc');
+        if(sl.value==='__auto')delete novo[k]; else novo[k]=(sl.value==='__nenhum')?'':sl.value;
+      });
+      var ant=GINV.vinc; GINV.vinc=novo;
+      try{ await ginvGravaVinc(); fecha(); toast('Vínculos salvos.'); gerRender(); }
+      catch(e){ GINV.vinc=ant; alert('Não deu para salvar: '+((e&&e.message)||e)); b.disabled=false; b.textContent='Salvar vínculos'; }
+    });
+  }
+  function ginvExcel(){
+    if(typeof XLSX==='undefined'){ alert('A biblioteca de planilhas não carregou. Recarregue a página e tente de novo.'); return; }
+    var rs=gerProntas(), R=ginvResumo(rs), wb=XLSX.utils.book_new();
+    var cab=[{categoria:'Categoria',familia:'Família',obra:'Obra'}[GINV.agr]].concat(R.sits.map(function(x){ return x.nome; })).concat(['Total']);
+    var res=[cab].concat(R.linhas.map(function(l){ return [l.g].concat(R.sits.map(function(x){ return l[x.k]||0; })).concat([l.n]); }));
+    res.push(['Total'].concat(R.sits.map(function(x){ return R.tot[x.k]||0; })).concat([R.tot.n]));
+    res.push([]); res.push(['Inventário: '+GINV.arquivo+(R.F?(' · filtro do histograma: '+R.F.rot):'')]);
+    res.push(['Contam na régua: '+R.sits.filter(function(x){ return ginvSitConta(x.k); }).map(function(x){ return x.nome; }).join(', ')]);
+    XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet(res),'Resumo por situação');
+    var E=ginvEquipDasObras(rs), F=ginvFamilias();
+    var vin=[['Grupo','Equipamento (histograma)','Família no inventário','Como','Itens']];
+    Object.keys(E).map(function(k){ return E[k]; }).sort(function(a,b){ return String(a.cat).localeCompare(String(b.cat),'pt-BR')||String(a.n).localeCompare(String(b.n),'pt-BR'); }).forEach(function(e){
+      var man=Object.prototype.hasOwnProperty.call(GINV.vinc,e.k), f=ginvFamDe(e.k,e.n);
+      vin.push([e.cat,e.n,f&&F[f]?((F[f].cod!==F[f].nome?F[f].cod+' - ':'')+F[f].nome):'',man?'manual':'automático',f&&F[f]?F[f].n:0]);
+    });
+    XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet(vin),'Vínculos');
+    var it=[['Obra','Prefixo','Espécie','Categoria','Família','Nome da família','Fabricante','Modelo','Ano','Situação','Conta na régua']];
+    GINV.itens.forEach(function(x){ it.push(x.slice(0,10).concat([ginvSitConta(ginvSitK(x[9]))?'sim':'não'])); });
+    XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet(it),'Itens');
+    var hoje=new Date(), dd=('0'+hoje.getDate()).slice(-2)+'-'+('0'+(hoje.getMonth()+1)).slice(-2)+'-'+hoje.getFullYear();
+    XLSX.writeFile(wb,'Inventario de equipamentos '+dd+'.xlsx');
+  }
+  function ginvLiga(el){
+    var b=el.querySelector('#ginvImportar'); if(b)b.addEventListener('click',ginvImportar);
+    var v=el.querySelector('#ginvVinc'); if(v)v.addEventListener('click',ginvVinculosDialogo);
+    var x=el.querySelector('#ginvXls'); if(x)x.addEventListener('click',ginvExcel);
+    var a=el.querySelector('#ginvAgr'); if(a)a.addEventListener('change',function(){ GINV.agr=a.value; ginvCfgGrava(); gerRender(); });
+    var f=el.querySelector('#ginvSoFiltro'); if(f)f.addEventListener('change',function(){ GINV.soFiltro=f.checked; ginvCfgGrava(); gerRender(); });
+    el.querySelectorAll('[data-ginvsit]').forEach(function(cb){
+      cb.addEventListener('change',function(){
+        var k=cb.getAttribute('data-ginvsit');
+        if(cb.checked)delete GINV.sitOff[k]; else GINV.sitOff[k]=true;
+        ginvCfgGrava(); gerRender();
+      });
+    });
+  }
   /* ---------- Histograma ---------- */
   /* Filtros: o tipo (mão de obra, equipamento, tudo), a classe da mão de obra (direta,
    * indireta, terceirizada), uma função, um grupo de equipamento, um equipamento, a parte do
@@ -37942,16 +38312,18 @@
         '<svg class="chart" data-gerhistjunto="1" viewBox="0 0 900 320" style="max-height:56vh;margin-top:8px"></svg>'+
         '<div class="legend" style="margin-top:4px">'+com.map(function(r){
           return '<span><span class="swatch" style="background:'+gerCor(r.id)+'"></span>'+escAttr(r.nome)+(r.histFonte?' <i style="opacity:.7">(importado)</i>':'')+'</span>'; }).join('')+
-          '<span><span class="swatch" style="background:var(--ink)"></span>Realizado (soma)</span></div>'+nota+'</div>';
+          '<span><span class="swatch" style="background:var(--ink)"></span>Realizado (soma)</span>'+
+          (ginvCapacidade(rs)&&ginvCapacidade(rs).F.famK.length?'<span><span class="swatch" style="background:var(--warn)"></span>Frota da empresa (régua)</span>':'')+'</div>'+
+          ginvReguaNota(rs)+nota+'</div>'+ginvCardHTML(rs);
     }
-    return '<div class="card" style="margin-bottom:12px">'+gerHistSel(rs)+nota+'</div><div class="ger-grid">'+rs.map(function(r){
+    return '<div class="card" style="margin-bottom:12px">'+gerHistSel(rs)+ginvReguaNota(rs)+nota+'</div><div class="ger-grid">'+rs.map(function(r){
       var S=gerHfSerie(r), pk=S?Math.max.apply(null,[0].concat(S.prev)):0;
       return '<div class="card">'+gerCardTit(r,'<span class="note" style="margin:0 0 0 6px">pico '+fmtBR(pk)+'</span>'+
         (r.histFonte?('<span class="pill" style="margin-left:6px;font-size:10.5px" title="Histograma importado de '+escAttr(r.histFonte.arquivo)+'">importado</span>'):''))+
         (S&&S.datas.length?'<svg class="chart" data-gerhistobra="'+escAttr(r.id)+'" viewBox="0 0 900 260"></svg>'+
           '<div class="legend" style="margin-top:2px"><span><span class="swatch" style="background:var(--muted)"></span>Previsto</span><span><span class="swatch" style="background:var(--ink)"></span>Realizado</span></div>'
           :'<div class="note">Sem histograma'+(r.histErro?(': '+escAttr(r.histErro)):' (sem recursos nas equipes).')+'</div>')+'</div>';
-    }).join('')+'</div>';
+    }).join('')+'</div>'+ginvCardHTML(rs);
   }
   function gerHistDesenha(el,rs){
     el.querySelectorAll('[data-gerhistobra]').forEach(function(svg){
@@ -37963,8 +38335,8 @@
     });
     var hj=el.querySelector('[data-gerhistjunto]');
     if(!hj)return;
-    var C=gerHistConsolidado(rs);
-    gerBarrasSVG(hj,C.datas,C.pilhas,C.real,C.rots);
+    var C=gerHistConsolidado(rs), cap=ginvCapacidade(rs);
+    gerBarrasSVG(hj,C.datas,C.pilhas,C.real,C.rots,(cap&&cap.F.famK.length)?{v:cap.v,rot:'Frota: '+fmtBR(cap.v)+' ('+cap.F.rot+')'}:null);
   }
   /** O consolidado: eixo comum, cada obra numa camada, e o realizado somado. */
   function gerHistConsolidado(rs){
@@ -37983,13 +38355,14 @@
       real:pers.map(function(p){ return gerPico(totR,p); }),totP:totP,totR:totR,rep:rep};
   }
   /** Barras empilhadas por período e uma linha de realizado. rots = rótulos (semana ou mês). */
-  function gerBarrasSVG(svg,datas,pilhas,real,rots){
+  function gerBarrasSVG(svg,datas,pilhas,real,rots,regua){
     var n=datas.length, W=900, H=+((svg.getAttribute('viewBox')||'0 0 900 260').split(' ')[3])||260;
     var pl=44, pr=10, pt=12, pb=26, iw=W-pl-pr, ih=H-pt-pb;
     if(!n){ svg.innerHTML=''; return; }
     var rot=function(i){ return rots?rots[i]:rotSem(new Date(datas[i]+'T00:00:00')); };
     var tot=datas.map(function(_,i){ var t=0; pilhas.forEach(function(p){ t+=p.v[i]||0; }); return t; });
     var mx=1; tot.forEach(function(v){ mx=Math.max(mx,v); }); (real||[]).forEach(function(v){ mx=Math.max(mx,v||0); });
+    if(regua)mx=Math.max(mx,regua.v*1.1);
     var bw=iw/n, xx=function(i){ return pl+bw*i; }, yy=function(v){ return pt+ih-ih*v/mx; };
     var s='';
     for(var g=0;g<=4;g++){ var v=mx*g/4; s+='<line x1="'+pl+'" y1="'+yy(v).toFixed(1)+'" x2="'+(W-pr)+'" y2="'+yy(v).toFixed(1)+'" stroke="var(--line)"/><text class="axm" x="'+(pl-6)+'" y="'+(yy(v)+3).toFixed(1)+'" text-anchor="end">'+fmtBR(v)+'</text>'; }
@@ -38001,6 +38374,16 @@
         s+='<rect x="'+(xx(i)+bw*0.1).toFixed(1)+'" y="'+yy(base+v2).toFixed(1)+'" width="'+Math.max(0.5,bw*0.8).toFixed(1)+'" height="'+Math.max(0,yy(base)-yy(base+v2)).toFixed(1)+'" fill="'+p.cor+'" opacity="'+(pilhas.length>1?'.85':'.5')+'"><title>'+escAttr(p.nome)+' · '+escAttr(lab)+': '+(gerMedia()&&Math.abs(v2-Math.round(v2))>0.05?fmtDec(v2,1):fmtBR(v2))+'</title></rect>';
         base+=v2;
       });
+    }
+    /* Régua da frota: a parte das barras acima dela é o que falta à empresa. */
+    if(regua){
+      for(var q=0;q<n;q++){
+        if(!(tot[q]>regua.v+1e-9))continue;
+        s+='<rect x="'+(xx(q)+bw*0.1).toFixed(1)+'" y="'+yy(tot[q]).toFixed(1)+'" width="'+Math.max(0.5,bw*0.8).toFixed(1)+'" height="'+Math.max(0,yy(regua.v)-yy(tot[q])).toFixed(1)+'" fill="var(--crit)" opacity=".55"><title>'+escAttr(rot(q))+': faltam '+fmtBR(Math.ceil(tot[q]-regua.v-1e-9))+' (necessidade '+fmtBR(Math.round(tot[q]*10)/10)+' × frota '+fmtBR(regua.v)+')</title></rect>';
+      }
+      var yr=yy(regua.v).toFixed(1);
+      s+='<line x1="'+pl+'" y1="'+yr+'" x2="'+(W-pr)+'" y2="'+yr+'" stroke="var(--warn)" stroke-width="2.2" stroke-dasharray="7 4"><title>'+escAttr(regua.rot)+'</title></line>'+
+        '<text x="'+(W-pr-4)+'" y="'+(+yr-5)+'" text-anchor="end" font-size="12" font-weight="700" fill="var(--warn)">'+escAttr(regua.rot)+'</text>';
     }
     var passo=Math.max(1,Math.ceil(n/10));
     for(var k=0;k<n;k+=passo)s+='<text class="axm" x="'+(xx(k)+bw/2).toFixed(1)+'" y="'+(H-8)+'" text-anchor="middle">'+escAttr(rot(k))+'</text>';
