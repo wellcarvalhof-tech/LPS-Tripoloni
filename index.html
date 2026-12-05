@@ -353,6 +353,9 @@
   .lotchip{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);border-radius:7px;padding:4px 9px;font-size:12px;cursor:pointer}
   .lotchip.on{border-color:var(--accent);background:var(--accent-soft);font-weight:600}
   .lotchip.other{border-style:dashed;color:var(--muted)}
+  .chips-todos{display:inline-flex;gap:4px;align-items:center;margin-right:4px}
+  .chips-todos button{font:inherit;font-size:11.5px;padding:3px 9px;border:1px solid var(--line);border-radius:7px;background:transparent;color:var(--ink);cursor:pointer}
+  .chips-todos button:hover{border-color:var(--accent);background:var(--accent-soft)}
   .tc-svctoggle{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:10px}
   .seqlist{display:flex;flex-direction:column;gap:4px;margin-top:6px;max-width:420px}
   .seqrow{display:flex;align-items:center;gap:8px;border:1px solid var(--line);background:var(--surface);border-radius:7px;padding:5px 9px}
@@ -2094,7 +2097,59 @@
       ultimo=m; renderFieldBar(); if(current)go(current);
     });
   })();
+  /* ---------------- Marcar / desmarcar todos ----------------
+   * Toda lista de chips com caixinha (serviços do Tempo-Caminho, curvas, lotes da linha de
+   * balanço, semanas da importação, lotes da equipe…) ganha os botões "Marcar todos" e
+   * "Desmarcar todos". Eles só mexem nas caixinhas e disparam o mesmo "change" de um clique —
+   * cada tela continua decidindo o que a caixinha faz. Enquanto o lote corre, o redesenho da
+   * tela fica guardado e acontece uma vez só no fim: com 50 serviços seriam 50 redesenhos. */
+  var CHIP_LOTE=null;   // {go:view, temGo:bool, crono:bool} durante um marcar/desmarcar todos
+  function chipsCaixas(box){
+    return Array.prototype.filter.call(box.querySelectorAll('label.lotchip > input[type=checkbox]'),function(cb){
+      return cb.closest('.tc-svctoggle,.lotchips')===box&&!cb.disabled;
+    });
+  }
+  function chipsTodos(box,on){
+    var cbs=chipsCaixas(box).filter(function(cb){ return cb.checked!==on; });
+    if(!cbs.length)return;
+    CHIP_LOTE={};
+    try{
+      cbs.forEach(function(cb){
+        cb.checked=on;
+        var l=cb.closest('label');
+        if(l&&(l.classList.contains('on')||l.classList.contains('other'))){ l.classList.toggle('on',on); l.classList.toggle('other',!on); }
+        cb.dispatchEvent(new Event('change',{bubbles:true}));
+      });
+    } finally {
+      var L=CHIP_LOTE; CHIP_LOTE=null;
+      if(L.temGo)go(L.go); else if(L.crono)renderCrono();
+    }
+  }
+  function chipsTodosEnhance(){
+    document.querySelectorAll('.tc-svctoggle,.lotchips').forEach(function(box){
+      if(box.querySelector(':scope > .chips-todos'))return;
+      if(chipsCaixas(box).length<3)return;
+      var g=document.createElement('span'); g.className='chips-todos';
+      g.innerHTML='<button type="button" data-chipstodos="1" title="Marca todas as opções desta lista">☑ Marcar todos</button>'+
+        '<button type="button" data-chipstodos="0" title="Desmarca todas as opções desta lista">☐ Desmarcar todos</button>';
+      g.querySelectorAll('button').forEach(function(b){
+        b.addEventListener('click',function(e){ e.preventDefault(); e.stopPropagation(); chipsTodos(box,b.getAttribute('data-chipstodos')==='1'); });
+      });
+      box.insertBefore(g,box.firstChild);
+    });
+  }
+  (function(){
+    var pend=false;
+    var roda=function(){ pend=false; try{ chipsTodosEnhance(); }catch(e){} };
+    var liga=function(){
+      new MutationObserver(function(){ if(!pend){ pend=true; requestAnimationFrame(roda); } })
+        .observe(document.body,{childList:true,subtree:true});
+      roda();
+    };
+    if(document.body)liga(); else document.addEventListener('DOMContentLoaded',liga);
+  })();
   function go(view){
+    if(CHIP_LOTE){ CHIP_LOTE.go=view; CHIP_LOTE.temGo=true; return; }
     if(!canViewTab(view))view=firstAllowedTab();
     var sameView=(view===current);
     var contentEl0=document.getElementById('content');
@@ -32297,7 +32352,7 @@
         var hidden=!!TC_HIDDEN_SVC[si];
         return '<label class="lotchip'+(hidden?' other':' on')+'"><input type="checkbox" data-svcvis="'+si+'"'+(hidden?'':' checked')+'><span class="swatch" style="background:'+svcColor(sv)+'"></span>'+escAttr(sv.n)+'</label>';
       }).join('')+
-      (anyHidden?'<button class="btn" id="svcShowAll" style="padding:4px 10px;font-size:11.5px">Mostrar todos</button>':'')+
+
     '</div>';
   }
   function matrixTableHTML(withSummary,segsOverride,opts){
@@ -34267,7 +34322,7 @@
         return '<label class="lotchip'+(oc?' other':' on')+'"'+(tem?'':' style="opacity:.5" title="Sem produção prevista neste cenário"')+'>'+
           '<input type="checkbox" data-tcrvis="'+escAttr(sv.id)+'"'+(oc?'':' checked')+(siSel>=0?' disabled':'')+'>'+
           '<span class="swatch" style="background:'+svcColor(sv)+'"></span>'+escAttr(sv.n)+'</label>'; }).join('')+
-        (nOc&&siSel<0?'<button class="btn" id="tcrVisTodos" style="padding:4px 10px;font-size:11.5px">Mostrar todos</button>':'')+
+
         (siSel>=0?'<span class="note" style="align-self:center">Com um serviço ampliado só ele aparece — volte em “Ver todos” para escolher vários.</span>':'')+
         '</div>';
       var legend='<div class="legend" style="margin-top:8px">'+SERV.map(function(sv,i){
@@ -35343,6 +35398,7 @@
     return fsBarHTML()+avFalta+tcAutoBarraHTML()+matrixTableHTML(true); // 'tc'
   }
   function renderCrono(){
+    if(CHIP_LOTE){ CHIP_LOTE.crono=true; return; }
     var c=document.getElementById('cronoContent'); if(!c)return;
     RESTR=restrMapa();
     // O Médio Prazo não vem no carregamento da obra; busca uma vez pra matriz poder marcar as
