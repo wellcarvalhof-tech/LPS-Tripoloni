@@ -36713,7 +36713,9 @@
     raw:{},       // cadastro de cada obra como veio do banco: trocar o cenário recalcula sem buscar de novo
     cen:null,     // {obraId: 'ref' | 'vivo' | id do cenário}
     cenAberto:false,
-    hf:{classe:'todas',funcao:'',grupo:'',equip:'',parte:'todos',per:'semana',ano:''}};
+    hf:{classe:'todas',funcao:'',grupo:'',equip:'',parte:'todos',per:'semana',ano:''},
+    psv:'',       // produtividade: serviço ampliado (nome|unidade) — '' = todos
+    psReal:true}; // produtividade: mostra o apontado por cima do previsto
   /* Qual cronograma considerar em cada obra. 'ref' = a referência da obra (linha de base ativa,
    * ou o ao vivo quando não há) — é o que o Resumo dela mostra. Fica guardado no navegador. */
   function gerCenLe(){
@@ -36850,7 +36852,7 @@
        * outra ordem e serviço que a obra já apagou. Ler pelo cadastro de hoje dava nome e cor
        * do serviço errado e, com serviço apagado depois da linha de base, derrubava a obra
        * inteira no painel ("reading 'n'"). */
-      var servDoPlano=function(){ return SERV.map(function(sv){ return {n:sv.n,cor:svcColor(sv)}; }); };
+      var servDoPlano=function(){ return SERV.map(function(sv){ return {id:sv.id,n:sv.n,u:sv.u||'',cor:svcColor(sv)}; }); };
       var servPlano=refAtiva()?withSnapshot(snapRef(),servDoPlano):servDoPlano();
       var servEm=function(si){ return servPlano[si]||{n:'(serviço removido)',cor:'#888888'}; };
       var tw=1, ini=null;
@@ -36928,6 +36930,42 @@
       try{
         r.prod=torreProdPorServico().map(function(x){ return {n:x.sv.n,u:x.sv.u,cor:svcColor(x.sv),prev:x.prev,real:x.real}; });
       }catch(e){ r.prod=[]; }
+      /* Produtividade semana a semana de cada serviço: o mesmo gráfico de "Gráficos do
+       * cronograma" (previsto por semana de trabalho e a média do período), com o apontado da
+       * Produção Diária na mesma semana por cima. Os lotes são os escolhidos para a obra. */
+      try{
+        var semDe=mapaSemanaPorData(1040), monC={};
+        var monW=function(w){ return monC[w]||(monC[w]=mondayOf(w).toISOString().slice(0,10)); };
+        var rd=function(v){ return Math.round((+v||0)*1000)/1000; };
+        var ps={}, psOrd=[];
+        var pega=function(id,n,u,cor){ if(!ps[id]){ ps[id]={id:id,n:n,u:u||'',cor:cor,prev:{},real:{}}; psOrd.push(id); } return ps[id]; };
+        viewSegs(segs).forEach(function(sg){
+          var sp=servEm(sg.si);
+          for(var i=0;i<sg.dur;i++){
+            var q=+((sg.wq||[])[i])||0; if(!(q>0))continue;
+            var x=pega(sp.id||('si'+sg.si),sp.n,sp.u,sp.cor), w=sg.start+i;
+            x.prev[w]=(x.prev[w]||0)+q;
+          }
+        });
+        var lotIdsS=window._LOTIDS||[], vivoS={};
+        SERV.forEach(function(sv){ vivoS[sv.id]=sv; });
+        (window.PROD_LIST||[]).forEach(function(ap){
+          var liA=lotIdsS.indexOf(ap.loteId);
+          if(liA>=0&&!lotInView(liA))return;
+          var q=+ap.qtd||0; if(!q)return;
+          var w=semDe(ap.data); if(!w)return;
+          var sv=vivoS[ap.servId];
+          var x=ps[ap.servId]||(sv?pega(ap.servId,sv.n,sv.u,svcColor(sv)):null); if(!x)return;
+          x.real[w]=(x.real[w]||0)+q;
+        });
+        r.prodSem=psOrd.map(function(id){
+          var x=ps[id], ks=Object.keys(x.prev).concat(Object.keys(x.real)).map(Number);
+          if(!ks.length)return null;
+          var a=Math.min.apply(null,ks), b=Math.max.apply(null,ks), datas=[], pv=[], rv=[];
+          for(var w=a;w<=b;w++){ datas.push(monW(w)); pv.push(rd(x.prev[w])); rv.push(rd(x.real[w])); }
+          return {id:id,n:x.n,u:x.u,cor:x.cor,k:chaveNomeServ(x.n)+'|'+chaveNomeServ(x.u),datas:datas,prev:pv,real:rv};
+        }).filter(Boolean).sort(function(p,q){ return (p.datas[0]<q.datas[0]?-1:(p.datas[0]>q.datas[0]?1:0))||(p.n<q.n?-1:1); });
+      }catch(e){ r.prodSem=[]; r.prodSemErro=(e&&e.message)||String(e); }
       return r;
     } finally {
       LOT_VIEW=salvo.lv; window._curvaSPacote=salvo.pac; window._curvaSProjMode=salvo.pm;
@@ -36965,7 +37003,7 @@
         '<span class="dot" style="background:'+gerCor(o.id)+'"></span>'+escAttr(o.nome||'(sem nome)')+(er?' ⚠':'')+'</label>';
     }).join('');
     var nNovas=GSUG.lista.filter(function(x){ return (x.status||'nova')==='nova'; }).length;
-    var abas=[['ind','Indicadores'],['curva','Curva S'],['hist','Histograma'],['tc','Tempo-Caminho'],['prod','Produção'],['sug','Sugestões'+(nNovas?(' ('+nNovas+' nova'+(nNovas>1?'s':'')+')'):'')]];
+    var abas=[['ind','Indicadores'],['curva','Curva S'],['hist','Histograma'],['tc','Tempo-Caminho'],['prod','Produção'],['psem','Produtividade'],['sug','Sugestões'+(nNovas?(' ('+nNovas+' nova'+(nNovas>1?'s':'')+')'):'')]];
     var topo='<div style="display:flex;align-items:flex-end;gap:12px;flex-wrap:wrap">'+
         '<div><h2 style="margin:0">Painel gerencial</h2><div class="note" style="margin:2px 0 0">Todas as obras numa tela — os mesmos números das telas de cada obra. Só leitura; só o desenvolvedor vê.</div></div>'+
         '<div style="margin-left:auto;display:flex;gap:6px;flex-wrap:wrap">'+
@@ -37000,6 +37038,7 @@
     }
     el.innerHTML=topo+corpo;
     gerLiga(el);
+    gerPsLiga(el);
     gerDesenhaGraficos(el,prontas);
   }
   /** Obra que não carregou: o motivo escrito na tela, não só na dica do nome. */
@@ -37614,6 +37653,7 @@
     if(aba==='hist')return gerHistHTML(rs);
     if(aba==='tc')return gerTcHTML(rs);
     if(aba==='prod')return gerProdHTML(rs);
+    if(aba==='psem')return gerPsHTML(rs);
     return gerIndHTML(rs);
   }
   /* ---------- consolidação ---------- */
@@ -39117,6 +39157,146 @@
       var linhas=(r.prod||[]).map(function(p){ return {sv:{n:p.n,u:p.u,hex:p.cor},prev:p.prev,real:p.real}; });
       return '<div class="card">'+gerCardTit(r)+torreProdSVG(linhas)+'</div>';
     }).join('')+'</div>';
+  }
+
+  /* ---------- Produtividade dos serviços ---------- */
+  /** O gráfico de produção semanal de "Gráficos do cronograma" (tcrProdSVG), com o eixo em
+   *  datas — no consolidado as obras não têm as mesmas semanas de trabalho — e o apontado da
+   *  Produção Diária por cima: pontos ligados semana a semana e a média do que foi apontado. */
+  function gerPsSVG(datas,prev,real,cor,big){
+    var n=Math.max(1,datas.length), W=big?1000:560, H=big?320:230, pl=54, pr=12, pt=22, pb=40, iw=W-pl-pr, ih=H-pt-pb;
+    var media=function(a){ var t=0,k=0; a.forEach(function(v){ if(v>0){ t+=v; k++; } }); return k?t/k:0; };
+    var mP=media(prev), mR=real?media(real):0, mx=0;
+    prev.forEach(function(v){ mx=Math.max(mx,v); }); if(real)real.forEach(function(v){ mx=Math.max(mx,v); });
+    var topo=Math.max(mx,mP,mR,1)*1.08, step=tcrNice(topo/4), nG=Math.max(1,Math.ceil(topo/step)), ymax=step*nG;
+    var yy=function(v){ return pt+ih-ih*v/ymax; }, slot=iw/n, bw=Math.max(1,slot*0.7);
+    var s='';
+    for(var g=0;g<=nG;g++){
+      var v=step*g;
+      s+='<line x1="'+pl+'" y1="'+yy(v).toFixed(1)+'" x2="'+(W-pr)+'" y2="'+yy(v).toFixed(1)+'" stroke="var(--line)"/>'+
+         '<text class="axm" x="'+(pl-6)+'" y="'+(yy(v)+3).toFixed(1)+'" text-anchor="end">'+fmtBR(Math.round(v))+'</text>';
+    }
+    var fsS=Math.min(10,Math.max(6,slot*0.42)), stepX=Math.max(1,Math.ceil(fsS*2.2/slot)), meses=[];
+    datas.forEach(function(iso,i){
+      var d=new Date(iso+'T00:00:00'), x=pl+slot*i;
+      if(prev[i]>0)s+='<rect x="'+(x+(slot-bw)/2).toFixed(1)+'" y="'+yy(prev[i]).toFixed(1)+'" width="'+bw.toFixed(1)+'" height="'+Math.max(0.5,ih*prev[i]/ymax).toFixed(1)+'" fill="'+cor+'" opacity="'+(real?'.8':'1')+'">'+
+        '<title>'+rotSem(d)+' ('+fmtDate(d)+') · previsto '+fmtBR(Math.round(prev[i]))+(real?(' · apontado '+fmtBR(Math.round(real[i]||0))):'')+'</title></rect>';
+      if(i%stepX===0)s+='<text class="axm" x="'+(x+slot/2).toFixed(1)+'" y="'+(pt+ih+12)+'" text-anchor="middle" style="font-size:'+fsS+'px">S'+isoWeek(d)+'</text>';
+      var m=tcrMesRot(d);
+      if(!meses.length||meses[meses.length-1].m!==m)meses.push({m:m,i0:i,i1:i}); else meses[meses.length-1].i1=i;
+    });
+    var yb=pt+ih+16;
+    meses.forEach(function(mm,k){
+      var x0=pl+slot*mm.i0, x1=pl+slot*(mm.i1+1);
+      if(k>0)s+='<line x1="'+x0.toFixed(1)+'" y1="'+(pt+ih)+'" x2="'+x0.toFixed(1)+'" y2="'+(H-2)+'" stroke="var(--line)"/>';
+      var rm=(x1-x0>=44)?mm.m:((x1-x0>=24)?mm.m.slice(0,3):'');
+      if(rm)s+='<text class="axm" x="'+((x0+x1)/2).toFixed(1)+'" y="'+(yb+14)+'" text-anchor="middle" style="font-size:9.5px;font-weight:600"><title>'+mm.m+'</title>'+rm+'</text>';
+    });
+    s+='<line x1="'+pl+'" y1="'+(pt+ih)+'" x2="'+(W-pr)+'" y2="'+(pt+ih)+'" stroke="var(--muted)"/>';
+    var fsM=big?13:11;
+    if(mP>0){
+      var ym=yy(mP).toFixed(1);
+      s+='<line x1="'+pl+'" y1="'+ym+'" x2="'+(W-pr)+'" y2="'+ym+'" stroke="var(--ink)" stroke-width="2.2" stroke-dasharray="8 6"/>'+
+         '<text x="'+(W-pr-2)+'" y="'+(+ym-6)+'" text-anchor="end" style="font-size:'+fsM+'px;font-weight:800;fill:var(--ink);paint-order:stroke;stroke:var(--surface);stroke-width:3px">Média prevista '+fmtBR(Math.round(mP))+'</text>';
+    }
+    if(real&&mR>0){
+      // apontado: semanas seguidas com apontamento ficam ligadas; semana sem apontamento quebra a linha
+      var pts=[], tr='';
+      real.forEach(function(v,i){
+        var x=pl+slot*i+slot/2;
+        if(v>0){
+          pts.push(x.toFixed(1)+','+yy(v).toFixed(1));
+          tr+='<circle cx="'+x.toFixed(1)+'" cy="'+yy(v).toFixed(1)+'" r="'+(big?3.4:2.6)+'" fill="var(--ink)" stroke="var(--surface)" stroke-width="1.2"><title>'+rotSem(new Date(datas[i]+'T00:00:00'))+' · apontado '+fmtBR(Math.round(v))+'</title></circle>';
+        } else {
+          if(pts.length>1)s+='<polyline points="'+pts.join(' ')+'" fill="none" stroke="var(--ink)" stroke-width="2"/>';
+          pts=[];
+        }
+      });
+      if(pts.length>1)s+='<polyline points="'+pts.join(' ')+'" fill="none" stroke="var(--ink)" stroke-width="2"/>';
+      var yr=yy(mR).toFixed(1);
+      s+='<line x1="'+pl+'" y1="'+yr+'" x2="'+(W-pr)+'" y2="'+yr+'" stroke="var(--ink)" stroke-width="1.6" stroke-dasharray="2 4" opacity=".8"/>'+
+         '<text x="'+(pl+4)+'" y="'+(+yr-6)+'" text-anchor="start" style="font-size:'+fsM+'px;font-weight:800;fill:var(--ink);paint-order:stroke;stroke:var(--surface);stroke-width:3px">Média apontada '+fmtBR(Math.round(mR))+'</text>'+tr;
+    }
+    return '<svg class="chart" viewBox="0 0 '+W+' '+H+'" style="width:100%;height:auto">'+s+'</svg>';
+  }
+  /** Soma o mesmo serviço (nome + unidade) de várias obras, por semana de calendário. */
+  function gerPsJunta(rs){
+    var ag={}, ordem=[];
+    rs.forEach(function(r){ (r.prodSem||[]).forEach(function(p){
+      var a=ag[p.k]; if(!a){ a=ag[p.k]={k:p.k,n:p.n,u:p.u,cor:p.cor,prev:{},real:{},obras:[]}; ordem.push(p.k); }
+      if(a.obras.indexOf(r.nome)<0)a.obras.push(r.nome);
+      p.datas.forEach(function(iso,i){ a.prev[iso]=(a.prev[iso]||0)+(p.prev[i]||0); a.real[iso]=(a.real[iso]||0)+(p.real[i]||0); });
+    }); });
+    return ordem.map(function(k){
+      var a=ag[k], ks=Object.keys(a.prev).sort(); if(!ks.length)return null;
+      var datas=[], d=new Date(ks[0]+'T00:00:00'), fim=ks[ks.length-1], g=0;
+      while(g++<2000){ var iso=d.toISOString().slice(0,10); if(iso>fim)break; datas.push(iso); d.setDate(d.getDate()+7); }
+      return {k:k,n:a.n,u:a.u,cor:a.cor,obras:a.obras,datas:datas,
+        prev:datas.map(function(x){ return a.prev[x]||0; }),real:datas.map(function(x){ return a.real[x]||0; })};
+    }).filter(Boolean).sort(function(p,q){ return (p.datas[0]<q.datas[0]?-1:(p.datas[0]>q.datas[0]?1:0))||(p.n<q.n?-1:1); });
+  }
+  function gerPsCard(p,big,extra){
+    var tP=0,nP=0,pico=0,tR=0,nR=0;
+    p.prev.forEach(function(v){ if(v>0){ tP+=v; nP++; pico=Math.max(pico,v); } });
+    p.real.forEach(function(v){ if(v>0){ tR+=v; nR++; } });
+    var un=escAttr(p.u||'un'), d0=new Date(p.datas[0]+'T00:00:00'), d1=new Date(p.datas[p.datas.length-1]+'T00:00:00');
+    var per=tcrMesRot(d0).toLowerCase()+(p.datas.length>1?(' a '+tcrMesRot(d1).toLowerCase()):'');
+    var real=GER.psReal&&tR>0;
+    return '<div class="card" data-gerpsk="'+escAttr(p.k)+'" style="'+(big?'':'cursor:pointer')+'"'+(big?'':' title="Clique para ver este serviço ampliado"')+'>'+
+      '<div style="font-size:'+(big?17:14)+'px;margin-bottom:2px"><b style="color:'+p.cor+'">'+escAttr(p.n)+'</b>'+
+        '<span style="color:var(--muted)">, '+un+' por semana, '+per+'</span>'+(extra||'')+'</div>'+
+      '<div class="note" style="margin:0 0 4px">Previsto '+fmtBR(Math.round(tP))+' '+un+' · '+nP+' semana'+(nP===1?'':'s')+' com produção · média '+fmtBR(Math.round(nP?tP/nP:0))+' · pico '+fmtBR(Math.round(pico))+
+        (tR>0?(' — <span style="color:var(--ink);font-weight:600">apontado '+fmtBR(Math.round(tR))+' '+un+' em '+nR+' semana'+(nR===1?'':'s')+' · média '+fmtBR(Math.round(tR/nR))+'</span>'):' — nada apontado')+'</div>'+
+      gerPsSVG(p.datas,p.prev,real?p.real:null,p.cor,big)+'</div>';
+  }
+  function gerPsHTML(rs){
+    var nomes={}, ordem=[];
+    rs.forEach(function(r){ (r.prodSem||[]).forEach(function(p){ if(!nomes[p.k]){ nomes[p.k]=p; ordem.push(p.k); } }); });
+    ordem.sort(function(a,b){ var x=nomes[a].n.toLowerCase(), y=nomes[b].n.toLowerCase(); return x<y?-1:(x>y?1:0); });
+    if(GER.psv&&!nomes[GER.psv])GER.psv='';
+    var big=!!GER.psv;
+    var sel='<select class="esel" data-gerpsv="1" style="min-width:240px"><option value="">Todos os serviços</option>'+
+      ordem.map(function(k){ var p=nomes[k]; return '<option value="'+escAttr(k)+'"'+(k===GER.psv?' selected':'')+'>'+escAttr(p.n+(p.u?(' ('+p.u+')'):''))+'</option>'; }).join('')+'</select>';
+    var ctl='<div class="card" style="margin-bottom:12px"><div style="display:flex;gap:12px;flex-wrap:wrap;align-items:center">'+
+      '<label style="font-size:12.5px;display:flex;gap:6px;align-items:center">Serviço '+sel+'</label>'+
+      (big?'<button class="btn" data-gerpsv-todos="1">← Ver todos</button>':'')+
+      '<button class="subtab'+(GER.psReal?' active':'')+'" data-gerpsreal="1" title="Mostra ou esconde o que foi apontado na Produção Diária">'+(GER.psReal?'☑':'☐')+' Apontado</button>'+
+      '</div><div class="note" style="margin-top:6px">Os mesmos gráficos de <b>Gráficos do cronograma</b> de cada obra: barras = quantidade prevista por semana no cronograma considerado (o escolhido em "Cenário, lotes e histograma de cada obra"); '+
+      'tracejado = <b>média prevista</b> (total ÷ semanas com produção — semana em que o serviço espera não puxa a média pra baixo). '+
+      'Linha cheia preta = <b>apontado</b> da Produção Diária na mesma semana; pontilhado preto = média do apontado. '+
+      (GER.modo==='junto'?'No consolidado o serviço é somado pelo nome e pela unidade, semana a semana do calendário.':'Clique num gráfico para ampliar.')+'</div></div>';
+    var erros=rs.filter(function(r){ return r.prodSemErro; }).map(function(r){ return escAttr(r.nome)+': '+escAttr(r.prodSemErro); });
+    var aviso=erros.length?('<div class="banner" style="border-color:var(--warn);margin-bottom:12px"><div style="font-size:12.5px">Não deu para montar a produtividade de: '+erros.join('<br>')+'</div></div>'):'';
+    var filtra=function(lista){ return GER.psv?lista.filter(function(p){ return p.k===GER.psv; }):lista; };
+    var grade=function(cards){ return big?cards.join('<div style="height:12px"></div>'):('<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(460px,1fr));gap:12px">'+cards.join('')+'</div>'); };
+    if(GER.modo==='junto'){
+      var lj=filtra(gerPsJunta(rs));
+      if(!lj.length)return ctl+aviso+'<div class="card"><div class="note">Nenhum serviço com produção prevista ou apontada nas obras selecionadas.</div></div>';
+      return ctl+aviso+grade(lj.map(function(p){
+        return gerPsCard(p,big,p.obras.length>1?('<span class="note" style="margin-left:6px" title="'+escAttr(p.obras.join(', '))+'">· '+p.obras.length+' obras</span>'):
+          ('<span class="note" style="margin-left:6px">· '+escAttr(p.obras[0]||'')+'</span>'));
+      }));
+    }
+    var blocos=rs.map(function(r){
+      var l=filtra(r.prodSem||[]);
+      if(!l.length)return GER.psv?'':('<div class="card" style="margin-bottom:12px">'+gerCardTit(r)+'<div class="note">Nenhum serviço com produção prevista ou apontada.</div></div>');
+      return '<div style="margin-bottom:16px">'+gerCardTit(r,'<span class="note" style="margin-left:8px">'+escAttr(r.cenarioUsado||'')+'</span>')+grade(l.map(function(p){ return gerPsCard(p,big); }))+'</div>';
+    }).join('');
+    return ctl+aviso+(blocos||'<div class="card"><div class="note">Nenhuma das obras selecionadas tem este serviço.</div></div>');
+  }
+  function gerPsLiga(el){
+    var s=el.querySelector('[data-gerpsv]');
+    if(s)s.addEventListener('change',function(){ GER.psv=s.value; gerRender(); });
+    var t=el.querySelector('[data-gerpsv-todos]');
+    if(t)t.addEventListener('click',function(){ GER.psv=''; gerRender(); });
+    var rl=el.querySelector('[data-gerpsreal]');
+    if(rl)rl.addEventListener('click',function(){ GER.psReal=!GER.psReal; gerRender(); });
+    if(!GER.psv)el.querySelectorAll('[data-gerpsk]').forEach(function(c){
+      c.addEventListener('click',function(ev){
+        if(ev.target.closest&&ev.target.closest('button,a,select,input'))return;
+        GER.psv=c.getAttribute('data-gerpsk'); gerRender(); window.scrollTo(0,0);
+      });
+    });
   }
 
   /* ---------- Landing (seleção de obras) ---------- */
