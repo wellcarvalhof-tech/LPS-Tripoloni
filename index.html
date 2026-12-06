@@ -39096,12 +39096,13 @@
     if(GER.modo==='junto'){
       return '<div class="card"><div class="eyebrow" style="margin-bottom:8px">Histograma consolidado — recursos por '+(GER.hf.per==='semana'?'semana':(gerMedia()?'mês (média)':'mês (pico)'))+'</div>'+
         gerHistSel(rs)+
-        '<svg class="chart" data-gerhistjunto="1" viewBox="0 0 900 320" style="max-height:56vh;margin-top:8px"></svg>'+
+        '<div style="display:flex;gap:14px;align-items:flex-start;flex-wrap:wrap;margin-top:8px"><div style="flex:1 1 620px;min-width:0">'+
+        '<svg class="chart" data-gerhistjunto="1" viewBox="0 0 900 320" style="max-height:56vh"></svg></div>'+gerHistResumoHTML(rs)+'</div>'+
         '<div class="legend" style="margin-top:4px">'+com.map(function(r){
           return '<span><span class="swatch" style="background:'+gerCor(r.id)+'"></span>'+escAttr(r.nome)+(r.histFonte?' <i style="opacity:.7">(importado)</i>':'')+'</span>'; }).join('')+
           '<span><span class="swatch" style="background:var(--ink)"></span>Realizado (soma)</span>'+
           (ginvCapacidade(rs)&&ginvCapacidade(rs).F.famK.length?'<span><span class="swatch" style="background:var(--warn)"></span>Frota da empresa (régua)</span>':'')+'</div>'+
-          ginvReguaNota(rs)+nota+'</div>'+(gerOpc('i.regua')?gerPicoReguaHTML(rs):'')+(gerDir()?'':ginvCardHTML(rs));
+          nota+'</div>'+(gerOpc('i.regua')?gerPicoReguaHTML(rs):'')+(gerDir()?'':ginvCardHTML(rs));
     }
     return '<div class="card" style="margin-bottom:12px">'+gerHistSel(rs)+ginvReguaNota(rs)+nota+'</div><div class="ger-grid">'+rs.map(function(r){
       var S=gerHfSerie(r), pk=0;
@@ -39160,6 +39161,34 @@
       '<div style="overflow-x:auto">'+tab+'</div>'+
       (temR?'':'<div class="note" style="margin-top:6px">Sem régua: escolha um <b>grupo de equipamento</b> ou um <b>equipamento</b> ligado ao inventário para ver a diferença.</div>')+
       '<div class="note" style="margin-top:6px">Pico de cada obra = maior barra dela'+(gerAnosEf().length?(' em '+escAttr(gerAnosTxt())):'')+'. Pico − régua positivo = falta equipamento; negativo = sobra.</div>'+det+'</div>';
+  }
+  /** Cartão ao lado do histograma consolidado: pico, frota, falta ou sobra e quando passa. */
+  function gerHistResumoHTML(rs){
+    var C=gerHistConsolidado(rs); if(!C.datas.length)return '';
+    var tot=C.datas.map(function(_,i){ var t=0; C.pilhas.forEach(function(p){ t+=p.v[i]||0; }); return t; });
+    var iT=0; tot.forEach(function(v,i){ if(v>tot[iT])iT=i; });
+    var sem=GER.hf.per==='semana', un=sem?'semana':'mês', uns=sem?'semanas':'meses';
+    var item=function(rot,val,sub,cor){
+      return '<div style="padding:9px 0;border-bottom:1px solid var(--line-2)"><div style="font-size:10.5px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);font-weight:600">'+rot+'</div>'+
+        '<div style="font-size:24px;font-weight:800;line-height:1.15;color:'+(cor||'var(--ink)')+'">'+val+'</div>'+(sub?('<div class="note" style="margin:0">'+sub+'</div>'):'')+'</div>';
+    };
+    var h=item('Pico da necessidade',fmtBR(tot[iT]),escAttr(C.rots[iT]));
+    var aviso='';
+    if(gerOpc('i.regua')&&GINV.itens){
+      var cap=ginvCapacidade(rs);
+      if(GER.hist!=='eq'||!(GER.hf.grupo||GER.hf.equip))aviso='Escolha um <b>grupo de equipamento</b> ou um <b>equipamento</b> para comparar com a frota da empresa.';
+      else if(cap&&!cap.F.famK.length)aviso='Nenhum equipamento deste filtro está ligado ao inventário'+(gerDir()?'.':' — use <b>Vínculos</b>.');
+      else if(cap){
+        var R=cap.v, d=tot[iT]-R, acima=0, prim='';
+        tot.forEach(function(v,i){ if(v>R+1e-9){ acima++; if(!prim)prim=C.rots[i]; } });
+        h+=item('Frota da empresa',fmtBR(R),escAttr(cap.F.rot),'var(--warn)');
+        h+=item(d>1e-9?'Falta no pico':'Sobra no pico',fmtBR(d>1e-9?Math.ceil(d-1e-9):Math.floor(-d+1e-9)),d>1e-9?'a necessidade passa da frota':'a frota atende o pico',d>1e-9?'var(--crit)':'var(--good)');
+        h+=item('Acima da frota',acima?(acima+' '+(acima===1?un:uns)):'nenhum '+un,acima?('a partir de '+escAttr(prim)):'',acima?'var(--crit)':'var(--good)');
+        if(cap.F.sem.length)aviso='<span style="color:var(--warn)" title="'+escAttr(cap.F.sem.join(' · '))+'">⚠ '+cap.F.sem.length+' equipamento'+(cap.F.sem.length>1?'s':'')+' sem vínculo com o inventário'+(gerDir()?'':' — acerte em Vínculos')+'.</span>';
+      }
+    }
+    return '<div class="card" style="flex:0 0 230px;padding:12px 16px;align-self:stretch"><div class="eyebrow" style="margin:0 0 2px">Resumo</div>'+h+
+      (aviso?('<div class="note" style="margin:8px 0 0">'+aviso+'</div>'):'')+'</div>';
   }
   /** O consolidado: eixo comum, cada obra numa camada, e o realizado somado. */
   function gerHistConsolidado(rs){
@@ -39869,7 +39898,7 @@
   /* ---------- Acessos (só o desenvolvedor) ----------
    * Uma tela com todos os acessos: quem abre o painel gerencial (painel_acessos) e o que ele
    * mostra (painel_config), e quem tem acesso a cada obra (obra_membros e convites). */
-  var ACADM={aba:'painel',vista:'pessoa',busca:'',acessos:[],membros:[],convites:[],rasc:null,erro:'',erroObras:'',carregando:false,myUid:null};
+  var ACADM={aba:'usuarios',vista:'pessoa',busca:'',acessos:[],membros:[],convites:[],usuarios:[],semRpc:false,rasc:null,erro:'',erroObras:'',carregando:false,myUid:null};
   async function acAdmAbrir(){
     if(!IS_APP_ADMIN){ alert('Só o desenvolvedor gerencia os acessos.'); return; }
     document.getElementById('acessosAdm').classList.add('show');
@@ -39912,17 +39941,25 @@
       if(cv.error)throw cv.error;
       ACADM.membros=mb.data||[]; ACADM.convites=cv.data||[];
     }catch(e){ ACADM.erroObras=String((e&&e.message)||e); ACADM.membros=[]; ACADM.convites=[]; }
+    // contas da plataforma (migração 50); sem ela, a lista sai de quem já tem obra
+    try{
+      var us=await SB.rpc('admin_listar_usuarios');
+      if(us.error)throw us.error;
+      ACADM.usuarios=us.data||[]; ACADM.semRpc=false;
+    }catch(e){ ACADM.usuarios=[]; ACADM.semRpc=true; }
     ACADM.carregando=false; acAdmRender();
   }
   function acAdmObraNome(id){ var o=(window._OBRAS||[]).filter(function(x){ return x.id===id; })[0]; return o?(o.nome||'(sem nome)'):'(obra apagada ou sem acesso)'; }
   function acAdmRender(){
     var el=document.getElementById('acAdmBody'); if(!el)return;
     var abas='<div style="display:flex;gap:6px;flex-wrap:wrap;margin:14px 0">'+
+      '<button class="subtab'+(ACADM.aba==='usuarios'?' active':'')+'" data-acaba="usuarios">Usuários</button>'+
+      '<button class="subtab'+(ACADM.aba==='obras'?' active':'')+'" data-acaba="obras">Acessos às obras</button>'+
       '<button class="subtab'+(ACADM.aba==='painel'?' active':'')+'" data-acaba="painel">Painel gerencial</button>'+
-      '<button class="subtab'+(ACADM.aba==='obras'?' active':'')+'" data-acaba="obras">Todos os acessos</button>'+
+      '<button class="btn primary" data-acdar="" style="margin-left:12px">+ Dar acesso a obras</button>'+
       '<button class="btn" id="acRecarrega" style="margin-left:auto"'+(ACADM.carregando?' disabled':'')+'>⟳ Recarregar</button></div>';
-    var topo='<h2 style="margin:0">Acessos</h2><div class="note" style="margin:2px 0 0">Só o desenvolvedor vê esta tela.</div>'+abas;
-    var corpo=ACADM.carregando?'<div class="card"><div class="note">Carregando…</div></div>':(ACADM.aba==='painel'?acAdmPainelHTML():acAdmObrasHTML());
+    var topo='<h2 style="margin:0">Acessos</h2><div class="note" style="margin:2px 0 0">Todos os acessos da plataforma: usuários, obras e painel gerencial. Só o desenvolvedor vê esta tela.</div>'+abas+acAdmUsrDatalist();
+    var corpo=ACADM.carregando?'<div class="card"><div class="note">Carregando…</div></div>':(ACADM.aba==='painel'?acAdmPainelHTML():(ACADM.aba==='usuarios'?acAdmUsuariosHTML():acAdmObrasHTML()));
     el.innerHTML=topo+corpo;
     acAdmLiga(el);
   }
@@ -39940,7 +39977,7 @@
         :'<div class="note">Ninguém além de você ainda.</div>')+
       '<div style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;margin-top:10px">'+
         '<div class="field" style="margin:0;min-width:200px"><label>Nome</label><input class="inp" id="acpNome" placeholder="Ex.: Diretoria técnica"></div>'+
-        '<div class="field" style="margin:0;min-width:260px"><label>E-mail</label><input class="inp" id="acpEmail" type="email" placeholder="pessoa@empresa.com.br"></div>'+
+        '<div class="field" style="margin:0;min-width:260px"><label>E-mail</label><input class="inp" id="acpEmail" type="email" list="acUsrList" placeholder="escolha um usuário ou digite o e-mail"></div>'+
         '<button class="btn primary" id="acpAdd">Liberar o painel</button></div>'+
       '<div class="note" style="margin-top:8px">A pessoa cria a conta em "Criar conta", na tela inicial, com este e-mail (se já tiver conta, vale na hora). Ela entra direto no painel, só leitura: não vê as telas das obras nem aparece nos acessos delas. '+
         'O que você esconde abaixo some da tela dela; os dados das obras escolhidas ficam liberados para leitura no banco — libere para quem pode ver essas obras.</div></div>';
@@ -40000,7 +40037,8 @@
                             :escAttr(PAPEL_LABEL[x.papel]||x.papel);
         abas=x.papel==='planejador'?'<span class="note" style="margin:0">todas</span>':tabsLabel(x.perm);
         sit=x.tipo==='m'?(x.eu?'<span class="note" style="margin:0">(você)</span>':'<span class="pill">ativo</span>'):'<span class="pill warn">convite pendente</span>';
-        acao=x.eu?'':('<button class="iconbtn" data-acdel="'+x.tipo+':'+x.id+'" title="'+(x.tipo==='m'?'Remover o acesso a esta obra':'Cancelar o convite')+'">✕</button>');
+        acao=x.eu?'':(((x.papel!=='planejador')?('<button class="btn" data-acabas="'+x.tipo+':'+x.id+'" style="padding:3px 9px;font-size:11.5px">Abas…</button> '):'')+
+          '<button class="iconbtn" data-acdel="'+x.tipo+':'+x.id+'" title="'+(x.tipo==='m'?'Remover o acesso a esta obra':'Cancelar o convite')+'">✕</button>');
       }
       linhas+='<tr><td>'+quem+'</td><td>'+perfil+'</td><td style="font-size:11.5px">'+abas+'</td><td>'+sit+'</td><td style="white-space:nowrap">'+acao+'</td></tr>';
     });
@@ -40012,9 +40050,126 @@
         '<span class="note" style="margin:0 0 0 auto">'+Object.keys(nPess).length+' pessoa(s) · '+ACADM.membros.length+' acesso(s) a obras · '+ACADM.convites.length+' convite(s) pendente(s) · '+ACADM.acessos.length+' no painel</span></div></div>'+
       '<div class="card"><div class="tbl-wrap"><table class="edtbl" style="min-width:0;font-size:12.5px"><thead><tr><th>'+(porPessoa?'Obra':'Pessoa')+'</th><th>Perfil</th><th>Abas</th><th>Situação</th><th></th></tr></thead><tbody>'+
         (linhas||'<tr><td colspan="5"><div class="note">Nenhum acesso'+(b?' com essa busca':'')+'.</div></td></tr>')+'</tbody></table></div>'+
-        '<div class="note" style="margin-top:8px">Para dar acesso a uma obra, abra a obra → Cadastro → Acessos. Aqui dá para mudar o perfil e remover.</div></div>';
+        '<div class="note" style="margin-top:8px">Use <b>+ Dar acesso a obras</b> para liberar uma ou várias obras de uma vez. Quem ainda não tem conta fica como convite pendente e entra com esse acesso ao criar a conta.</div></div>';
+  }
+  /** Todos os e-mails conhecidos: contas (migração 50) + quem tem obra, convite ou painel. */
+  function acAdmPessoas(){
+    var P={}, poe=function(em){ em=String(em||'').trim().toLowerCase(); if(!em)return null; return P[em]||(P[em]={email:em,conta:null,obras:[],convites:[],painel:null}); };
+    ACADM.usuarios.forEach(function(u){ var p=poe(u.email); if(p)p.conta=u; });
+    ACADM.membros.forEach(function(m){ var p=poe(m.email); if(p){ p.obras.push(m); if(!p.conta&&ACADM.semRpc)p.conta={id:m.user_id,email:p.email,criado_em:null,ultimo_acesso:null,admin:false,deduzida:true}; } });
+    ACADM.convites.forEach(function(c){ var p=poe(c.email); if(p)p.convites.push(c); });
+    ACADM.acessos.forEach(function(a){ var p=poe(a.email); if(p)p.painel=a; });
+    return Object.keys(P).sort().map(function(k){ return P[k]; });
+  }
+  function acAdmUsrDatalist(){
+    return '<datalist id="acUsrList">'+acAdmPessoas().map(function(p){ return '<option value="'+escAttr(p.email)+'">'; }).join('')+'</datalist>';
+  }
+  function acAdmUsuariosHTML(){
+    var L=acAdmPessoas(), b=ACADM.busca.trim().toLowerCase();
+    if(b)L=L.filter(function(p){ return p.email.indexOf(b)>=0||p.obras.some(function(m){ return acAdmObraNome(m.obra_id).toLowerCase().indexOf(b)>=0; }); });
+    var semPainel=ACADM.erro==='semTabela';
+    var dt=function(v){ return v?gerDataBR(String(v).slice(0,10)):'—'; };
+    var linhas=L.map(function(p){
+      var obrasTxt=p.obras.map(function(m){ return acAdmObraNome(m.obra_id)+' ('+(PAPEL_LABEL[m.papel]||m.papel)+')'; })
+        .concat(p.convites.map(function(c){ return acAdmObraNome(c.obra_id)+' (convite, '+(PAPEL_LABEL[c.papel]||c.papel)+')'; }));
+      var conta=p.conta?(p.conta.deduzida?'<span class="note" style="margin:0">tem conta</span>':
+          ('<span style="font-size:12px">desde '+dt(p.conta.criado_em)+'</span><div class="note" style="margin:0;font-size:10.5px">último acesso '+dt(p.conta.ultimo_acesso)+'</div>'))
+        :'<span class="pill warn">sem conta ainda</span>';
+      var painel=semPainel?'<span class="note" style="margin:0">rode o sql/49</span>':
+        ('<label style="display:inline-flex;gap:6px;align-items:center;cursor:pointer"><input type="checkbox" data-acupainel="'+escAttr(p.email)+'"'+((p.painel&&p.painel.ativo)?' checked':'')+'> '+
+          ((p.painel&&p.painel.ativo)?'liberado':(p.painel?'<span style="color:var(--muted)">suspenso</span>':'<span style="color:var(--muted)">não</span>'))+'</label>');
+      return '<tr><td><b>'+escAttr(p.email)+'</b>'+((p.conta&&p.conta.admin)?' <span class="pill" title="Perfil desenvolvedor: vê e edita todas as obras">desenvolvedor</span>':'')+'</td>'+
+        '<td>'+conta+'</td>'+
+        '<td title="'+escAttr(obrasTxt.join(' · '))+'" style="font-size:12px">'+(obrasTxt.length?(escAttr(obrasTxt.slice(0,3).join(' · '))+(obrasTxt.length>3?(' <span class="note" style="margin:0">+'+(obrasTxt.length-3)+'</span>'):'')):'<span class="note" style="margin:0">nenhuma</span>')+'</td>'+
+        '<td>'+painel+'</td>'+
+        '<td style="white-space:nowrap"><button class="btn" data-acdar="'+escAttr(p.email)+'" style="padding:3px 9px;font-size:11.5px">Dar acesso a obras…</button> '+
+          '<button class="btn" data-acverpessoa="'+escAttr(p.email)+'" style="padding:3px 9px;font-size:11.5px" title="Ver e editar os acessos desta pessoa">Acessos</button></td></tr>';
+    }).join('');
+    return (ACADM.semRpc?'<div class="banner" style="border-color:var(--warn);margin-bottom:12px"><div style="font-size:12.5px">A lista mostra só quem já tem obra, convite ou painel. Para ver <b>todas as contas</b> da plataforma (inclusive quem ainda não tem acesso a nada), rode a migração <b>sql/50_lista_usuarios_admin.sql</b> no SQL Editor do Supabase e clique em Recarregar.</div></div>':'')+
+      '<div class="card" style="margin-bottom:12px"><div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">'+
+        '<input class="inp" id="acBusca" placeholder="Buscar e-mail ou obra" value="'+escAttr(ACADM.busca)+'" style="max-width:280px">'+
+        '<span class="note" style="margin:0 0 0 auto">'+L.length+' pessoa(s) · '+L.filter(function(p){ return p.conta; }).length+' com conta · '+L.filter(function(p){ return p.painel&&p.painel.ativo; }).length+' com painel</span></div></div>'+
+      '<div class="card"><div class="tbl-wrap"><table class="edtbl" style="min-width:0;font-size:12.5px"><thead><tr><th>Usuário</th><th>Conta</th><th>Obras</th><th>Painel gerencial</th><th></th></tr></thead><tbody>'+
+        (linhas||'<tr><td colspan="5"><div class="note">Ninguém'+(b?' com essa busca':'')+'.</div></td></tr>')+'</tbody></table></div>'+
+        '<div class="note" style="margin-top:8px">Marcar <b>Painel gerencial</b> libera o painel da diretoria para a pessoa (o que ele mostra fica na aba Painel gerencial). Perfil desenvolvedor só se dá pelo SQL (migração 17).</div></div>';
+  }
+  /** Diálogo: dar acesso a uma ou várias obras de uma vez (convidar_membro em cada uma). */
+  function acAdmDarDialogo(email){
+    var obras=(window._OBRAS||[]).slice().sort(function(a,b){ return String(a.nome||'').localeCompare(String(b.nome||''),'pt-BR'); });
+    var bk=document.createElement('div'); bk.className='segmenu-backdrop';
+    bk.innerHTML='<div class="segmenu-panel card" style="max-width:720px;max-height:90vh;overflow:auto"><div class="eyebrow" style="margin-bottom:10px">Dar acesso a obras</div>'+
+      '<div style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;margin-bottom:10px">'+
+        '<div class="field" style="margin:0;min-width:300px;flex:1"><label>Usuário (e-mail)</label><input class="inp" id="adEmail" type="email" list="acUsrList" value="'+escAttr(email||'')+'" placeholder="escolha um usuário ou digite o e-mail"></div>'+
+        '<div class="field" style="margin:0"><label>Perfil</label><select class="esel" id="adPapel" style="height:36px"><option value="visualizador">Visualizador</option><option value="controle">Controle</option><option value="gestor">Gestor</option><option value="planejador">Planejador</option></select></div></div>'+
+      '<div class="eyebrow" style="margin:6px 0">Obras <button class="btn" id="adTodas" style="padding:2px 8px;font-size:11px;margin-left:6px">Todas</button> <button class="btn" id="adNenhuma" style="padding:2px 8px;font-size:11px">Nenhuma</button></div>'+
+      '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px">'+obras.map(function(o){
+        return '<label class="lotchip" style="cursor:pointer"><input type="checkbox" data-adobra="'+escAttr(o.id)+'"> '+escAttr(o.nome||'(sem nome)')+'</label>'; }).join('')+'</div>'+
+      '<div id="adTabsWrap"><div class="eyebrow" style="margin:6px 0">Abas liberadas</div>'+tabsCheckboxesHTML([],'adtab')+'</div>'+
+      '<div class="note" style="margin-top:8px">Se a pessoa já tem acesso a uma das obras, o perfil e as abas dela nessa obra passam a ser estes.</div>'+
+      '<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px"><button class="btn" id="adCancel">Cancelar</button><button class="btn primary" id="adSalva">Dar acesso</button></div></div>';
+    document.body.appendChild(bk);
+    var fecha=function(){ bk.remove(); };
+    bk.addEventListener('pointerdown',function(e){ if(e.target===bk)fecha(); });
+    var ps=bk.querySelector('#adPapel'), tw=bk.querySelector('#adTabsWrap');
+    ps.addEventListener('change',function(){ tw.style.display=ps.value==='planejador'?'none':''; });
+    var marca=function(v){ bk.querySelectorAll('[data-adobra]').forEach(function(cb){ cb.checked=v; }); };
+    bk.querySelector('#adTodas').addEventListener('click',function(){ marca(true); });
+    bk.querySelector('#adNenhuma').addEventListener('click',function(){ marca(false); });
+    bk.querySelector('#adCancel').addEventListener('click',fecha);
+    bk.querySelector('#adSalva').addEventListener('click',async function(){
+      var em=String(bk.querySelector('#adEmail').value||'').trim().toLowerCase(), papel=ps.value;
+      var ids=[].map.call(bk.querySelectorAll('[data-adobra]:checked'),function(cb){ return cb.getAttribute('data-adobra'); });
+      var perm=papel==='planejador'?['*']:[].map.call(bk.querySelectorAll('[data-adtab]:checked'),function(cb){ return cb.getAttribute('data-adtab'); });
+      if(!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(em)){ alert('Informe um e-mail válido.'); return; }
+      if(!ids.length){ alert('Marque pelo menos uma obra.'); return; }
+      if(papel!=='planejador'&&!perm.length){ alert('Marque pelo menos uma aba.'); return; }
+      var bt=bk.querySelector('#adSalva'); bt.disabled=true; bt.textContent='Gravando…';
+      var ok=0, conv=0, erros=[];
+      for(var i=0;i<ids.length;i++){
+        try{ var r=await sbConvidarMembro(ids[i],em,papel,perm); ok++; if(r==='convite')conv++; }
+        catch(e){ erros.push(acAdmObraNome(ids[i])+': '+((e&&e.message)||e)); }
+      }
+      fecha();
+      if(erros.length)alert('Não deu em '+erros.length+' obra(s):\n'+erros.join('\n'));
+      if(ok)toast(conv?('Convite registrado em '+ok+' obra(s) — vale quando '+em+' criar a conta.'):('Acesso liberado em '+ok+' obra(s).'));
+      await acAdmCarrega();
+    });
+  }
+  /** Diálogo: abas de um acesso (membro ou convite). */
+  function acAdmAbasDialogo(tipo,id){
+    var x=(tipo==='m'?ACADM.membros:ACADM.convites).filter(function(y){ return String(y.id)===String(id); })[0]; if(!x)return;
+    var bk=document.createElement('div'); bk.className='segmenu-backdrop';
+    bk.innerHTML='<div class="segmenu-panel card" style="max-width:600px"><div class="eyebrow" style="margin-bottom:8px">Abas de '+escAttr(x.email||'')+' em '+escAttr(acAdmObraNome(x.obra_id))+'</div>'+tabsCheckboxesHTML(x.permissoes,'aatab')+
+      '<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px"><button class="btn" id="aaCancel">Cancelar</button><button class="btn primary" id="aaSalva">Salvar</button></div></div>';
+    document.body.appendChild(bk);
+    var fecha=function(){ bk.remove(); };
+    bk.addEventListener('pointerdown',function(e){ if(e.target===bk)fecha(); });
+    bk.querySelector('#aaCancel').addEventListener('click',fecha);
+    bk.querySelector('#aaSalva').addEventListener('click',async function(){
+      var perm=[].map.call(bk.querySelectorAll('[data-aatab]:checked'),function(cb){ return cb.getAttribute('data-aatab'); });
+      if(!perm.length){ alert('Marque pelo menos uma aba.'); return; }
+      try{
+        if(tipo==='m')await sbUpdateMembro(x.id,{permissoes:perm});
+        else{ await sbRequireSession(); var r=await SB.from('obra_convites').update({permissoes:perm}).eq('id',x.id); if(r.error)throw r.error; }
+        fecha(); toast('Abas atualizadas.'); await acAdmCarrega();
+      }catch(e){ alert('Falha: '+((e&&e.message)||e)); }
+    });
   }
   function acAdmLiga(el){
+    el.querySelectorAll('[data-acdar]').forEach(function(b){ b.addEventListener('click',function(){ acAdmDarDialogo(b.getAttribute('data-acdar')); }); });
+    el.querySelectorAll('[data-acabas]').forEach(function(b){ b.addEventListener('click',function(){ var v=b.getAttribute('data-acabas').split(':'); acAdmAbasDialogo(v[0],v.slice(1).join(':')); }); });
+    el.querySelectorAll('[data-acverpessoa]').forEach(function(b){ b.addEventListener('click',function(){ ACADM.aba='obras'; ACADM.vista='pessoa'; ACADM.busca=b.getAttribute('data-acverpessoa'); acAdmRender(); }); });
+    el.querySelectorAll('[data-acupainel]').forEach(function(cb){
+      cb.addEventListener('change',async function(){
+        var em=cb.getAttribute('data-acupainel'), tem=ACADM.acessos.some(function(a){ return a.email===em; });
+        try{
+          await sbRequireSession();
+          var r=tem?await SB.from('painel_acessos').update({ativo:cb.checked}).eq('email',em):await SB.from('painel_acessos').insert({email:em,ativo:true});
+          if(r.error)throw r.error;
+          toast(cb.checked?('Painel gerencial liberado para '+em+'.'):('Painel gerencial suspenso para '+em+'.')); await acAdmCarrega();
+        }catch(e){ alert('Falha: '+((e&&e.message)||e)); acAdmCarrega(); }
+      });
+    });
     el.querySelectorAll('[data-acaba]').forEach(function(b){ b.addEventListener('click',function(){ ACADM.aba=b.getAttribute('data-acaba'); acAdmRender(); }); });
     var rc=el.querySelector('#acRecarrega'); if(rc)rc.addEventListener('click',acAdmCarrega);
     el.querySelectorAll('[data-acvista]').forEach(function(b){ b.addEventListener('click',function(){ ACADM.vista=b.getAttribute('data-acvista'); acAdmRender(); }); });
