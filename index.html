@@ -816,6 +816,14 @@
   </div>
   <div class="ger-body" id="gerBody"></div>
 </section>
+<section class="landing" id="acessosAdm">
+  <div class="land-top">
+    <button class="btn" id="acAdmVoltar" title="Voltar pra lista de obras">← Obras</button>
+    <svg class="lpsmark" aria-hidden="true"><use href="#lpsmark"/></svg>
+    <span class="brand-tag" style="border-left:0;padding-left:0"><b>LPS</b><span>Acessos</span></span>
+  </div>
+  <div class="ger-body" id="acAdmBody"></div>
+</section>
 
 <div class="app">
   <!-- SIDEBAR -->
@@ -36767,11 +36775,104 @@
   }
   function gerLotGrava(){ try{ safeStore.setItem('lps-tripoloni-ger-lot',JSON.stringify(GER.lot||{})); }catch(e){} }
   var GER_CORES=['#2f6fd0','#e23b3b','#3c9127','#e8a33a','#8e44ad','#16a085','#d35400','#5d6d7e','#c2185b','#00838f','#7cb342','#6d4c41'];
-  function gerPode(){ return !!IS_APP_ADMIN; }
+  /* ---------- Painel gerencial da diretoria (migração 49) ----------
+   * Quem está em painel_acessos abre o painel em "modo diretoria": só leitura, só as obras e
+   * o que o desenvolvedor liberou em Acessos → Painel gerencial (painel_config, igual para
+   * todos), abrindo com a visão que ele salvou (aba, modo, filtros, anos, cenário e lotes).
+   * O desenvolvedor vê o mesmo com "Ver como a diretoria" (GER.simula). */
+  var PAINEL={ok:false,cfg:{},cfgSim:null,semTabela:false,lido:false};
+  var PAINEL_OPC=[
+    ['Abas',[['aba.ind','Indicadores',1],['aba.curva','Curva S',1],['aba.hist','Histograma',1],['aba.tc','Tempo-Caminho',1],
+             ['aba.prod','Produção',1],['aba.psem','Produtividade',1],['aba.fifi','Físico-Financeiro',1]]],
+    ['Filtros',[['f.obras','Marcar e desmarcar obras',1],['f.modo','Alternar Por obra / Tudo junto',1],['f.anos','Anos',1],
+             ['f.hist','Filtros do histograma (recursos, função, grupo, equipamento, período)',1],
+             ['f.psem','Opções da produtividade (só corte e aterro, semana ou mês, família, apontado)',1],
+             ['f.fifiSeries','Séries do físico-financeiro',1],['f.peso','Peso das obras no consolidado',1],
+             ['f.cenario','Escolher cenário e lotes de cada obra',0]]],
+    ['Informações',[['i.rs','Valores em R$ (valor das obras, físico-financeiro em R$)',0],
+             ['i.regua','Frota da empresa (régua) e tabela pico × frota',1],['i.ppc','PPC e restrições nos indicadores',1],
+             ['i.cenario','Nome do cenário ou linha de base usado em cada obra',1],['i.excel','Exportar o histograma para Excel',0],
+             ['i.legendas','Botão de legendas',1]]]];
+  var PAINEL_OPC_DEF={}; PAINEL_OPC.forEach(function(g){ g[1].forEach(function(o){ PAINEL_OPC_DEF[o[0]]=!!o[2]; }); });
+  /** Lê a configuração do painel e se o usuário tem o painel liberado. Sem a migração 49, fica tudo como antes. */
+  async function painelCarrega(){
+    PAINEL.ok=false; PAINEL.lido=true;
+    if(!SB)return;
+    try{
+      var r=await SB.from('painel_config').select('config').eq('id',1).maybeSingle();
+      if(r.error)throw r.error;
+      PAINEL.cfg=(r.data&&r.data.config&&typeof r.data.config==='object')?r.data.config:{};
+      PAINEL.semTabela=false;
+      if(IS_APP_ADMIN)return;
+      var se=await SB.auth.getSession(), u=se&&se.data&&se.data.session&&se.data.session.user;
+      var em=String((u&&u.email)||'').trim().toLowerCase(); if(!em)return;
+      var a=await SB.from('painel_acessos').select('email,ativo').eq('email',em).maybeSingle();
+      PAINEL.ok=!!(a&&!a.error&&a.data&&a.data.ativo);
+    }catch(e){
+      PAINEL.semTabela=/painel_|relation|does not exist|schema cache/i.test(String((e&&e.message)||e));
+      PAINEL.cfg={};
+    }
+  }
+  /** Modo diretoria: quem só tem o painel, ou o desenvolvedor vendo como a diretoria. */
+  function gerDir(){ return !IS_APP_ADMIN||!!GER.simula; }
+  function gerCfg(){ return (GER.simula&&PAINEL.cfgSim)?PAINEL.cfgSim:(PAINEL.cfg||{}); }
+  /** A opção está liberada? Fora do modo diretoria, tudo está. */
+  function gerOpc(k){
+    if(!gerDir())return true;
+    var o=gerCfg().opc||{};
+    return o[k]!=null?!!o[k]:!!PAINEL_OPC_DEF[k];
+  }
+  function gerClone(v){ return v==null?v:JSON.parse(JSON.stringify(v)); }
+  var PAINEL_ESC_K=['aba','modo','hist','peso','psSo','psPer','fam','psReal','ffPct','anos','semLeg'];
+  /** A visão do painel agora (o que a diretoria vai ver ao abrir). */
+  function painelEscCaptura(){
+    if(!GER.lidoLocal)gerLeLocal();
+    var e={}; PAINEL_ESC_K.forEach(function(k){ e[k]=gerClone(GER[k]===undefined?null:GER[k]); });
+    var hf=gerClone(GER.hf)||{}; delete hf.ano; e.hf=hf;
+    e.cen=gerClone(gerCenLe()); e.lot=gerClone(gerLotLe()); e.himp=gerClone(gerHimpLe());
+    e.sitOff=gerClone(GINV.sitOff||{}); e.fifiVis=gerClone(fifiVis());
+    return e;
+  }
+  function painelEscAplica(e){
+    if(!e||typeof e!=='object')return;
+    PAINEL_ESC_K.forEach(function(k){ if(e[k]!==undefined&&e[k]!==null)GER[k]=gerClone(e[k]); });
+    if(e.hf)GER.hf=Object.assign({},GER.hf,gerClone(e.hf));
+    GER.cen=gerClone(e.cen||{}); GER.lot=gerClone(e.lot||{}); GER.himp=gerClone(e.himp||{});
+    GINV.sitOff=gerClone(e.sitOff||{}); if(e.fifiVis)window._fifiVis=gerClone(e.fifiVis);
+    GER.psv='';
+    Object.keys(GER.raw).forEach(function(id){ gerRecalcula(id); });
+  }
+  /** Volta a gravar no navegador a visão do desenvolvedor (depois de "Ver como a diretoria"). */
+  function painelEscGrava(){
+    try{
+      safeStore.setItem('lps-tripoloni-ger-aba',GER.aba); safeStore.setItem('lps-tripoloni-ger-modo',GER.modo);
+      safeStore.setItem('lps-tripoloni-ger-fam',GER.fam?'1':'0'); safeStore.setItem('lps-tripoloni-ger-psso',GER.psSo?'1':'0');
+      safeStore.setItem('lps-tripoloni-ger-psper',GER.psPer); safeStore.setItem('lps-tripoloni-ger-anos',JSON.stringify(GER.anos||[]));
+      safeStore.setItem('lps-tripoloni-ger-semleg',GER.semLeg?'1':'0');
+    }catch(e){}
+    gerCenGrava(); gerLotGrava(); gerHimpGrava(); ginvCfgGrava();
+  }
+  /** Abre o painel como a diretoria vai ver, com a configuração `cfg` (o rascunho da tela de acessos). */
+  function painelSimEntra(cfg){
+    GER.simSalvo=painelEscCaptura(); PAINEL.cfgSim=gerClone(cfg); GER.simula=true; GER.sel=null;
+    acAdmFechar(); gerAbrir();
+  }
+  function painelSimSai(render){
+    if(!GER.simula)return;
+    GER.simula=false; PAINEL.cfgSim=null; GER.sel=null;
+    painelEscAplica(GER.simSalvo); painelEscGrava(); GER.simSalvo=null;
+    if(render){ gerRender(); gerCarrega(false); }
+  }
+  function gerCenNota(r,estilo){ return gerOpc('i.cenario')?('<span class="note" style="'+(estilo||'margin-left:8px')+'">'+escAttr(r.cenarioUsado||'')+'</span>'):''; }
+  function gerPode(){ return !!IS_APP_ADMIN||!!PAINEL.ok; }
   /* Valores do painel sempre arredondados: R$ inteiro; no eixo, em mil. */
   function gerMoeda(v){ return 'R$ '+fmtBR(orcNum(v)); }
   function gerMoedaEixo(v){ var n=orcNum(v); return Math.abs(n)>=1e3?(fmtBR(n/1e3)+' mil'):fmtBR(n); }
-  function gerObras(){ return (window._OBRAS||[]).slice(); }
+  function gerObras(){
+    var l=(window._OBRAS||[]).slice();
+    if(gerDir()){ var c=gerCfg(); if(!c.todasObras){ var ids=Array.isArray(c.obras)?c.obras:[]; l=l.filter(function(o){ return ids.indexOf(o.id)>=0; }); } }
+    return l;
+  }
   function gerCor(id){
     var i=-1; gerObras().forEach(function(o,k){ if(o.id===id)i=k; });
     return GER_CORES[(i<0?0:i)%GER_CORES.length];
@@ -36779,28 +36880,36 @@
   function gerSelLe(){
     if(GER.sel)return GER.sel;
     var ids=gerObras().map(function(o){ return o.id; }), s=null;
-    try{ var raw=safeStore.getItem('lps-tripoloni-ger-sel'); if(raw)s=JSON.parse(raw); }catch(e){}
+    if(gerDir()&&!gerOpc('f.obras')){ GER.sel=ids; return GER.sel; }
+    try{ var raw=safeStore.getItem(gerDir()?'lps-tripoloni-ger-sel-dir':'lps-tripoloni-ger-sel'); if(raw)s=JSON.parse(raw); }catch(e){}
     GER.sel=Array.isArray(s)?s.filter(function(id){ return ids.indexOf(id)>=0; }):ids;
     if(!GER.sel.length)GER.sel=ids;
     return GER.sel;
   }
-  function gerSelGrava(){ try{ safeStore.setItem('lps-tripoloni-ger-sel',JSON.stringify(GER.sel||[])); }catch(e){} }
+  function gerSelGrava(){ try{ safeStore.setItem(gerDir()?'lps-tripoloni-ger-sel-dir':'lps-tripoloni-ger-sel',JSON.stringify(GER.sel||[])); }catch(e){} }
   function gerSelecionadas(){
     var sel=gerSelLe();
     return gerObras().filter(function(o){ return sel.indexOf(o.id)>=0; });
   }
   async function gerAbrir(){
-    if(!gerPode()){ alert('O painel gerencial é só do desenvolvedor.'); return; }
+    if(!gerPode()){ alert('O painel gerencial não está liberado para você.'); return; }
     document.getElementById('gerencial').classList.add('show');
     PRES_TELA='Painel gerencial';
-    try{ var a=safeStore.getItem('lps-tripoloni-ger-aba'); if(a)GER.aba=a; var m=safeStore.getItem('lps-tripoloni-ger-modo'); if(m)GER.modo=m; if(safeStore.getItem('lps-tripoloni-ger-fam')==='0')GER.fam=false; if(safeStore.getItem('lps-tripoloni-ger-psso')==='0')GER.psSo=false; if(safeStore.getItem('lps-tripoloni-ger-psper')==='mes')GER.psPer='mes'; var an=JSON.parse(safeStore.getItem('lps-tripoloni-ger-anos')||'[]'); if(Array.isArray(an))GER.anos=an.map(String); }catch(e){}
-    // Legendas ligadas ou desligadas: vale para todas as abas do painel e fica lembrado.
-    try{ GER.semLeg=safeStore.getItem('lps-tripoloni-ger-semleg')==='1'; }catch(e){ GER.semLeg=false; }
+    gerLeLocal();
+    if(gerDir()){ painelEscAplica(gerCfg().esc); GER.sel=null; }
     gerRender();
     ginvCarrega(false).then(function(){ if(GER.aba==='hist')gerRender(); });
     await gerCarrega(false);
   }
+  /** O que o painel guarda no navegador (aba, modo, opções). */
+  function gerLeLocal(){
+    GER.lidoLocal=true;
+    try{ var a=safeStore.getItem('lps-tripoloni-ger-aba'); if(a)GER.aba=a; var m=safeStore.getItem('lps-tripoloni-ger-modo'); if(m)GER.modo=m; if(safeStore.getItem('lps-tripoloni-ger-fam')==='0')GER.fam=false; if(safeStore.getItem('lps-tripoloni-ger-psso')==='0')GER.psSo=false; if(safeStore.getItem('lps-tripoloni-ger-psper')==='mes')GER.psPer='mes'; var an=JSON.parse(safeStore.getItem('lps-tripoloni-ger-anos')||'[]'); if(Array.isArray(an))GER.anos=an.map(String); }catch(e){}
+    // Legendas ligadas ou desligadas: vale para todas as abas do painel e fica lembrado.
+    try{ GER.semLeg=safeStore.getItem('lps-tripoloni-ger-semleg')==='1'; }catch(e){ GER.semLeg=false; }
+  }
   function gerFechar(){
+    painelSimSai(false);
     document.getElementById('gerencial').classList.remove('show');
     PRES_TELA='Escolhendo obra';
   }
@@ -37056,21 +37165,29 @@
     }).join('');
     var nNovas=GSUG.lista.filter(function(x){ return (x.status||'nova')==='nova'; }).length;
     var abas=[['ind','Indicadores'],['curva','Curva S'],['hist','Histograma'],['tc','Tempo-Caminho'],['prod','Produção'],['psem','Produtividade'],['fifi','Físico-Financeiro'],['sug','Sugestões'+(nNovas?(' ('+nNovas+' nova'+(nNovas>1?'s':'')+')'):'')]];
-    var topo='<div style="display:flex;align-items:flex-end;gap:12px;flex-wrap:wrap">'+
-        '<div><h2 style="margin:0">Painel gerencial</h2><div class="note" style="margin:2px 0 0">Todas as obras numa tela — os mesmos números das telas de cada obra. Só leitura; só o desenvolvedor vê.</div></div>'+
+    var dir=gerDir();
+    if(dir){
+      abas=abas.filter(function(a){ return a[0]!=='sug'&&gerOpc('aba.'+a[0]); });
+      if(abas.length&&!abas.some(function(a){ return a[0]===GER.aba; }))GER.aba=abas[0][0];
+    }
+    var topo=(GER.simula?('<div class="banner" style="margin-bottom:12px;border-color:var(--accent)"><div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;font-size:12.5px">'+
+        '<b>Você está vendo o painel como a diretoria vê.</b><span class="note" style="margin:0">Mudanças feitas aqui não ficam salvas para ela; a visão inicial dela é a gravada em Acessos.</span>'+
+        '<button class="btn" data-gersimsai="1" style="margin-left:auto">Sair da visão da diretoria</button></div></div>'):'')+
+      '<div style="display:flex;align-items:flex-end;gap:12px;flex-wrap:wrap">'+
+        '<div><h2 style="margin:0">Painel gerencial</h2><div class="note" style="margin:2px 0 0">'+(dir?'Todas as obras numa tela — os mesmos números das telas de cada obra. Só leitura.':'Todas as obras numa tela — os mesmos números das telas de cada obra. Só leitura; só o desenvolvedor e quem você liberar em Acessos veem.')+'</div></div>'+
         '<div style="margin-left:auto;display:flex;gap:6px;flex-wrap:wrap">'+
-          '<button class="subtab'+(GER.modo==='obra'?' active':'')+'" data-germodo="obra">Por obra</button>'+
-          '<button class="subtab'+(GER.modo==='junto'?' active':'')+'" data-germodo="junto">Tudo junto</button>'+
-          '<button class="subtab'+(GER.semLeg?'':' active')+'" id="gerLegendas" title="Mostra ou esconde as legendas de cores de todos os gráficos do painel — escondidas, sobra mais espaço para os gráficos. Passar o mouse num bloco continua dizendo o que ele é.">'+(GER.semLeg?'☐ Legendas':'☑ Legendas')+'</button>'+
+          (gerOpc('f.modo')?('<button class="subtab'+(GER.modo==='obra'?' active':'')+'" data-germodo="obra">Por obra</button>'+
+          '<button class="subtab'+(GER.modo==='junto'?' active':'')+'" data-germodo="junto">Tudo junto</button>'):'')+
+          (!gerOpc('i.legendas')?'':'<button class="subtab'+(GER.semLeg?'':' active')+'" id="gerLegendas" title="Mostra ou esconde as legendas de cores de todos os gráficos do painel — escondidas, sobra mais espaço para os gráficos. Passar o mouse num bloco continua dizendo o que ele é.">'+(GER.semLeg?'☐ Legendas':'☑ Legendas')+'</button>')+
           '<button class="btn" id="gerAtualiza" title="Recarrega do banco as obras selecionadas"'+(GER.carregando?' disabled':'')+'>⟳ Atualizar</button>'+
         '</div></div>'+
-      '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:14px">'+
+      (!gerOpc('f.obras')?'<div style="height:14px"></div>':('<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:14px">'+
         '<span class="eyebrow" style="margin:0">Obras</span>'+
         '<button class="btn" data-gertodas="1" style="padding:3px 9px;font-size:11.5px">Todas</button>'+
         '<button class="btn" data-gertodas="0" style="padding:3px 9px;font-size:11.5px">Nenhuma</button>'+
         '<span class="note" style="margin:0">'+sel.length+' de '+obras.length+' selecionada(s)</span></div>'+
-      '<div class="ger-obras">'+chips+'</div>'+
-      gerErrosHTML()+gerCenariosHTML()+gerPreHTML()+
+      '<div class="ger-obras">'+chips+'</div>'))+
+      gerErrosHTML()+((!dir||gerOpc('f.cenario'))?gerCenariosHTML():'')+(dir?'':gerPreHTML())+
       '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:14px">'+abas.map(function(a){
         return '<button class="subtab'+(GER.aba===a[0]?' active':'')+'" data-geraba="'+a[0]+'">'+a[1]+'</button>'; }).join('')+'</div>'+
       (GER.prog?('<div class="banner" style="margin-bottom:12px"><div>'+escAttr(GER.prog)+'</div></div>'):'');
@@ -37081,6 +37198,8 @@
       corpo=gsugHTML();
       if(!GSUG.lido&&!GSUG.carregando)setTimeout(gsugCarrega,0);
     }
+    else if(dir&&!abas.length)corpo='<div class="card"><div class="note">Nenhuma aba do painel está liberada.</div></div>';
+    else if(dir&&!obras.length)corpo='<div class="card"><div class="note">Nenhuma obra foi liberada no painel.</div></div>';
     else if(!sel.length)corpo='<div class="card"><div class="note">Selecione pelo menos uma obra.</div></div>';
     else if(!prontas.length)corpo='<div class="card"><div class="note">'+(GER.carregando?'Carregando as obras…':'Nenhuma obra carregada ainda.')+'</div></div>';
     else{
@@ -37119,7 +37238,7 @@
   function gerAnosCtlHTML(rs){
     var disp=gerAnosDisp(rs);
     GER._anosEf=GER.anos.filter(function(a){ return disp.indexOf(a)>=0; }).sort();
-    if(!disp.length)return '';
+    if(!disp.length||!gerOpc('f.anos'))return '';
     var ef=GER._anosEf;
     return '<div class="card" style="margin-bottom:12px;padding-top:10px;padding-bottom:10px"><div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">'+
       '<span class="eyebrow" style="margin:0">Anos</span>'+
@@ -37166,14 +37285,14 @@
         (r?('<select class="esel" data-gercen="'+escAttr(o.id)+'" style="max-width:520px">'+ops+'</select>'+
             ((r.lotInfo&&r.lotInfo.length)?('<button class="btn'+(r.lotVer?' active':'')+'" data-gerlot="'+escAttr(o.id)+'" style="padding:3px 10px;font-size:12px;white-space:nowrap'+(r.lotVer?';border-color:var(--warn);color:var(--warn)':'')+'" title="Escolher quais lotes desta obra entram no painel">'+
               'Lotes: '+(r.lotVer?(r.lotVer+' de '+r.lotInfo.length):'todos')+' ▾</button>'):'')+
-            '<span class="note" style="margin:0">'+escAttr(r.cenarioUsado||'')+'</span>'+gerHimpLinhaHTML(o.id)+gerCenEquipesHTML(o.id))
+            '<span class="note" style="margin:0">'+escAttr(r.cenarioUsado||'')+'</span>'+(gerDir()?'':(gerHimpLinhaHTML(o.id)+gerCenEquipesHTML(o.id))))
           :'<span class="note" style="margin:0">carregando…</span>')+'</div>';
     }).join('');
     return '<div>'+cab+'<div class="card" style="margin-bottom:12px;padding:10px 14px">'+linhas+
       '<div class="note" style="margin:6px 0 0">Vale pra todas as abas do painel. A escolha fica guardada neste navegador. '+
         '<b>Lotes</b>: recorta curva S, histograma e tempo-caminho da obra (o cronograma continua calculado com todos os lotes); o realizado do histograma é apontado por obra, sem lote, e fica inteiro.</div>'+
-      '<div class="note" style="margin:6px 0 0;display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span><b>Histograma externo:</b> obra que não é planejada no LPS (crie a obra só com o nome) ou cujo histograma ainda não está fechado — importe o histograma pronto e o painel usa ele no lugar do calculado. Fica gravado na obra. O realizado continua sendo o apontado no LPS.</span>'+
-        '<button class="btn" id="gerHimpModelo" style="padding:3px 10px;font-size:12px">⤓ Modelo de histograma</button></div></div></div>';
+      (gerDir()?'':'<div class="note" style="margin:6px 0 0;display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span><b>Histograma externo:</b> obra que não é planejada no LPS (crie a obra só com o nome) ou cujo histograma ainda não está fechado — importe o histograma pronto e o painel usa ele no lugar do calculado. Fica gravado na obra. O realizado continua sendo o apontado no LPS.</span>'+
+        '<button class="btn" id="gerHimpModelo" style="padding:3px 10px;font-size:12px">⤓ Modelo de histograma</button></div>')+'</div></div>';
   }
   /** Cenários da obra cuja equipe típica não bate com a da obra (ver cenDiagEquipes). */
   function gerCenEquipesHTML(id){
@@ -37675,6 +37794,7 @@
     el.querySelectorAll('[data-germodo]').forEach(function(b){
       b.addEventListener('click',function(){ GER.modo=b.getAttribute('data-germodo'); try{ safeStore.setItem('lps-tripoloni-ger-modo',GER.modo); }catch(e){} gerRender(); });
     });
+    el.querySelectorAll('[data-gersimsai]').forEach(function(b){ b.addEventListener('click',function(){ painelSimSai(true); }); });
     var legB=el.querySelector('#gerLegendas');
     if(legB)legB.addEventListener('click',function(){
       GER.semLeg=!GER.semLeg;
@@ -37744,7 +37864,7 @@
     if(xh)xh.addEventListener('click',gerExportaHist);
     ginvLiga(el);
   }
-  function gerAbreBtn(r){ return '<button class="btn" data-gerabre="'+escAttr(r.id)+'" style="padding:2px 8px;font-size:11px" title="Abrir a obra">abrir ↗</button>'; }
+  function gerAbreBtn(r){ if(gerDir())return ''; return '<button class="btn" data-gerabre="'+escAttr(r.id)+'" style="padding:2px 8px;font-size:11px" title="Abrir a obra">abrir ↗</button>'; }
   function gerCardTit(r,extra){
     return '<div style="display:flex;align-items:center;gap:8px;margin-bottom:6px">'+
       '<span class="dot" style="width:10px;height:10px;border-radius:50%;background:'+gerCor(r.id)+';flex:none"></span>'+
@@ -37775,6 +37895,7 @@
     return 'Ponderado por peso igual: '+P.semValor.map(function(r){ return r.nome; }).join(', ')+' não tem valor de contrato nem orçamento.';
   }
   function gerPesoSel(){
+    if(!gerOpc('f.peso'))return '';
     return '<label style="font-size:12.5px">Peso de cada obra <select class="esel" data-gerpeso="1">'+
       '<option value="valor"'+(GER.peso==='valor'?' selected':'')+'>pelo valor</option>'+
       '<option value="igual"'+(GER.peso==='igual'?' selected':'')+'>igual</option></select></label>';
@@ -37813,8 +37934,8 @@
     var cards='<div class="grid g4" style="margin-bottom:14px">'+
       kpi(dif<-5?'crit':(dif<0?'warn':'good'),'Avanço realizado (consolidado)',fmtDec(real,0)+'%','previsto pra hoje '+fmtDec(prev,0)+'% · '+(dif>=0?'+':'')+fmtDec(dif,0)+'pp')+
       kpi(atras?'crit':'good','Obras atrasadas',String(atras),'mais de 5pp abaixo do previsto, de '+comCurva+' com curva')+
-      kpi(ppc==null?'info':atendClasse(ppc,PPC_VERDE,PPC_AMARELO),'PPC da última semana',ppc==null?'—':(ppc+'%'),ppcT?(ppcOk+' de '+ppcT+' compromissos, somando as obras'):'nenhuma semana programada')+
-      kpi(rVe?'crit':'accent','Restrições em aberto',String(rAb),rVe+' com prazo vencido')+
+      (gerOpc('i.ppc')?(kpi(ppc==null?'info':atendClasse(ppc,PPC_VERDE,PPC_AMARELO),'PPC da última semana',ppc==null?'—':(ppc+'%'),ppcT?(ppcOk+' de '+ppcT+' compromissos, somando as obras'):'nenhuma semana programada')+
+      kpi(rVe?'crit':'accent','Restrições em aberto',String(rAb),rVe+' com prazo vencido')):'')+
     '</div>';
     var linhas=rs.map(function(r){
       var u=(r.ppc&&r.ppc.length)?r.ppc[r.ppc.length-1]:null;
@@ -37822,18 +37943,18 @@
       var cor=function(v){ return v==null?'':(' style="color:var('+(v<-5?'--crit':(v<0?'--warn':'--good'))+')"'); };
       return '<tr>'+
         '<td><span class="dot" style="display:inline-block;width:9px;height:9px;border-radius:50%;background:'+gerCor(r.id)+';margin-right:6px"></span><b>'+escAttr(r.nome)+'</b> '+gerAbreBtn(r)+
-          '<div class="note" style="margin:1px 0 0 15px;font-size:10.5px">'+escAttr(r.cenarioUsado||'')+'</div></td>'+
+          (gerOpc('i.cenario')?('<div class="note" style="margin:1px 0 0 15px;font-size:10.5px">'+escAttr(r.cenarioUsado||'')+'</div>'):'')+'</td>'+
         '<td class="r mono">'+gerDataBR(r.iniPlano||r.inicio)+'</td>'+
         '<td class="r mono">'+gerDataBR(r.fimPlano)+'</td>'+
         '<td class="r mono">'+(r.base?(escAttr(r.base)+(r.desvioSem?(' <span style="color:var('+(r.desvioSem>0?'--crit':'--good')+')">('+(r.desvioSem>0?'+':'')+r.desvioSem+' sem)</span>'):'')):'—')+'</td>'+
         '<td class="r mono">'+(r.temCurva?fmtDec(r.avReal,0)+'%':'—')+'</td>'+
         '<td class="r mono">'+(r.temCurva?fmtDec(r.avPrev,0)+'%':'—')+'</td>'+
         '<td class="r mono"'+cor(d)+'>'+(d==null?'—':((d>=0?'+':'')+fmtDec(d,0)+'pp'))+'</td>'+
-        '<td class="r mono"'+(u?(' style="color:var('+atendVar(u.pct,PPC_VERDE,PPC_AMARELO)+')"'):'')+'>'+(u?(u.pct+'% <span class="note" style="margin:0">'+escAttr(String(u.sem).slice(-3))+'</span>'):'—')+'</td>'+
+        (!gerOpc('i.ppc')?'':('<td class="r mono"'+(u?(' style="color:var('+atendVar(u.pct,PPC_VERDE,PPC_AMARELO)+')"'):'')+'>'+(u?(u.pct+'% <span class="note" style="margin:0">'+escAttr(String(u.sem).slice(-3))+'</span>'):'—')+'</td>'+
         '<td class="r mono">'+(r.restr?(r.restr.abertas+(r.restr.vencidas?(' <span style="color:var(--crit)">('+r.restr.vencidas+' venc.)</span>'):'')):'—')+'</td>'+
-        '<td class="r mono">'+(r.restr&&r.restr.irr!=null?(r.restr.irr+'%'):'—')+'</td>'+
+        '<td class="r mono">'+(r.restr&&r.restr.irr!=null?(r.restr.irr+'%'):'—')+'</td>'))+
         '<td class="r mono">'+(r.picoMo?fmtBR(r.picoMo):'—')+'</td>'+
-        '<td class="r mono">'+(r.valor>0?gerMoeda(r.valor):'—')+'</td>'+
+        (gerOpc('i.rs')?('<td class="r mono">'+(r.valor>0?gerMoeda(r.valor):'—')+'</td>'):'')+
       '</tr>';
     }).join('');
     var vazias=rs.filter(function(r){ return r.vazia||r.semPlano; });
@@ -37842,8 +37963,8 @@
       (GER.modo==='junto'?('<span style="margin-left:auto">'+gerPesoSel()+'</span>'):'')+'</div>'+
       '<div class="tbl-wrap"><table class="edtbl ger-tbl" style="font-size:12.5px"><thead><tr>'+
         '<th>Obra</th><th class="r">Início</th><th class="r">Término previsto</th><th class="r">Linha de base</th>'+
-        '<th class="r">Avanço real</th><th class="r">Previsto hoje</th><th class="r">Desvio</th><th class="r">PPC</th>'+
-        '<th class="r">Restrições</th><th class="r">IRR</th><th class="r">Pico MO</th><th class="r">Valor</th></tr></thead>'+
+        '<th class="r">Avanço real</th><th class="r">Previsto hoje</th><th class="r">Desvio</th>'+(gerOpc('i.ppc')?'<th class="r">PPC</th>'+
+        '<th class="r">Restrições</th><th class="r">IRR</th>':'')+'<th class="r">Pico MO</th>'+(gerOpc('i.rs')?'<th class="r">Valor</th>':'')+'</tr></thead>'+
         '<tbody>'+linhas+'</tbody></table></div>'+
       '<div class="note" style="margin-top:8px">Avanço e previsto são os do <b>Resumo do planejamento</b> de cada obra. Término previsto = fim do cronograma de referência (a linha de base, quando há); entre parênteses, quanto o plano em edição se afasta dela. PPC = última semana programada. Pico MO = maior número de pessoas numa semana no histograma previsto.'+
         (GER.modo==='junto'?(' '+gerPesoNota(P)):'')+
@@ -38367,6 +38488,7 @@
   }
   /** A régua: quantos itens das famílias filtradas, nas situações que contam. */
   function ginvCapacidade(rs){
+    if(!gerOpc('i.regua'))return null;
     var F=ginvFiltro(rs); if(!F)return null;
     var n=0, porSit={};
     GINV.itens.forEach(function(it){
@@ -38433,7 +38555,7 @@
   }
   /** O recado embaixo do histograma consolidado: frota × necessidade. */
   function ginvReguaNota(rs){
-    if(!GINV.itens)return '';
+    if(!GINV.itens||!gerOpc('i.regua'))return '';
     if(GER.hist!=='eq'||!(GER.hf.grupo||GER.hf.equip))
       return '<div class="note" style="margin-top:4px">Escolha um <b>grupo de equipamento</b> ou um <b>equipamento</b> para ver a régua da frota da empresa.</div>';
     var cap=ginvCapacidade(rs); if(!cap)return '';
@@ -38941,7 +39063,8 @@
     return {fun:fun,funK:ord(fun),grp:grp,grpK:ord(grp),eqp:eqp,eqpK:ord(eqp)};
   }
   function gerHistSel(rs){
-    var hf=GER.hf, O=gerHfOpcoes(rs||gerProntas());
+    if(gerDir()&&!gerOpc('f.hist')&&!gerOpc('i.excel'))return '';
+    var hf=GER.hf, O=gerHfOpcoes(rs||gerProntas()), soBotoes=gerDir()&&!gerOpc('f.hist');
     var sel=function(k,rot,ops,val){
       return '<label style="font-size:12px;display:flex;align-items:center;gap:5px">'+rot+' <select class="esel" data-gerhf="'+k+'" style="max-width:220px">'+
         ops.map(function(o){ return '<option value="'+escAttr(o[0])+'"'+(o[0]===val?' selected':'')+'>'+escAttr(o[1])+'</option>'; }).join('')+'</select></label>';
@@ -38958,9 +39081,9 @@
     }
     h+=sel('parte','Realizado',[['todos','Próprio + terceiro'],['proprio','Só próprio'],['terceiro','Só terceiro']],hf.parte);
     h+=sel('per','Período',[['semana','Semanal'],['mes','Mensal (pico)'],['mesmedia','Mensal (média)']],hf.per);
-    return '<div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">'+h+
-      '<button class="btn" id="gerHimpAbre" style="padding:4px 11px;font-size:12px;margin-left:auto" title="Importar o histograma pronto de uma obra (feito em outra ferramenta)">↥ Histograma externo…</button>'+
-      '<button class="btn" id="gerHistXls" style="padding:4px 11px;font-size:12px" title="Planilha com o consolidado, uma aba por obra e todos os dados por recurso">⤓ Exportar Excel</button></div>';
+    return '<div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">'+(soBotoes?'':h)+
+      (gerDir()?'':'<button class="btn" id="gerHimpAbre" style="padding:4px 11px;font-size:12px;margin-left:auto" title="Importar o histograma pronto de uma obra (feito em outra ferramenta)">↥ Histograma externo…</button>')+
+      (gerOpc('i.excel')?('<button class="btn" id="gerHistXls" style="padding:4px 11px;font-size:12px'+(gerDir()?';margin-left:auto':'')+'" title="Planilha com o consolidado, uma aba por obra e todos os dados por recurso">⤓ Exportar Excel</button>'):'')+'</div>';
   }
   function gerHistHTML(rs){
     var com=rs.filter(function(r){ return r.hist2&&r.hist2.datas.length; });
@@ -38978,7 +39101,7 @@
           return '<span><span class="swatch" style="background:'+gerCor(r.id)+'"></span>'+escAttr(r.nome)+(r.histFonte?' <i style="opacity:.7">(importado)</i>':'')+'</span>'; }).join('')+
           '<span><span class="swatch" style="background:var(--ink)"></span>Realizado (soma)</span>'+
           (ginvCapacidade(rs)&&ginvCapacidade(rs).F.famK.length?'<span><span class="swatch" style="background:var(--warn)"></span>Frota da empresa (régua)</span>':'')+'</div>'+
-          ginvReguaNota(rs)+nota+'</div>'+gerPicoReguaHTML(rs)+ginvCardHTML(rs);
+          ginvReguaNota(rs)+nota+'</div>'+(gerOpc('i.regua')?gerPicoReguaHTML(rs):'')+(gerDir()?'':ginvCardHTML(rs));
     }
     return '<div class="card" style="margin-bottom:12px">'+gerHistSel(rs)+ginvReguaNota(rs)+nota+'</div><div class="ger-grid">'+rs.map(function(r){
       var S=gerHfSerie(r), pk=0;
@@ -38988,7 +39111,7 @@
         (S&&S.datas.length?'<svg class="chart" data-gerhistobra="'+escAttr(r.id)+'" viewBox="0 0 900 260"></svg>'+
           '<div class="legend" style="margin-top:2px"><span><span class="swatch" style="background:var(--muted)"></span>Previsto</span><span><span class="swatch" style="background:var(--ink)"></span>Realizado</span></div>'
           :'<div class="note">Sem histograma'+(r.histErro?(': '+escAttr(r.histErro)):' (sem recursos nas equipes).')+'</div>')+'</div>';
-    }).join('')+'</div>'+ginvCardHTML(rs);
+    }).join('')+'</div>'+(gerDir()?'':ginvCardHTML(rs));
   }
   function gerHistDesenha(el,rs){
     el.querySelectorAll('[data-gerhistobra]').forEach(function(svg){
@@ -39567,10 +39690,10 @@
     var ctl='<div class="card" style="margin-bottom:12px"><div style="display:flex;gap:12px;flex-wrap:wrap;align-items:center">'+
       '<label style="font-size:12.5px;display:flex;gap:6px;align-items:center">Serviço '+sel+'</label>'+
       (big?'<button class="btn" data-gerpsv-todos="1">← Ver todos</button>':'')+
-      '<button class="subtab'+(GER.psReal?' active':'')+'" data-gerpsreal="1" title="Mostra ou esconde o que foi apontado na Produção Diária">'+(GER.psReal?'☑':'☐')+' Apontado</button>'+
+      (!gerOpc('f.psem')?'':('<button class="subtab'+(GER.psReal?' active':'')+'" data-gerpsreal="1" title="Mostra ou esconde o que foi apontado na Produção Diária">'+(GER.psReal?'☑':'☐')+' Apontado</button>'+
       '<button class="subtab'+(GER.psSo?' active':'')+'" data-gerpsso="1" title="Mostra só os serviços de corte e de aterro medidos em m³">'+(GER.psSo?'☑':'☐')+' Só corte e aterro (m³)</button>'+
       '<span style="display:inline-flex;gap:4px"><button class="subtab'+(GER.psPer!=='mes'?' active':'')+'" data-gerpsper="semana">Por semana</button><button class="subtab'+(GER.psPer==='mes'?' active':'')+'" data-gerpsper="mes">Por mês</button></span>'+
-      FAM.bt+'</div>'+FAM.lista+'<div class="note" style="margin-top:6px">'+(GER.psPer==='mes'?'<b>Por mês</b>: cada barra soma as semanas do mês (a semana conta no mês em que começa); a média é sobre os meses com produção. ':'')+'Os mesmos gráficos de <b>Gráficos do cronograma</b> de cada obra: barras = quantidade prevista por semana no cronograma considerado (o escolhido em "Cenário, lotes e histograma de cada obra"); '+
+      FAM.bt))+'</div>'+(gerOpc('f.psem')?FAM.lista:'')+'<div class="note" style="margin-top:6px">'+(GER.psPer==='mes'?'<b>Por mês</b>: cada barra soma as semanas do mês (a semana conta no mês em que começa); a média é sobre os meses com produção. ':'')+'Os mesmos gráficos de <b>Gráficos do cronograma</b> de cada obra: barras = quantidade prevista por semana no cronograma considerado (o escolhido em "Cenário, lotes e histograma de cada obra"); '+
       'tracejado = <b>média prevista</b> (total ÷ semanas com produção — semana em que o serviço espera não puxa a média pra baixo). '+
       'Linha cheia preta = <b>apontado</b> da Produção Diária na mesma semana; pontilhado preto = média do apontado. '+
       (GER.fam?'Com <b>Agrupar por família</b>, os serviços de nome parecido (todo &quot;corte&quot;, todo &quot;aterro&quot;…) são somados, sempre separados pela unidade; juntando mais de um serviço, o eixo vira semana de calendário. ':'')+
@@ -39590,7 +39713,7 @@
     var blocos=rs.map(function(r){
       var l=filtra(soCA(gerPsDaObra(r)));
       if(!l.length)return GER.psv?'':('<div class="card" style="margin-bottom:12px">'+gerCardTit(r)+'<div class="note">Nenhum serviço com produção prevista ou apontada.</div></div>');
-      return '<div style="margin-bottom:16px">'+gerCardTit(r,'<span class="note" style="margin-left:8px">'+escAttr(r.cenarioUsado||'')+'</span>')+grade(l.map(function(p){ return gerPsCard(p,big); }))+'</div>';
+      return '<div style="margin-bottom:16px">'+gerCardTit(r,gerCenNota(r))+grade(l.map(function(p){ return gerPsCard(p,big); }))+'</div>';
     }).join('');
     return ctl+aviso+(blocos||'<div class="card"><div class="note">Nenhuma das obras selecionadas tem este serviço.</div></div>');
   }
@@ -39667,6 +39790,10 @@
   function gerFifiResumo(F){
     var N=gerFifiNum(F), dif=(N.margemReal!=null&&N.margem!=null)?(N.margemReal-N.margem):null;
     var cor=dif==null?'var(--ink-2)':(dif< -0.05?'var(--crit)':'var(--good)');
+    if(!gerOpc('i.rs'))return '<div style="display:flex;gap:16px;flex-wrap:wrap;font-size:12px;margin:2px 0 6px">'+
+      '<span>Receita realizada <b>'+(N.pctReal==null?'—':(fmtDec(N.pctReal,0)+'%'))+'</b> da prevista</span>'+
+      '<span>Margem prevista <b>'+(N.margem==null?'—':(fmtDec(N.margem,0)+'%'))+'</b></span>'+
+      '<span>Margem realizada <b style="color:'+cor+'">'+(N.margemReal==null?'—':(fmtDec(N.margemReal,0)+'%'))+'</b></span></div>';
     return '<div style="display:flex;gap:16px;flex-wrap:wrap;font-size:12px;margin:2px 0 6px">'+
       '<span>Custo previsto <b>'+gerMoeda(F.totCusto)+'</b></span>'+
       '<span>Receita prevista <b>'+gerMoeda(F.totVenda)+'</b>'+(N.margem!=null?(' · margem '+fmtDec(N.margem,0)+'%'):'')+'</span>'+
@@ -39676,6 +39803,7 @@
       '</div>';
   }
   function gerFifiHTML(rs){
+    if(!gerOpc('i.rs'))GER.ffPct=true;
     var vis=fifiVis();
     var chips='<div class="tc-svctoggle" style="margin:8px 0 0">'+FIFI_SERIES.map(function(c){
       var on=!!vis[c.id];
@@ -39685,8 +39813,8 @@
     }).join('')+'</div>';
     var ctl='<div class="card" style="margin-bottom:12px"><div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">'+
       '<div class="eyebrow" style="margin:0">Curva físico-financeira</div><span style="flex:1"></span>'+
-      '<button class="subtab'+(GER.ffPct?'':' active')+'" data-gerffunid="rs">R$</button>'+
-      '<button class="subtab'+(GER.ffPct?' active':'')+'" data-gerffunid="pct">%</button></div>'+chips+
+      (gerOpc('i.rs')?('<button class="subtab'+(GER.ffPct?'':' active')+'" data-gerffunid="rs">R$</button>'+
+      '<button class="subtab'+(GER.ffPct?' active':'')+'" data-gerffunid="pct">%</button>'):'')+'</div>'+(gerOpc('f.fifiSeries')?chips:'')+
       '<div class="note" style="margin-top:6px">A mesma curva de <b>AVA → Físico-Financeiro</b> de cada obra: barra = o que entra no mês, linha = acumulado; '+
       'custo e receita, previsto pelo cronograma considerado e realizado pelo apontado da Produção Diária. Acumulado no eixo da esquerda, mês no da direita.'+
       (GER.modo==='junto'?' No consolidado as obras são somadas em R$, mês a mês; em % a base é o total somado.':'')+'</div></div>';
@@ -39699,23 +39827,24 @@
     if(GER.modo==='junto'){
       var F=gerFifiSoma(rs);
       if(!F)return ctl+nota+'<div class="card"><div class="note">Nenhuma obra selecionada tem orçamento e cronograma para o físico-financeiro.</div></div>';
+      var rsOk=gerOpc('i.rs');
       var linhas=rs.filter(function(r){ return r.fifi; }).map(function(r){
         var N=gerFifiNum(r.fifi);
         return '<tr><td><span class="dot" style="display:inline-block;width:9px;height:9px;border-radius:50%;background:'+gerCor(r.id)+';margin-right:6px"></span>'+escAttr(r.nome)+'</td>'+
-          '<td class="r mono">'+gerMoeda(r.fifi.totCusto)+'</td><td class="r mono">'+gerMoeda(r.fifi.totVenda)+'</td>'+
+          (rsOk?('<td class="r mono">'+gerMoeda(r.fifi.totCusto)+'</td><td class="r mono">'+gerMoeda(r.fifi.totVenda)+'</td>'):'')+
           '<td class="r mono">'+(N.margem==null?'—':fmtDec(N.margem,0)+'%')+'</td>'+
-          '<td class="r mono">'+gerMoeda(N.realC)+'</td><td class="r mono">'+gerMoeda(N.realR)+'</td>'+
+          (rsOk?('<td class="r mono">'+gerMoeda(N.realC)+'</td><td class="r mono">'+gerMoeda(N.realR)+'</td>'):'')+
           '<td class="r mono">'+(N.pctReal==null?'—':fmtDec(N.pctReal,0)+'%')+'</td>'+
           '<td class="r mono">'+(N.margemReal==null?'—':fmtDec(N.margemReal,0)+'%')+'</td></tr>';
       }).join('');
       return ctl+nota+'<div class="card" style="margin-bottom:12px"><div class="eyebrow" style="margin-bottom:4px">Consolidado — '+F.obras+' obra'+(F.obras>1?'s':'')+'</div>'+
         gerFifiResumo(F)+'<svg class="chart" data-gerfifijunto="1" style="width:100%;height:auto"></svg></div>'+
         '<div class="card"><div class="tbl-wrap"><table class="edtbl" style="font-size:12px;min-width:0"><thead><tr><th style="text-align:left">Obra</th>'+
-        '<th class="r">Custo previsto</th><th class="r">Receita prevista</th><th class="r">Margem prevista</th>'+
-        '<th class="r">Custo realizado</th><th class="r">Receita realizada</th><th class="r">% da receita</th><th class="r">Margem realizada</th></tr></thead><tbody>'+linhas+'</tbody></table></div></div>';
+        (rsOk?'<th class="r">Custo previsto</th><th class="r">Receita prevista</th>':'')+'<th class="r">Margem prevista</th>'+
+        (rsOk?'<th class="r">Custo realizado</th><th class="r">Receita realizada</th>':'')+'<th class="r">% da receita</th><th class="r">Margem realizada</th></tr></thead><tbody>'+linhas+'</tbody></table></div></div>';
     }
     var cards=rs.filter(function(r){ return r.fifi; }).map(function(r){
-      return '<div class="card">'+gerCardTit(r,'<span class="note" style="margin-left:8px">'+escAttr(r.cenarioUsado||'')+'</span>')+gerFifiResumo(r.fifi)+
+      return '<div class="card">'+gerCardTit(r,gerCenNota(r))+gerFifiResumo(r.fifi)+
         '<svg class="chart" data-gerfifi="'+escAttr(r.id)+'" style="width:100%;height:auto"></svg></div>';
     }).join('');
     return ctl+nota+(cards?('<div class="ger-grid">'+cards+'</div>'):'<div class="card"><div class="note">Nenhuma obra selecionada tem orçamento e cronograma para o físico-financeiro.</div></div>');
@@ -39729,6 +39858,226 @@
     });
   }
 
+  /* ---------- Acessos (só o desenvolvedor) ----------
+   * Uma tela com todos os acessos: quem abre o painel gerencial (painel_acessos) e o que ele
+   * mostra (painel_config), e quem tem acesso a cada obra (obra_membros e convites). */
+  var ACADM={aba:'painel',vista:'pessoa',busca:'',acessos:[],membros:[],convites:[],rasc:null,erro:'',erroObras:'',carregando:false,myUid:null};
+  async function acAdmAbrir(){
+    if(!IS_APP_ADMIN){ alert('Só o desenvolvedor gerencia os acessos.'); return; }
+    document.getElementById('acessosAdm').classList.add('show');
+    PRES_TELA='Acessos';
+    await acAdmCarrega();
+  }
+  function acAdmFechar(){
+    var el=document.getElementById('acessosAdm'); if(el)el.classList.remove('show');
+    PRES_TELA='Escolhendo obra';
+  }
+  /** Rascunho da configuração do painel, com os padrões preenchidos. */
+  function acAdmRascDe(cfg){
+    var c=gerClone(cfg||{})||{};
+    c.opc=c.opc||{}; Object.keys(PAINEL_OPC_DEF).forEach(function(k){ if(c.opc[k]==null)c.opc[k]=PAINEL_OPC_DEF[k]; });
+    if(!Array.isArray(c.obras))c.obras=[]; c.todasObras=!!c.todasObras;
+    return c;
+  }
+  async function acAdmCarrega(){
+    ACADM.carregando=true; ACADM.erro=''; ACADM.erroObras=''; acAdmRender();
+    try{ ACADM.myUid=await sbMyUserId(); }catch(e){}
+    try{
+      await sbRequireSession();
+      var a=await SB.from('painel_acessos').select('email,nome,ativo,criado_em').order('criado_em',{ascending:true});
+      if(a.error)throw a.error;
+      ACADM.acessos=a.data||[];
+      var c=await SB.from('painel_config').select('config').eq('id',1).maybeSingle();
+      if(c.error)throw c.error;
+      PAINEL.cfg=(c.data&&c.data.config&&typeof c.data.config==='object')?c.data.config:{};
+      PAINEL.semTabela=false;
+    }catch(e){
+      var m=String((e&&e.message)||e);
+      ACADM.erro=/painel_|relation|does not exist|schema cache/i.test(m)?'semTabela':m;
+      ACADM.acessos=[];
+    }
+    ACADM.rasc=acAdmRascDe(PAINEL.cfg);
+    try{
+      var mb=await sbTudo(function(){ return SB.from('obra_membros').select('id,obra_id,user_id,email,papel,permissoes,created_at').order('created_at',{ascending:true}).order('id',{ascending:true}); });
+      if(mb.error)throw mb.error;
+      var cv=await sbTudo(function(){ return SB.from('obra_convites').select('id,obra_id,email,papel,permissoes,created_at').order('created_at',{ascending:true}).order('id',{ascending:true}); });
+      if(cv.error)throw cv.error;
+      ACADM.membros=mb.data||[]; ACADM.convites=cv.data||[];
+    }catch(e){ ACADM.erroObras=String((e&&e.message)||e); ACADM.membros=[]; ACADM.convites=[]; }
+    ACADM.carregando=false; acAdmRender();
+  }
+  function acAdmObraNome(id){ var o=(window._OBRAS||[]).filter(function(x){ return x.id===id; })[0]; return o?(o.nome||'(sem nome)'):'(obra apagada ou sem acesso)'; }
+  function acAdmRender(){
+    var el=document.getElementById('acAdmBody'); if(!el)return;
+    var abas='<div style="display:flex;gap:6px;flex-wrap:wrap;margin:14px 0">'+
+      '<button class="subtab'+(ACADM.aba==='painel'?' active':'')+'" data-acaba="painel">Painel gerencial</button>'+
+      '<button class="subtab'+(ACADM.aba==='obras'?' active':'')+'" data-acaba="obras">Todos os acessos</button>'+
+      '<button class="btn" id="acRecarrega" style="margin-left:auto"'+(ACADM.carregando?' disabled':'')+'>⟳ Recarregar</button></div>';
+    var topo='<h2 style="margin:0">Acessos</h2><div class="note" style="margin:2px 0 0">Só o desenvolvedor vê esta tela.</div>'+abas;
+    var corpo=ACADM.carregando?'<div class="card"><div class="note">Carregando…</div></div>':(ACADM.aba==='painel'?acAdmPainelHTML():acAdmObrasHTML());
+    el.innerHTML=topo+corpo;
+    acAdmLiga(el);
+  }
+  function acAdmPainelHTML(){
+    if(ACADM.erro==='semTabela')return '<div class="banner" style="border-color:var(--warn)"><div style="font-size:12.5px">Falta rodar a migração <b>sql/49_painel_gerencial_diretoria.sql</b> no SQL Editor do Supabase. Depois clique em Recarregar.</div></div>';
+    if(ACADM.erro)return '<div class="banner" style="border-color:var(--crit)"><div style="font-size:12.5px">Não deu para ler os acessos do painel: '+escAttr(ACADM.erro)+'</div></div>';
+    var R=ACADM.rasc;
+    var linhas=ACADM.acessos.map(function(a){
+      return '<tr><td>'+escAttr(a.nome||'')+'</td><td>'+escAttr(a.email)+'</td>'+
+        '<td><label style="display:inline-flex;gap:6px;align-items:center;cursor:pointer"><input type="checkbox" data-acpativo="'+escAttr(a.email)+'"'+(a.ativo?' checked':'')+'> '+(a.ativo?'liberado':'<span style="color:var(--muted)">suspenso</span>')+'</label></td>'+
+        '<td style="white-space:nowrap"><button class="iconbtn" data-acpdel="'+escAttr(a.email)+'" title="Tirar o acesso ao painel">✕</button></td></tr>';
+    }).join('');
+    var quem='<div class="card" style="margin-bottom:12px"><div class="eyebrow" style="margin-bottom:8px">Quem acessa o painel gerencial</div>'+
+      (linhas?('<div class="tbl-wrap"><table class="edtbl" style="min-width:0;font-size:12.5px"><thead><tr><th>Nome</th><th>E-mail</th><th>Acesso</th><th></th></tr></thead><tbody>'+linhas+'</tbody></table></div>')
+        :'<div class="note">Ninguém além de você ainda.</div>')+
+      '<div style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;margin-top:10px">'+
+        '<div class="field" style="margin:0;min-width:200px"><label>Nome</label><input class="inp" id="acpNome" placeholder="Ex.: Diretoria técnica"></div>'+
+        '<div class="field" style="margin:0;min-width:260px"><label>E-mail</label><input class="inp" id="acpEmail" type="email" placeholder="pessoa@empresa.com.br"></div>'+
+        '<button class="btn primary" id="acpAdd">Liberar o painel</button></div>'+
+      '<div class="note" style="margin-top:8px">A pessoa cria a conta em "Criar conta", na tela inicial, com este e-mail (se já tiver conta, vale na hora). Ela entra direto no painel, só leitura: não vê as telas das obras nem aparece nos acessos delas. '+
+        'O que você esconde abaixo some da tela dela; os dados das obras escolhidas ficam liberados para leitura no banco — libere para quem pode ver essas obras.</div></div>';
+    var obras=(window._OBRAS||[]);
+    var chips=obras.map(function(o){
+      var on=R.todasObras||R.obras.indexOf(o.id)>=0;
+      return '<label class="lotchip'+(on?' on':' other')+'" style="cursor:pointer'+(R.todasObras?';opacity:.6':'')+'"><input type="checkbox" data-acpobra="'+escAttr(o.id)+'"'+(on?' checked':'')+(R.todasObras?' disabled':'')+'> '+escAttr(o.nome||'(sem nome)')+'</label>';
+    }).join(' ');
+    var cObras='<div class="card" style="margin-bottom:12px"><div class="eyebrow" style="margin-bottom:8px">Obras no painel</div>'+
+      '<label style="display:inline-flex;gap:6px;align-items:center;cursor:pointer;font-size:12.5px;margin-bottom:8px"><input type="checkbox" id="acpTodas"'+(R.todasObras?' checked':'')+'> <b>Todas as obras</b>, inclusive as que forem criadas depois</label>'+
+      '<div style="display:flex;gap:6px;flex-wrap:wrap">'+chips+'</div></div>';
+    var grupos=PAINEL_OPC.map(function(g){
+      return '<div style="min-width:240px;flex:1"><div class="eyebrow" style="margin-bottom:6px">'+g[0]+'</div>'+g[1].map(function(o){
+        return '<label style="display:flex;gap:6px;align-items:flex-start;cursor:pointer;font-size:12.5px;margin:0 0 5px"><input type="checkbox" data-acpopc="'+o[0]+'"'+(R.opc[o[0]]?' checked':'')+' style="margin-top:2px"> '+escAttr(o[1])+'</label>';
+      }).join('')+'</div>';
+    }).join('');
+    var cOpc='<div class="card" style="margin-bottom:12px"><div class="eyebrow" style="margin-bottom:8px">O que aparece no painel (igual para todos)</div>'+
+      '<div style="display:flex;gap:18px;flex-wrap:wrap">'+grupos+'</div>'+
+      '<div class="note" style="margin-top:6px">Filtro desligado = a pessoa vê o painel com o filtro como você deixou (abaixo), sem poder mudar. As Sugestões, o pré-cadastro, o histograma externo e o quadro do inventário nunca aparecem para ela.</div></div>';
+    var abaNome={ind:'Indicadores',curva:'Curva S',hist:'Histograma',tc:'Tempo-Caminho',prod:'Produção',psem:'Produtividade',fifi:'Físico-Financeiro',sug:'Sugestões'};
+    if(!GER.lidoLocal)gerLeLocal();
+    var vis='<div class="card" style="margin-bottom:12px"><div class="eyebrow" style="margin-bottom:6px">Visão inicial</div>'+
+      '<div class="note" style="margin:0">Ao salvar, o painel dela passa a abrir como o seu está agora: <b>'+escAttr(abaNome[GER.aba]||GER.aba)+'</b>, <b>'+(GER.modo==='junto'?'Tudo junto':'Por obra')+'</b>, '+
+        'histograma '+(GER.hf.per==='semana'?'semanal':(GER.hf.per==='mesmedia'?'mensal (média)':'mensal (pico)'))+', anos '+escAttr((GER.anos&&GER.anos.length)?GER.anos.join(', '):'todos')+
+        ', e o cenário e os lotes que você escolheu para cada obra. Para mudar, ajuste o seu painel e salve de novo.</div></div>';
+    var bts='<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:30px">'+
+      '<button class="btn primary" id="acpSalva">Salvar configuração do painel</button>'+
+      '<button class="btn" id="acpVer" title="Abre o painel com estas opções, como a diretoria vai ver (antes de salvar)">👁 Ver como a diretoria</button></div>';
+    return quem+cObras+cOpc+vis+bts;
+  }
+  function acAdmObrasHTML(){
+    if(ACADM.erroObras)return '<div class="banner" style="border-color:var(--crit)"><div style="font-size:12.5px">Não deu para ler os acessos das obras: '+escAttr(ACADM.erroObras)+'</div></div>';
+    var L=[];
+    ACADM.membros.forEach(function(m){ L.push({tipo:'m',id:m.id,email:(m.email||m.user_id||'').toLowerCase(),obra:m.obra_id,obraN:acAdmObraNome(m.obra_id),papel:m.papel,perm:m.permissoes,eu:m.user_id===ACADM.myUid}); });
+    ACADM.convites.forEach(function(c){ L.push({tipo:'c',id:c.id,email:(c.email||'').toLowerCase(),obra:c.obra_id,obraN:acAdmObraNome(c.obra_id),papel:c.papel,perm:c.permissoes}); });
+    ACADM.acessos.forEach(function(a){ L.push({tipo:'p',id:a.email,email:a.email,obra:'',obraN:'📊 Painel gerencial',papel:'',ativo:a.ativo,nome:a.nome}); });
+    var b=ACADM.busca.trim().toLowerCase();
+    if(b)L=L.filter(function(x){ return x.email.indexOf(b)>=0||x.obraN.toLowerCase().indexOf(b)>=0; });
+    var porPessoa=ACADM.vista==='pessoa';
+    var cmp=function(a,c){ return a<c?-1:(a>c?1:0); };
+    L.sort(function(x,y){
+      return porPessoa?(cmp(x.email,y.email)||cmp(x.tipo==='p'?'':x.obraN.toLowerCase(),y.tipo==='p'?'':y.obraN.toLowerCase()))
+                      :(cmp(x.tipo==='p'?'~':x.obraN.toLowerCase(),y.tipo==='p'?'~':y.obraN.toLowerCase())||cmp(x.email,y.email));
+    });
+    var grupo='', linhas='';
+    L.forEach(function(x){
+      var g=porPessoa?x.email:x.obraN;
+      if(g!==grupo){ grupo=g; linhas+='<tr><td colspan="5" style="background:var(--surface-2,rgba(0,0,0,.03));font-weight:700;padding-top:10px">'+escAttr(g)+'</td></tr>'; }
+      var quem=porPessoa?escAttr(x.obraN):escAttr(x.email);
+      var perfil, abas, sit, acao;
+      if(x.tipo==='p'){
+        perfil='<span class="note" style="margin:0">só leitura</span>'; abas='<span class="note" style="margin:0">as liberadas no painel</span>';
+        sit=x.ativo?'<span class="pill">liberado</span>':'<span class="pill warn">suspenso</span>';
+        acao='<button class="btn" data-acirpainel="1" style="padding:3px 9px;font-size:11.5px">Painel…</button>';
+      } else {
+        perfil=x.tipo==='m'?('<select class="esel" data-acmpapel="'+x.id+'"'+(x.eu?' disabled':'')+'>'+['planejador','gestor','controle','visualizador'].map(function(p){ return '<option value="'+p+'"'+(x.papel===p?' selected':'')+'>'+PAPEL_LABEL[p]+'</option>'; }).join('')+'</select>')
+                            :escAttr(PAPEL_LABEL[x.papel]||x.papel);
+        abas=x.papel==='planejador'?'<span class="note" style="margin:0">todas</span>':tabsLabel(x.perm);
+        sit=x.tipo==='m'?(x.eu?'<span class="note" style="margin:0">(você)</span>':'<span class="pill">ativo</span>'):'<span class="pill warn">convite pendente</span>';
+        acao=x.eu?'':('<button class="iconbtn" data-acdel="'+x.tipo+':'+x.id+'" title="'+(x.tipo==='m'?'Remover o acesso a esta obra':'Cancelar o convite')+'">✕</button>');
+      }
+      linhas+='<tr><td>'+quem+'</td><td>'+perfil+'</td><td style="font-size:11.5px">'+abas+'</td><td>'+sit+'</td><td style="white-space:nowrap">'+acao+'</td></tr>';
+    });
+    var nPess={}; L.forEach(function(x){ nPess[x.email]=1; });
+    return '<div class="card" style="margin-bottom:12px"><div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">'+
+        '<button class="subtab'+(porPessoa?' active':'')+'" data-acvista="pessoa">Por pessoa</button>'+
+        '<button class="subtab'+(!porPessoa?' active':'')+'" data-acvista="obra">Por obra</button>'+
+        '<input class="inp" id="acBusca" placeholder="Buscar e-mail ou obra" value="'+escAttr(ACADM.busca)+'" style="max-width:280px;margin-left:8px">'+
+        '<span class="note" style="margin:0 0 0 auto">'+Object.keys(nPess).length+' pessoa(s) · '+ACADM.membros.length+' acesso(s) a obras · '+ACADM.convites.length+' convite(s) pendente(s) · '+ACADM.acessos.length+' no painel</span></div></div>'+
+      '<div class="card"><div class="tbl-wrap"><table class="edtbl" style="min-width:0;font-size:12.5px"><thead><tr><th>'+(porPessoa?'Obra':'Pessoa')+'</th><th>Perfil</th><th>Abas</th><th>Situação</th><th></th></tr></thead><tbody>'+
+        (linhas||'<tr><td colspan="5"><div class="note">Nenhum acesso'+(b?' com essa busca':'')+'.</div></td></tr>')+'</tbody></table></div>'+
+        '<div class="note" style="margin-top:8px">Para dar acesso a uma obra, abra a obra → Cadastro → Acessos. Aqui dá para mudar o perfil e remover.</div></div>';
+  }
+  function acAdmLiga(el){
+    el.querySelectorAll('[data-acaba]').forEach(function(b){ b.addEventListener('click',function(){ ACADM.aba=b.getAttribute('data-acaba'); acAdmRender(); }); });
+    var rc=el.querySelector('#acRecarrega'); if(rc)rc.addEventListener('click',acAdmCarrega);
+    el.querySelectorAll('[data-acvista]').forEach(function(b){ b.addEventListener('click',function(){ ACADM.vista=b.getAttribute('data-acvista'); acAdmRender(); }); });
+    var bu=el.querySelector('#acBusca');
+    if(bu)bu.addEventListener('input',function(){ ACADM.busca=bu.value; var p=bu.selectionStart; acAdmRender(); var n=document.getElementById('acBusca'); if(n){ n.focus(); try{ n.setSelectionRange(p,p); }catch(e){} } });
+    el.querySelectorAll('[data-acirpainel]').forEach(function(b){ b.addEventListener('click',function(){ ACADM.aba='painel'; acAdmRender(); }); });
+    var R=ACADM.rasc;
+    // painel: quem acessa (grava na hora)
+    var add=el.querySelector('#acpAdd');
+    if(add)add.addEventListener('click',async function(){
+      var em=String(document.getElementById('acpEmail').value||'').trim().toLowerCase(), nm=String(document.getElementById('acpNome').value||'').trim();
+      if(!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(em)){ alert('Informe um e-mail válido.'); return; }
+      if(ACADM.acessos.some(function(a){ return a.email===em; })){ alert('Este e-mail já está na lista.'); return; }
+      try{ await sbRequireSession(); var r=await SB.from('painel_acessos').insert({email:em,nome:nm||null,ativo:true}); if(r.error)throw r.error; toast('Painel liberado para '+em+'.'); await acAdmCarrega(); }
+      catch(e){ alert('Falha ao liberar: '+((e&&e.message)||e)); }
+    });
+    el.querySelectorAll('[data-acpativo]').forEach(function(cb){
+      cb.addEventListener('change',async function(){
+        var em=cb.getAttribute('data-acpativo');
+        try{ await sbRequireSession(); var r=await SB.from('painel_acessos').update({ativo:cb.checked}).eq('email',em); if(r.error)throw r.error; toast(cb.checked?'Acesso liberado.':'Acesso suspenso.'); await acAdmCarrega(); }
+        catch(e){ alert('Falha: '+((e&&e.message)||e)); acAdmCarrega(); }
+      });
+    });
+    el.querySelectorAll('[data-acpdel]').forEach(function(b){
+      b.addEventListener('click',async function(){
+        var em=b.getAttribute('data-acpdel');
+        if(!confirm('Tirar o acesso de '+em+' ao painel gerencial?'))return;
+        try{ await sbRequireSession(); var r=await SB.from('painel_acessos').delete().eq('email',em); if(r.error)throw r.error; toast('Acesso ao painel removido.'); await acAdmCarrega(); }
+        catch(e){ alert('Falha: '+((e&&e.message)||e)); }
+      });
+    });
+    // painel: rascunho da configuração
+    var td=el.querySelector('#acpTodas'); if(td)td.addEventListener('change',function(){ R.todasObras=td.checked; acAdmRender(); });
+    el.querySelectorAll('[data-acpobra]').forEach(function(cb){
+      cb.addEventListener('change',function(){
+        var id=cb.getAttribute('data-acpobra'); R.obras=R.obras.filter(function(x){ return x!==id; }); if(cb.checked)R.obras.push(id); acAdmRender();
+      });
+    });
+    el.querySelectorAll('[data-acpopc]').forEach(function(cb){ cb.addEventListener('change',function(){ R.opc[cb.getAttribute('data-acpopc')]=cb.checked; }); });
+    var sv=el.querySelector('#acpSalva');
+    if(sv)sv.addEventListener('click',async function(){
+      var cfg=acAdmRascDe(R); cfg.esc=painelEscCaptura();
+      var ids=(window._OBRAS||[]).map(function(o){ return o.id; }); cfg.obras=cfg.obras.filter(function(id){ return ids.indexOf(id)>=0; });
+      try{
+        await sbRequireSession();
+        var r=await SB.from('painel_config').upsert({id:1,config:cfg,atualizado_em:new Date().toISOString(),atualizado_por:ACADM.myUid||null});
+        if(r.error)throw r.error;
+        PAINEL.cfg=cfg; ACADM.rasc=acAdmRascDe(cfg); toast('Configuração do painel salva.'); acAdmRender();
+      }catch(e){ alert('Falha ao salvar: '+((e&&e.message)||e)); }
+    });
+    var ver=el.querySelector('#acpVer');
+    if(ver)ver.addEventListener('click',function(){ var cfg=acAdmRascDe(R); cfg.esc=painelEscCaptura(); painelSimEntra(cfg); });
+    // obras: perfil e remoção
+    el.querySelectorAll('[data-acmpapel]').forEach(function(s2){
+      s2.addEventListener('change',async function(){
+        var id=s2.getAttribute('data-acmpapel'), papel=s2.value;
+        try{ await sbUpdateMembro(id,papel==='planejador'?{papel:papel,permissoes:['*']}:{papel:papel}); toast('Perfil atualizado.'); await acAdmCarrega(); }
+        catch(e){ alert('Falha: '+((e&&e.message)||e)); acAdmCarrega(); }
+      });
+    });
+    el.querySelectorAll('[data-acdel]').forEach(function(b){
+      b.addEventListener('click',async function(){
+        var v=b.getAttribute('data-acdel').split(':'), tipo=v[0], id=v.slice(1).join(':');
+        var x=(tipo==='m'?ACADM.membros:ACADM.convites).filter(function(y){ return String(y.id)===id; })[0];
+        if(!confirm((tipo==='m'?'Remover o acesso de ':'Cancelar o convite de ')+((x&&x.email)||'esta pessoa')+' a '+acAdmObraNome(x&&x.obra_id)+'?'))return;
+        try{ if(tipo==='m')await sbDeleteMembro(id); else await sbDeleteConvite(id); toast(tipo==='m'?'Acesso removido.':'Convite cancelado.'); await acAdmCarrega(); }
+        catch(e){ alert('Falha: '+((e&&e.message)||e)); }
+      });
+    });
+  }
+
   /* ---------- Landing (seleção de obras) ---------- */
   async function renderLanding(filter){
     var g=document.getElementById('obrasGrid'); if(!g)return;
@@ -39736,14 +40085,30 @@
     g.innerHTML='<div class="note" style="padding:20px">Carregando obras…</div>';
     try{ IS_APP_ADMIN=await sbIsAppAdmin(); }catch(e){ IS_APP_ADMIN=false; }
     refreshRoleBadge();
+    await painelCarrega();
     var obras=[];
     try{ obras=await sbListObras(); }
     catch(e){ g.innerHTML='<div class="note" style="padding:20px;color:var(--crit)">Falha ao carregar obras: '+((e&&e.message)||e)+'</div>'; return; }
     window._OBRAS=obras;
+    /* Quem tem o painel lê as obras do painel sem ser membro delas: na lista, só as suas. */
+    var soPainel=!IS_APP_ADMIN&&PAINEL.ok;
+    if(soPainel){
+      var mids=[];
+      try{ var uid=await sbMyUserId(); var mr=await SB.from('obra_membros').select('obra_id').eq('user_id',uid); if(!mr.error)mids=(mr.data||[]).map(function(x){ return x.obra_id; }); }catch(e){}
+      obras=obras.filter(function(o){ return mids.indexOf(o.id)>=0; });
+    }
     var gw=document.getElementById('gerBtnWrap');
     if(gw){
-      gw.innerHTML=gerPode()?'<button class="btn primary" id="gerAbre" title="Indicadores de todas as obras numa tela — só o desenvolvedor vê">📊 Painel gerencial</button>':'';
+      gw.innerHTML=(gerPode()?'<button class="btn primary" id="gerAbre" title="Indicadores de todas as obras numa tela">📊 Painel gerencial</button>':'')+
+        (IS_APP_ADMIN?' <button class="btn" id="acAdmAbre" title="Quem acessa cada obra e o painel gerencial, e o que o painel mostra">🔐 Acessos</button>':'');
       var gb=document.getElementById('gerAbre'); if(gb)gb.addEventListener('click',gerAbrir);
+      var ab=document.getElementById('acAdmAbre'); if(ab)ab.addEventListener('click',acAdmAbrir);
+    }
+    if(soPainel&&!obras.length){
+      g.innerHTML='<div class="card" style="max-width:560px"><div class="eyebrow">Painel gerencial</div><div class="note" style="margin:6px 0 12px">O seu acesso é ao painel gerencial — os indicadores das obras numa tela, só leitura.</div>'+
+        '<button class="btn primary" id="gerAbre2">📊 Abrir o painel gerencial</button></div>';
+      document.getElementById('gerAbre2').addEventListener('click',gerAbrir);
+      return;
     }
     var f=(filter||'').toLowerCase();
     var cards=obras.filter(function(o){return !f||(o.nome||'').toLowerCase().indexOf(f)>=0||(o.codigo||'').toLowerCase().indexOf(f)>=0;})
@@ -39791,15 +40156,24 @@
     // Perfil nesta obra. Sem linha em obra_membros (admin global) ou erro (migração 14 ainda
     // não rodada) → segue como planejador, igual era antes.
     MY_ROLE={papel:'planejador',permissoes:['*']};
+    var soPainelObra=false;
     try{
       if(OFFLINE_MODE)throw new Error('offline');   // sem rede não dá pra conferir o perfil
       if(!IS_APP_ADMIN)IS_APP_ADMIN=await sbIsAppAdmin(); // entrou direto numa obra, sem passar pela lista
       try{ MY_UID=await sbMyUserId(); }catch(e2){}
       var role=await sbLoadMyRole(id);
+      if(!IS_APP_ADMIN&&!role)soPainelObra=true;
       // Desenvolvedor não é rebaixado pelo papel que tiver (ou não tiver) nesta obra.
       if(role&&role.papel&&!IS_APP_ADMIN)MY_ROLE={papel:role.papel,permissoes:Array.isArray(role.permissoes)?role.permissoes:[]};
     }
     catch(e){ console.warn('Perfil não carregado (rodou a migração 14?):',e&&e.message); }
+    if(soPainelObra){
+      // lê a obra só pelo painel gerencial (migração 49): não é membro, não abre as telas
+      selectedObra=null;
+      try{ safeStore.removeItem('lps-tripoloni-lastobra'); }catch(e){}
+      if(!silent)alert('Você não tem acesso às telas desta obra — só ao painel gerencial.');
+      showLanding(); renderLanding(); return;
+    }
     buildNav();
     loadLotView();
     document.getElementById('landing').classList.remove('show');
@@ -39880,6 +40254,7 @@
   document.getElementById('lotViewBtn').addEventListener('click',function(){ if(selectedObra&&LOTS.length)openLotViewMenu(); });
   document.getElementById('obraSearch').addEventListener('input',function(e){renderLanding(e.target.value);});
   document.getElementById('gerVoltar').addEventListener('click',gerFechar);
+  document.getElementById('acAdmVoltar').addEventListener('click',acAdmFechar);
 
   document.getElementById('content').addEventListener('click',function(e){
     var t=e.target.closest&&e.target.closest('[data-import]');
