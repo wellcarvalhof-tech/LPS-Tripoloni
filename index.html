@@ -1502,7 +1502,12 @@
             apr:res[5].data||[],cen:res[6].data||[],prod:res[7].data||[],apo:res[8].data||[],
             rdo:res[9].data||[],semRdo:!!res[9].semTabela};
   }
+  /* Os serviços da obra como estão no banco, guardados quando um cenário é aberto no editor
+   * (o SERV passa a ser o do cenário). Serve para comparar a equipe típica do cenário com a
+   * da obra. Recarregar a obra zera. */
+  var SERV_OBRA_VIVO=null;
   function aplicarCadastro(d){
+    SERV_OBRA_VIVO=null;
     var obra=d.obra, svc=d.svc||[], lot=d.lot||[], q=d.q||[], rec=d.rec||[], apr=d.apr||[], cen=d.cen||[], prod=d.prod||[], apo=d.apo||[];
     SERV=svc.map(function(r,i){return {id:r.id,n:r.nome,u:r.unidade||'un',c:PALVARS[i%6],hex:r.cor||'#64748b',eq:r.teams||1,p:String(r.produtividade||0),lag:r.lag_semanas||0,cfg:r.config||{},codigo:r.codigo||'',eap:r.eap||'',grupo:r.grupo||''};});
     LOTS=lot.map(function(r){return r.nome;});
@@ -9463,7 +9468,10 @@
       var crew=svc?((svc.cfg&&svc.cfg.crew)||[]):[];
       var sobMacro=svc?servicoSobMacro(svc):'';
       var crewRows=crew.map(function(item){
-        var r=RECURSOS.filter(function(x){return x.id===item.resourceId;})[0]; if(!r)return '';
+        var r=RECURSOS.filter(function(x){return x.id===item.resourceId;})[0];
+        /* Recurso que saiu do cadastro: antes sumia calado da lista e a equipe parecia vazia. */
+        if(!r)return '<tr><td colspan="'+(4+JANELA_TH.split('<th').length-1)+'"><span style="color:var(--warn)">Recurso excluído do cadastro</span> <span class="note" style="margin:0">— não conta no histograma ('+fmtBR(item.qtyPerTeam||0)+' por equipe)</span></td>'+
+          '<td><button class="iconbtn" data-crewdel="'+escAttr(item.resourceId)+'" title="Tirar da equipe">✕</button></td></tr>';
         return '<tr><td>'+escAttr(r.n)+'</td><td class="note">'+(r.tipo==='funcao'?'Função':'Equipamento')+'</td>'+
           '<td><input class="einp" type="number" step="0.5" min="0" data-crewres="'+escAttr(r.id)+'" value="'+(item.qtyPerTeam||0)+'" style="width:80px"></td>'+
           '<td class="r mono">'+fmtBR((item.qtyPerTeam||0)*(svc.eq||0))+'</td>'+
@@ -9512,7 +9520,7 @@
       '<button class="btn" id="histImportarEquipes">↥ Importar equipes</button>'+
       '<button class="btn" id="histEquipesPadrao" title="Monta a equipe típica padrão da construtora nos serviços que ainda não têm uma. Não altera equipe já montada.">▦ Equipes padrão</button>'+
       '<button class="btn" id="histExportarEquipes">↧ Exportar equipes</button>',
-      corpoEquipe
+      cenEquipeAvisoHTML()+corpoEquipe
     );
     var eqCat=sectionCard('eqcat','Catálogo de equipes típicas',
       'As equipes padrão da construtora e o serviço desta obra que responde por cada uma.',
@@ -17570,6 +17578,7 @@
       if(modeloEquipes)modeloEquipes.addEventListener('click',downloadEquipesModelo);
       var expEquipes=document.getElementById('histExportarEquipes');
       if(expEquipes)expEquipes.addEventListener('click',exportEquipesWorkbook);
+      var cte=document.getElementById('cenTrazEquipes'); if(cte)cte.addEventListener('click',cenTrazEquipes);
       var eqPad=document.getElementById('histEquipesPadrao');
       if(eqPad)eqPad.addEventListener('click',catEquipesClicado);
       catEqWire();
@@ -21369,12 +21378,75 @@
    *  servicos e saldo), e o que for salvo dali vai pro cenario, nao pra obra. Usada pelo
    *  botao da lista e pelo da tarja de visualizacao — eram dois caminhos pra mesma coisa,
    *  e so um deles abria de verdade. */
+  /** Equipe típica de um cenário × a da obra. O cenário guarda uma CÓPIA da configuração de
+   *  cada serviço no momento em que foi salvo — equipe típica inclusive. Cenário salvo antes de
+   *  a obra montar as equipes (ou antes de um serviço existir) não tem equipe nenhuma ali, e
+   *  recurso excluído do cadastro depois some da equipe do cenário sem aviso.
+   *    cen  = serviços do cenário  [{id, nome|n, config|cfg}]
+   *    vivo = serviços da obra     [{id, nome|n, config|cfg}]
+   *    recIds = {idDoRecurso:true} do cadastro de agora
+   *  Devolve {semEquipe:[{id,nome}], orfaos:[{id,nome,n}], novos:[nomes], vazio:bool}. */
+  function cenDiagEquipes(cen,vivo,recIds){
+    var cfgDe=function(x){ return (x&&(x.config||x.cfg))||{}; }, nomeDe=function(x){ return (x&&(x.nome||x.n))||''; };
+    var crewDe=function(x){ var c=cfgDe(x).crew; return Array.isArray(c)?c:[]; };
+    var porId={}; (vivo||[]).forEach(function(v){ porId[v.id]=v; });
+    var noCen={}; (cen||[]).forEach(function(x){ noCen[x.id]=1; });
+    var out={semEquipe:[],orfaos:[],novos:[],vazio:false};
+    (cen||[]).forEach(function(x){
+      var cr=crewDe(x), v=porId[x.id], valid=cr.filter(function(it){ return recIds[it.resourceId]; });
+      if(cr.length>valid.length)out.orfaos.push({id:x.id,nome:nomeDe(x),n:cr.length-valid.length});
+      if(!valid.length&&v&&crewDe(v).some(function(it){ return recIds[it.resourceId]; }))out.semEquipe.push({id:x.id,nome:nomeDe(x)});
+    });
+    (vivo||[]).forEach(function(v){ if(!noCen[v.id]&&crewDe(v).length)out.novos.push(nomeDe(v)); });
+    out.vazio=!out.semEquipe.length&&!out.orfaos.length&&!out.novos.length;
+    return out;
+  }
+  function recIdsVivos(lista){ var m={}; (lista||RECURSOS).forEach(function(r){ m[r.id]=true; }); return m; }
+  /** Aviso no quadro Equipe típica quando a obra está num cenário (vendo ou editando). */
+  function cenEquipeAvisoHTML(){
+    var D=null, modo='';
+    if(ACTIVE_CENARIO&&SERV_OBRA_VIVO){ D=cenDiagEquipes(SERV,SERV_OBRA_VIVO,recIdsVivos()); modo='edita'; }
+    else if(CENARIO_VISTA&&CENARIO_VISTA.snap&&CENARIO_VISTA.snap.servicos){ D=cenDiagEquipes(CENARIO_VISTA.snap.servicos,SERV,recIdsVivos()); modo='ve'; }
+    if(!D||D.vazio)return '';
+    var lista=function(a,f){ var t=a.slice(0,8).map(f).join(', '); return t+(a.length>8?' e mais '+(a.length-8):''); };
+    var nomeCen=ACTIVE_CENARIO?ACTIVE_CENARIO.nome:CENARIO_VISTA.nome;
+    var h='<div class="banner" style="margin-bottom:10px;border-color:var(--warn)"><div style="font-size:12.5px">'+
+      '<b>O cenário "'+escAttr(nomeCen)+'" guarda a equipe típica de quando foi salvo</b> — e ela não é a mesma da obra:';
+    if(D.semEquipe.length)h+='<br>• <b>'+D.semEquipe.length+' serviço(s) sem equipe típica no cenário</b>, mas com equipe na obra: '+escAttr(lista(D.semEquipe,function(x){ return x.nome; }))+'. No histograma do cenário eles não mobilizam ninguém.';
+    if(D.orfaos.length)h+='<br>• <b>'+D.orfaos.reduce(function(t,x){ return t+x.n; },0)+' recurso(s) da equipe típica do cenário foram excluídos do cadastro</b> e não contam mais: '+escAttr(lista(D.orfaos,function(x){ return x.nome+' ('+x.n+')'; }))+'.';
+    if(D.novos.length)h+='<br>• '+D.novos.length+' serviço(s) da obra não existem no cenário (criados depois dele): '+escAttr(lista(D.novos,function(x){ return x; }))+'.';
+    if(modo==='ve')h+='<br><span class="note" style="margin:0">Aqui embaixo aparece a equipe da obra; o histograma do cenário usa a dele. Para acertar, clique em <b>Editar este cenário</b> na faixa do topo.</span>';
+    else if(D.semEquipe.length||D.orfaos.length)
+      h+='<div style="margin-top:6px;display:flex;gap:8px;align-items:center;flex-wrap:wrap"><button class="btn" id="cenTrazEquipes">⇣ Trazer da obra a equipe típica desses serviços</button>'+
+        '<span class="note" style="margin:0">Copia a equipe de hoje da obra só para os serviços sem equipe (ou com recurso excluído). Depois é só <b>Salvar no cenário</b>.</span></div>';
+    return h+'</div></div>';
+  }
+  /** Copia a equipe típica da obra para os serviços do cenário em edição que estão sem equipe
+   *  ou com recurso excluído do cadastro. */
+  function cenTrazEquipes(){
+    if(!ACTIVE_CENARIO||!SERV_OBRA_VIVO)return;
+    var ids=recIdsVivos(), D=cenDiagEquipes(SERV,SERV_OBRA_VIVO,ids), alvo={};
+    D.semEquipe.forEach(function(x){ alvo[x.id]=1; }); D.orfaos.forEach(function(x){ alvo[x.id]=1; });
+    var porId={}; SERV_OBRA_VIVO.forEach(function(v){ porId[v.id]=v; });
+    var n=0;
+    SERV.forEach(function(s,si){
+      if(!alvo[s.id])return;
+      var v=porId[s.id], cv=((v&&v.cfg&&v.cfg.crew)||[]).filter(function(it){ return ids[it.resourceId]; });
+      var atual=((s.cfg&&s.cfg.crew)||[]).filter(function(it){ return ids[it.resourceId]; });
+      // serviço com equipe própria no cenário (só perdeu um recurso): fica a dele, sem o excluído
+      var nova=atual.length?atual:JSON.parse(JSON.stringify(cv));
+      s.cfg=Object.assign({},s.cfg,{crew:nova}); SVC_DIRTY[si]=true; n++;
+    });
+    toast(n+' serviço(s) acertado(s) no cenário — clique em Salvar no cenário para gravar.');
+    go('cr-hist');
+  }
   function cenarioAbreNoEditor(c,jaEhOQueEstaNaTela){
     if(!c)return;
     if(!jaEhOQueEstaNaTela&&hasAnyDirty()&&!confirm('Há alterações não salvas no cronograma atual. Carregar este cenário substitui o que está em edição agora (o que já foi salvo no banco não é perdido). Continuar?'))return;
     var snap=c.snap||{ovr:{},feriados:{holidayWeeks:[],rainPeriods:[]},servicos:null};
     OVR=JSON.parse(JSON.stringify(snap.ovr||{}));
     if(snap.servicos&&snap.servicos.length){
+      if(!ACTIVE_CENARIO||!SERV_OBRA_VIVO)SERV_OBRA_VIVO=JSON.parse(JSON.stringify(SERV));
       SERV=snap.servicos.map(function(sc){
         var orig=SERV.filter(function(x){return x.id===sc.id;})[0]||{};
         return {id:sc.id,n:sc.nome,u:sc.unidade,c:orig.c,hex:(orig.hex||sc.cor),eq:sc.eq,p:String(sc.produtividade),lag:sc.lag,cfg:JSON.parse(JSON.stringify(sc.config||{})),grupo:orig.grupo||''};
@@ -36903,7 +36975,7 @@
         (r?('<select class="esel" data-gercen="'+escAttr(o.id)+'" style="max-width:520px">'+ops+'</select>'+
             ((r.lotInfo&&r.lotInfo.length)?('<button class="btn'+(r.lotVer?' active':'')+'" data-gerlot="'+escAttr(o.id)+'" style="padding:3px 10px;font-size:12px;white-space:nowrap'+(r.lotVer?';border-color:var(--warn);color:var(--warn)':'')+'" title="Escolher quais lotes desta obra entram no painel">'+
               'Lotes: '+(r.lotVer?(r.lotVer+' de '+r.lotInfo.length):'todos')+' ▾</button>'):'')+
-            '<span class="note" style="margin:0">'+escAttr(r.cenarioUsado||'')+'</span>'+gerHimpLinhaHTML(o.id))
+            '<span class="note" style="margin:0">'+escAttr(r.cenarioUsado||'')+'</span>'+gerHimpLinhaHTML(o.id)+gerCenEquipesHTML(o.id))
           :'<span class="note" style="margin:0">carregando…</span>')+'</div>';
     }).join('');
     return '<div>'+cab+'<div class="card" style="margin-bottom:12px;padding:10px 14px">'+linhas+
@@ -36911,6 +36983,25 @@
         '<b>Lotes</b>: recorta curva S, histograma e tempo-caminho da obra (o cronograma continua calculado com todos os lotes); o realizado do histograma é apontado por obra, sem lote, e fica inteiro.</div>'+
       '<div class="note" style="margin:6px 0 0;display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span><b>Histograma externo:</b> obra que não é planejada no LPS (crie a obra só com o nome) ou cujo histograma ainda não está fechado — importe o histograma pronto e o painel usa ele no lugar do calculado. Fica gravado na obra. O realizado continua sendo o apontado no LPS.</span>'+
         '<button class="btn" id="gerHimpModelo" style="padding:3px 10px;font-size:12px">⤓ Modelo de histograma</button></div></div></div>';
+  }
+  /** Cenários da obra cuja equipe típica não bate com a da obra (ver cenDiagEquipes). */
+  function gerCenEquipesHTML(id){
+    var d=GER.raw[id]; if(!d)return '';
+    var ids=recIdsVivos((d.rec||[]).map(function(x){ return {id:x.id}; })), ruins=[];
+    (d.cen||[]).forEach(function(c){
+      var sn=normalizeSnap(c.ajustes_manuais); if(!sn.servicos)return;
+      var D=cenDiagEquipes(sn.servicos,d.svc||[],ids);
+      if(D.semEquipe.length||D.orfaos.length)ruins.push({c:c,D:D});
+    });
+    if(!ruins.length)return '';
+    var NL='&#10;';
+    var dica=ruins.map(function(x){
+      return (x.c.tipo==='baseline'?('Linha de base '+(x.c.revisao||'')+' — '):'Cenário — ')+x.c.nome+': '+
+        (x.D.semEquipe.length?(x.D.semEquipe.length+' serviço(s) sem equipe típica ('+x.D.semEquipe.slice(0,6).map(function(s){ return s.nome; }).join(', ')+(x.D.semEquipe.length>6?'…':'')+')'):'')+
+        (x.D.orfaos.length?((x.D.semEquipe.length?'; ':'')+x.D.orfaos.reduce(function(t,s){ return t+s.n; },0)+' recurso(s) excluído(s) do cadastro'):'');
+    }).join(NL);
+    return '<span class="pill" style="font-size:10.5px;color:var(--warn);border-color:var(--warn);cursor:help" title="'+escAttr('Equipe típica diferente da obra em:')+NL+escAttr(dica).replace(/&amp;#10;/g,NL)+NL+NL+
+      escAttr('O cenário guarda a equipe típica de quando foi salvo. Abra o cenário no editor da obra (Histograma → Equipe típica) e use "Trazer da obra".')+'">⚠ equipe típica faltando em '+ruins.length+' cenário(s)</span>';
   }
   function gerLotDialogo(id){
     var r=GER.cache[id]; if(!r||!r.lotInfo)return;
