@@ -1505,9 +1505,9 @@
   /* Os serviços da obra como estão no banco, guardados quando um cenário é aberto no editor
    * (o SERV passa a ser o do cenário). Serve para comparar a equipe típica do cenário com a
    * da obra. Recarregar a obra zera. */
-  var SERV_OBRA_VIVO=null;
+  var SERV_OBRA_VIVO=null, OBRA_MACRO_VIVO=null;
   function aplicarCadastro(d){
-    SERV_OBRA_VIVO=null;
+    SERV_OBRA_VIVO=null; EAP_MACRO_SNAP=null; OBRA_MACRO_VIVO=null;
     var obra=d.obra, svc=d.svc||[], lot=d.lot||[], q=d.q||[], rec=d.rec||[], apr=d.apr||[], cen=d.cen||[], prod=d.prod||[], apo=d.apo||[];
     SERV=svc.map(function(r,i){return {id:r.id,n:r.nome,u:r.unidade||'un',c:PALVARS[i%6],hex:r.cor||'#64748b',eq:r.teams||1,p:String(r.produtividade||0),lag:r.lag_semanas||0,cfg:r.config||{},codigo:r.codigo||'',eap:r.eap||'',grupo:r.grupo||''};});
     LOTS=lot.map(function(r){return r.nome;});
@@ -2278,7 +2278,7 @@
         /* Quantidade entra aqui junto do resto: com cenário aberto, o saldo é DELE. Indo pro
          * caminho normal (lote_servico) ela mudaria o saldo da obra, e com ele o prazo da linha
          * de base e de todos os outros cenários. */
-        if(Object.keys(SVC_DIRTY).length||CAL_DIRTY||ADJ_DIRTY||Object.keys(QTY_DIRTY).length){
+        if(Object.keys(SVC_DIRTY).length||CAL_DIRTY||ADJ_DIRTY||Object.keys(QTY_DIRTY).length||EQMACRO_DIRTY||Object.keys(APOIO_DIRTY).length){
           await saveIntoActiveCenario();
           SVC_DIRTY={}; CAL_DIRTY=false; QTY_DIRTY={};
         }
@@ -2295,7 +2295,7 @@
       if(Object.keys(REC_DIRTY).length)await saveRecursosAll();
       if(Object.keys(REALIZADO_DIRTY).length)await saveRealizadoAll();
       if(LB_DIRTY)await lbSalvar();
-      if(EQMACRO_DIRTY)await saveEquipeMacro();   // equipe por macro-grupo é da obra, não do cenário
+      if(EQMACRO_DIRTY)await saveEquipeMacro();   // sem cenário aberto vai para a obra; com cenário, já foi no retrato dele
       if(RSEM_DIRTY)await rsemSalvar();           // realizado semanal da curva: idem
       if(Object.keys(ESTACA_QTY_DIRTY).length)await saveEstacaQtdAll();
       if(Object.keys(APOIO_DIRTY).length)await saveApoioAll();
@@ -8063,11 +8063,18 @@
     macroDirty();
     return k;
   }
+  /* Macrofluxo de cada serviço congelado no cenário/linha de base ({servicoId:{nome,ord}}),
+   * posto no lugar da EAP de agora enquanto o retrato está aplicado. null = EAP da obra. */
+  var EAP_MACRO_SNAP=null;
+  function etapaMacroDe(id){
+    if(EAP_MACRO_SNAP)return EAP_MACRO_SNAP[id]||null;
+    return (typeof retiEtapaDe==='function')?retiEtapaDe(id):null;
+  }
   /** Os macrofluxos da EAP que têm serviço nesta obra, na ordem da EAP. */
   function macrosDaEap(){
     var vistos={}, out=[];
     SERV.forEach(function(sv){
-      var e=(typeof retiEtapaDe==='function')?retiEtapaDe(sv.id):null;
+      var e=etapaMacroDe(sv.id);
       if(!e||!e.nome||vistos[e.nome])return;
       vistos[e.nome]=true; out.push({nome:e.nome,ord:+e.ord||900});
     });
@@ -8079,7 +8086,7 @@
     if(!sv)return false;
     if(macroEhCmp(m)){ var cc=EQUIPE_MACRO[m]; return !!(cc&&Array.isArray(cc.svcs)&&cc.svcs.indexOf(sv.id)>=0); }
     if(!macroEhEap(m))return macroDe(sv)===m;
-    var e=(typeof retiEtapaDe==='function')?retiEtapaDe(sv.id):null;
+    var e=etapaMacroDe(sv.id);
     return !!(e&&e.nome===macroRotulo(m));
   }
   /* ---------- Item do orçamento ligado a um MACROFLUXO ----------
@@ -8259,6 +8266,7 @@
   function macroDirty(){ EQMACRO_DIRTY=true; refreshTopSaveBtn(); }
   async function saveEquipeMacro(){
     if(!selectedObra||!EQMACRO_DIRTY)return;
+    if(ACTIVE_CENARIO){ await saveIntoActiveCenario(); return; }   // com cenário aberto, é dele
     /* Grupo sem recurso nenhum e desligado não precisa ocupar espaço no banco. */
     var limpo={};
     Object.keys(EQUIPE_MACRO).forEach(function(m){
@@ -10703,6 +10711,7 @@
   }
   async function saveApoioAll(){
     var idxs=Object.keys(APOIO_DIRTY).map(Number); if(!idxs.length)return;
+    if(ACTIVE_CENARIO){ await saveIntoActiveCenario(); return; }   // com cenário aberto, é dele
     try{
       for(var i=0;i<idxs.length;i++){
         var a=APOIO[idxs[i]]; if(!a||!a.id)continue;
@@ -10714,6 +10723,7 @@
   }
   async function addApoioRow(){
     if(!selectedObra)return;
+    if(ACTIVE_CENARIO){ alert('Com um cenário aberto, a composição do apoio é a do cenário. Para incluir ou excluir itens de apoio, saia do cenário e faça na obra — depois o cenário pode trazer o item novo.'); return; }
     try{
       var id=await sbCreateApoio(selectedObra.id,{nivel1:'',nivel2:'',nivel3:'Novo item',ordem:APOIO.length});
       APOIO.push({id:id,n1:'',n2:'',n3:'Novo item',cfg:{}});
@@ -10722,6 +10732,7 @@
   }
   async function deleteApoioRow(ai){
     var a=APOIO[ai]; if(!a)return;
+    if(ACTIVE_CENARIO){ alert('Com um cenário aberto, a composição do apoio é a do cenário. Para incluir ou excluir itens de apoio, saia do cenário e faça na obra.'); return; }
     if(!confirm('Excluir este item?'))return;
     try{
       await sbDeleteApoio(a.id);
@@ -20929,11 +20940,24 @@
         var live=SERV.filter(function(x){return x.id===sc.id;})[0];
         if(!live)continue; // serviço do cenário não existe mais na obra — ignora
         var patch={teams:Math.max(1,parseInt(sc.eq,10)||1),produtividade:pnum(sc.produtividade),lag_semanas:parseInt(sc.lag,10)||0,config:sc.config||{}};
+        if(sc.grupo!==undefined){ patch.grupo=sc.grupo||null; live.grupo=sc.grupo||''; }
         /* A cor não vem do cenário: ela é do cadastro e vale pra todos. Aplicar um cenário
          * antigo devolveria a cor de quando ele foi criado. */
         await sbUpdateServico(sc.id,patch);
         live.eq=patch.teams; live.p=String(patch.produtividade); live.lag=patch.lag_semanas;
         live.cfg=JSON.parse(JSON.stringify(sc.config||{}));
+      }
+    }
+    if(snap.equipeMacro){
+      EQUIPE_MACRO=JSON.parse(JSON.stringify(snap.equipeMacro)); EQMACRO_DIRTY=true;
+      await saveEquipeMacro();
+    }
+    if(snap.apoio){
+      var apoVivo={}; APOIO.forEach(function(a){ apoVivo[a.id]=a; });
+      for(var ai=0;ai<snap.apoio.length;ai++){
+        var sa=snap.apoio[ai], la=apoVivo[sa.id]; if(!la)continue;   // item que a obra já não tem
+        await sbUpdateApoio(sa.id,{nivel1:sa.n1,nivel2:sa.n2||null,nivel3:sa.n3,config:sa.cfg||{}});
+        la.n1=sa.n1; la.n2=sa.n2; la.n3=sa.n3; la.cfg=JSON.parse(JSON.stringify(sa.cfg||{}));
       }
     }
     var feriados=snap.feriados||{holidayWeeks:[],rainPeriods:[]};
@@ -20980,10 +21004,19 @@
     return q;
   }
   function captureLiveSnapshot(){
+    var eapM={};
+    SERV.forEach(function(s){ var e=etapaMacroDe(s.id); if(e&&e.nome)eapM[s.id]={nome:e.nome,ord:+e.ord||900}; });
     return {
       ovr:JSON.parse(JSON.stringify(OVR)),
       feriados:JSON.parse(JSON.stringify(calData())),
-      servicos:SERV.map(function(s){return {id:s.id,nome:s.n,unidade:s.u,cor:s.hex,eq:s.eq,produtividade:s.p,lag:s.lag,config:JSON.parse(JSON.stringify(s.cfg||{}))};}),
+      servicos:SERV.map(function(s){return {id:s.id,nome:s.n,unidade:s.u,cor:s.hex,eq:s.eq,produtividade:s.p,lag:s.lag,grupo:s.grupo||'',config:JSON.parse(JSON.stringify(s.cfg||{}))};}),
+      /* O histograma não sai só da equipe típica: equipe de macro-grupo, macrofluxo e equipe
+       * compartilhada, o macro-grupo e o macrofluxo de cada serviço e o apoio administrativo
+       * também entram na conta. Eles moravam só na obra, e mudar qualquer um deles redesenhava
+       * o histograma de TODO cenário e linha de base já feitos. Agora vão no retrato. */
+      equipeMacro:JSON.parse(JSON.stringify(EQUIPE_MACRO||{})),
+      eapMacro:eapM,
+      apoio:APOIO.map(function(a){ return {id:a.id,n1:a.n1,n2:a.n2,n3:a.n3,cfg:JSON.parse(JSON.stringify(a.cfg||{}))}; }),
       quantidades:captureQuantidades(),
       /* O orçamento entra junto com os saldos: um cenário é o par saldo+valor de um
        * momento da obra. Sem isso, a curva de um cenário antigo sairia ponderada pelo
@@ -21087,6 +21120,10 @@
         // idem pro orçamento: null = o cenário usa o valor que a obra tem hoje
         orcamento:(raw.orcamento&&raw.orcamento.itens&&raw.orcamento.itens.length)?raw.orcamento:null,
         motor:(+raw.motor>0)?+raw.motor:1,
+        // retrato antigo não tem estes três: null = usa o da obra (como era antes)
+        equipeMacro:(raw.equipeMacro&&typeof raw.equipeMacro==='object'&&!Array.isArray(raw.equipeMacro))?raw.equipeMacro:null,
+        eapMacro:(raw.eapMacro&&typeof raw.eapMacro==='object'&&!Array.isArray(raw.eapMacro))?raw.eapMacro:null,
+        apoio:Array.isArray(raw.apoio)?raw.apoio:null,
         salvoEm:raw.salvoEm||null, salvoPor:raw.salvoPor||''
       };
     }
@@ -21104,7 +21141,14 @@
     REF_DENTRO++;
     var savedOVR=OVR, savedSERV=SERV, savedFeriados=window._OBRA?window._OBRA.feriados:null;
     var savedQTY=QTY, savedMOTOR=MOTOR;
+    var savedEQM=EQUIPE_MACRO, savedAPO=APOIO, savedEAPM=EAP_MACRO_SNAP;
     MOTOR=(+snap.motor>0)?+snap.motor:1;
+    // cópia: a conta cria entrada vazia em EQUIPE_MACRO (macroCfg) e não pode sujar o retrato
+    // retrato sem o campo (cenário antigo) usa o da obra — e não o de outro cenário aberto no editor
+    var vivoM=OBRA_MACRO_VIVO||{eqm:EQUIPE_MACRO,apo:APOIO};
+    EQUIPE_MACRO=JSON.parse(JSON.stringify(snap.equipeMacro||vivoM.eqm||{}));
+    APOIO=snap.apoio||vivoM.apo;
+    EAP_MACRO_SNAP=snap.eapMacro||null;
     /* Retrato sem `ovr` — o do cronograma gerado — mantém os ajustes fixados de agora: pino é
      * ajuste SOBRE o plano, não parte do retrato do cadastro, e zerá-lo aqui faria o ajuste
      * sumir da matriz até a próxima geração. Cenário e linha de base passam por normalizeSnap,
@@ -21119,7 +21163,8 @@
          * cor no cadastro tem de valer em todo cenario e linha de base, senao o mesmo servico
          * aparece de uma cor na obra e de outra ao comparar. A do retrato so vale pra servico
          * que a obra ja nao tem. */
-        return {id:sc.id,n:sc.nome,u:sc.unidade,c:orig.c,hex:(orig.hex||sc.cor),eq:sc.eq,p:String(sc.produtividade),lag:sc.lag,cfg:sc.config||{},grupo:orig.grupo||''};
+        return {id:sc.id,n:sc.nome,u:sc.unidade,c:orig.c,hex:(orig.hex||sc.cor),eq:sc.eq,p:String(sc.produtividade),lag:sc.lag,cfg:sc.config||{},
+                grupo:(sc.grupo!==undefined?(sc.grupo||''):(orig.grupo||''))};
       });
     }
     /* O saldo entra DEPOIS dos serviços e é montado na ordem do SERV que vai valer: a coluna de
@@ -21143,6 +21188,7 @@
     try{ return fn(); }
     finally{
       OVR=savedOVR; SERV=savedSERV; QTY=savedQTY;
+      EQUIPE_MACRO=savedEQM; APOIO=savedAPO; EAP_MACRO_SNAP=savedEAPM;
       if(window._OBRA)window._OBRA=Object.assign({},window._OBRA,{feriados:savedFeriados});
       MOTOR=savedMOTOR;
       REF_DENTRO--;
@@ -21449,9 +21495,17 @@
       if(!ACTIVE_CENARIO||!SERV_OBRA_VIVO)SERV_OBRA_VIVO=JSON.parse(JSON.stringify(SERV));
       SERV=snap.servicos.map(function(sc){
         var orig=SERV.filter(function(x){return x.id===sc.id;})[0]||{};
-        return {id:sc.id,n:sc.nome,u:sc.unidade,c:orig.c,hex:(orig.hex||sc.cor),eq:sc.eq,p:String(sc.produtividade),lag:sc.lag,cfg:JSON.parse(JSON.stringify(sc.config||{})),grupo:orig.grupo||''};
+        return {id:sc.id,n:sc.nome,u:sc.unidade,c:orig.c,hex:(orig.hex||sc.cor),eq:sc.eq,p:String(sc.produtividade),lag:sc.lag,cfg:JSON.parse(JSON.stringify(sc.config||{})),
+                grupo:(sc.grupo!==undefined?(sc.grupo||''):(orig.grupo||''))};
       });
     }
+    /* Equipes de grupo, macrofluxo e apoio do cenário entram no editor junto com o resto — e o
+     * que se mexer nelas aqui vai para o cenário, não para a obra (ver saveEquipeMacro). */
+    // passando de um cenário a outro, o que não estiver no retrato volta ao da obra, não ao do anterior
+    if(!ACTIVE_CENARIO||!OBRA_MACRO_VIVO)OBRA_MACRO_VIVO={eqm:JSON.parse(JSON.stringify(EQUIPE_MACRO||{})),apo:JSON.parse(JSON.stringify(APOIO))};
+    EQUIPE_MACRO=JSON.parse(JSON.stringify(snap.equipeMacro||OBRA_MACRO_VIVO.eqm));
+    APOIO=JSON.parse(JSON.stringify(snap.apoio||OBRA_MACRO_VIVO.apo));
+    EAP_MACRO_SNAP=snap.eapMacro?JSON.parse(JSON.stringify(snap.eapMacro)):null;
     window._OBRA=Object.assign({},window._OBRA,{feriados:JSON.parse(JSON.stringify(snap.feriados||{holidayWeeks:[],rainPeriods:[]}))});
     /* O MOTOR e parte do cenario: withSnapshot (o caminho do "Ver" e da lista) ja usava o do
      * snapshot, e o editor ficava no motor atual — o mesmo cenario dava um plano no Ver e
@@ -21554,7 +21608,11 @@
         herdeira.ativo=true;
       }
       CENARIOS=CENARIOS.filter(function(x){ return x.id!==c.id; });
-      if(ACTIVE_CENARIO&&ACTIVE_CENARIO.id===c.id)ACTIVE_CENARIO=null;
+      if(ACTIVE_CENARIO&&ACTIVE_CENARIO.id===c.id){
+        ACTIVE_CENARIO=null;
+        // o editor estava com serviços, equipes e apoio do cenário: a obra volta do banco
+        try{ await sbLoadCadastro(selectedObra.id); }catch(eL){}
+      }
       if(CENARIO_VISTA&&CENARIO_VISTA.id===c.id)CENARIO_VISTA=null;
       go('cr-cenarios');
       toast((base?('Linha de base '+(c.revisao||'')):('Cenário "'+c.nome+'"'))+' apagado'+
@@ -33856,7 +33914,8 @@
   /* Nomes legíveis das partes do retrato de um cenário / da obra. */
   var LOG_PARTES={ovr:'ajustes da matriz (equipes, semanas, desenho manual)',quantidades:'saldo (quantidades)',servicos:'parâmetros dos serviços',
     feriados:'calendário',orcamento:'orçamento',motor:'motor de cálculo',ajustes_manuais:'cronograma (ajustes da matriz)',
-    cronograma_auto:'cronograma gerado',feriados_obra:'calendário'};
+    cronograma_auto:'cronograma gerado',feriados_obra:'calendário',
+    equipeMacro:'equipes de grupo e compartilhadas',eapMacro:'macrofluxo dos serviços',apoio:'apoio administrativo'};
   function logNomeTabela(t){ return LOG_NOMES[t]||t; }
   function logStr(v){ return (v&&typeof v==='object')?JSON.stringify(v):String(v==null?'':v); }
   function logCurto(t){ t=String(t); return t.length>60?(t.slice(0,60)+'…'):t; }
@@ -36385,7 +36444,7 @@
       await sbUpdateCenario(ACTIVE_CENARIO.id,{ajustes_manuais:snap});
       var c=CENARIOS.filter(function(x){return x.id===ACTIVE_CENARIO.id;})[0];
       if(c)c.snap=snap;
-      ADJ_DIRTY=false; ADJ_PENDING={}; SVC_DIRTY={}; CAL_DIRTY=false; QTY_DIRTY={};
+      ADJ_DIRTY=false; ADJ_PENDING={}; SVC_DIRTY={}; CAL_DIRTY=false; QTY_DIRTY={}; EQMACRO_DIRTY=false; APOIO_DIRTY={};
       toast('Alterações salvas no cenário "'+ACTIVE_CENARIO.nome+'".');
       go(current);
     }catch(e){ alert('Falha ao salvar no cenário: '+((e&&e.message)||e)); }
