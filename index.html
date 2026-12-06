@@ -36741,7 +36741,8 @@
     hf:{classe:'todas',funcao:'',grupo:'',equip:'',parte:'todos',per:'semana',ano:''},
     psv:'',       // produtividade: serviço ampliado (nome|unidade) — '' = todos
     psReal:true,  // produtividade: mostra o apontado por cima do previsto
-    ffPct:false}; // físico-financeiro: R$ ou % do total
+    ffPct:false,  // físico-financeiro: R$ ou % do total
+    fam:true};    // produção e produtividade: agrupa os serviços por família (corte, aterro…)
   /* Qual cronograma considerar em cada obra. 'ref' = a referência da obra (linha de base ativa,
    * ou o ao vivo quando não há) — é o que o Resumo dela mostra. Fica guardado no navegador. */
   function gerCenLe(){
@@ -36784,7 +36785,7 @@
     if(!gerPode()){ alert('O painel gerencial é só do desenvolvedor.'); return; }
     document.getElementById('gerencial').classList.add('show');
     PRES_TELA='Painel gerencial';
-    try{ var a=safeStore.getItem('lps-tripoloni-ger-aba'); if(a)GER.aba=a; var m=safeStore.getItem('lps-tripoloni-ger-modo'); if(m)GER.modo=m; }catch(e){}
+    try{ var a=safeStore.getItem('lps-tripoloni-ger-aba'); if(a)GER.aba=a; var m=safeStore.getItem('lps-tripoloni-ger-modo'); if(m)GER.modo=m; if(safeStore.getItem('lps-tripoloni-ger-fam')==='0')GER.fam=false; }catch(e){}
     // Legendas ligadas ou desligadas: vale para todas as abas do painel e fica lembrado.
     try{ GER.semLeg=safeStore.getItem('lps-tripoloni-ger-semleg')==='1'; }catch(e){ GER.semLeg=false; }
     gerRender();
@@ -39187,22 +39188,107 @@
     svg.innerHTML=s;
   }
   /* ---------- Produção ---------- */
+  /* ---------- Famílias de serviço ----------
+   * Cada obra dá o nome que quer ao serviço ("Corte A", "Corte em solo", "Escavação, carga e
+   * transporte de 1ª cat."), e somar pelo nome exato não junta nada entre obras. A família sai
+   * de palavras do nome, na ORDEM desta lista — a primeira que casa vence: por isso sub-base e
+   * imprimação vêm antes de base, e drenagem (vala) antes de corte (escavação). O nome é lido
+   * sem acento e em minúsculas (chaveNomeServ). Serviço que não casa com nenhuma fica com o
+   * próprio nome. A unidade separa sempre: m³ de corte não se soma com m² de corte. */
+  var GER_FAMILIAS=[
+    ['Fresagem',               /fresag/],
+    ['Reciclagem',             /recicla/],
+    ['Imprimação',             /imprima/],
+    ['Pintura de ligação',     /pintura de liga/],
+    ['Microrrevestimento',     /micro ?revest|microrrevest|micro asf/],
+    ['Tratamento superficial', /tratamento superficial|\bts[sdt]\b/],
+    ['Revestimento asfáltico (CBUQ)', /cbuq|cauq|concreto betuminoso|concreto asfalt|binder|revestimento asfalt|massa asfalt|capa asfalt|camada de rolamento|\bpmf\b|\bpmq\b|\bsma\b|\bcpa\b/],
+    ['Pavimento de concreto',  /pavimento rigido|pavimento de concreto|\bccp\b|whitetopping/],
+    ['Sub-base',               /sub ?base/],
+    ['Reforço do subleito',    /reforco/],
+    ['Regularização do subleito', /regulariza|sub ?leito/],
+    ['Base',                   /\bbase\b|\bbgs\b|\bbgtc\b|brita graduada|solo cimento|solo brita|solo cal|macadame/],
+    ['Drenagem',               /dreno|drenag|bueiro|sarjeta|meio fio|valeta|descida d|caixa coletora|boca de lobo|galeria|canaleta|dissipador|\bvala|\btubo|\bbstc\b|\bbdtc\b|\bbttc\b/],
+    ['OAE e contenção',        /\bponte|viaduto|\boae\b|passarela|cortina|\bmuro|conten|gabiao|terra armada|estaca|tubula|fundac/],
+    ['Corte',                  /\bcorte|escava/],
+    ['Aterro',                 /aterro|\bater\b|compactac/],
+    ['Bota-fora',              /bota ?fora/],
+    ['Remoção e limpeza',      /desmat|destoca|limpeza|remoc|demol|raspagem|expurgo/],
+    ['Proteção vegetal',       /hidross|grama|plantio|vegeta|enleiv/],
+    ['Sinalização',            /sinaliza|\bplaca|tacha|defensa|barreira|\bfaixa/],
+    ['Transporte',             /transporte|\bdmt\b/],
+    ['Terraplenagem',          /terraplen/]
+  ];
+  function gerFamilia(nome){
+    var t=chaveNomeServ(nome);
+    for(var i=0;i<GER_FAMILIAS.length;i++)if(GER_FAMILIAS[i][1].test(t))return GER_FAMILIAS[i][0];
+    return null;
+  }
+  /** Unidade comparável: "m³", "m3" e "M3" são a mesma; "m" e "m³" não (chaveNomeServ sozinha
+   *  apagava o ³ e somava metro com metro cúbico). */
+  function gerUnid(u){
+    var bruto=String(u==null?'':u).trim();
+    var k=chaveNomeServ(bruto.replace(/³/g,'3').replace(/²/g,'2')).replace(/\s+/g,'');
+    var mapa={m3:'m³',mc:'m³',m2:'m²',t:'t',ton:'t',tonelada:'t',toneladas:'t',un:'un',und:'un',unid:'un',unidade:'un',pc:'un',
+              m:'m',ml:'m',metro:'m',metros:'m',km:'km',kg:'kg',l:'l',litro:'l',litros:'l',vb:'vb',verba:'vb'};
+    var r=mapa[k];
+    return {k:r||k||'-',rot:r||bruto||'un'};
+  }
+  /** A chave de agrupamento de um serviço: família + unidade (agrupando) ou nome + unidade. */
+  function gerChaveServ(n,u){
+    var U=gerUnid(u), f=GER.fam?gerFamilia(n):null;
+    return f?{k:'f:'+chaveNomeServ(f)+'|'+U.k,n:f,u:U.rot,fam:true}
+            :{k:chaveNomeServ(n)+'|'+U.k,n:n,u:U.rot,fam:false};
+  }
+  /** Botão de ligar o agrupamento + a lista de como cada serviço foi agrupado. */
+  function gerFamCtlHTML(rs,campo){
+    var bt='<button class="subtab'+(GER.fam?' active':'')+'" data-gerfam="1" title="Soma os serviços pela família tirada do nome (todo serviço com &quot;corte&quot; vira Corte, com &quot;aterro&quot; vira Aterro…), sempre separando pela unidade">'+(GER.fam?'☑':'☐')+' Agrupar por família</button>';
+    if(!GER.fam)return {bt:bt,lista:''};
+    var por={}, ordem=[], sem={};
+    rs.forEach(function(r){ (r[campo]||[]).forEach(function(p){
+      var f=gerFamilia(p.n);
+      if(!f){ var ks=chaveNomeServ(p.n); (sem[ks]||(sem[ks]={n:p.n,obras:{}})).obras[r.nome]=1; return; }
+      if(!por[f]){ por[f]={}; ordem.push(f); }
+      var k=chaveNomeServ(p.n); (por[f][k]||(por[f][k]={n:p.n,obras:{}})).obras[r.nome]=1;
+    }); });
+    ordem.sort(function(a,b){ return GER_FAMILIAS.map(function(x){ return x[0]; }).indexOf(a)-GER_FAMILIAS.map(function(x){ return x[0]; }).indexOf(b); });
+    var item=function(x){ var ob=Object.keys(x.obras); return '<span title="'+escAttr(ob.join(', '))+'">'+escAttr(x.n)+(rs.length>1?(' <span style="color:var(--muted)">('+ob.length+')</span>'):'')+'</span>'; };
+    var linhas=ordem.map(function(f){
+      var xs=Object.keys(por[f]).map(function(k){ return por[f][k]; });
+      return '<tr><td style="white-space:nowrap;vertical-align:top"><b>'+escAttr(f)+'</b></td><td>'+xs.map(item).join(' · ')+'</td></tr>';
+    }).join('');
+    var semL=Object.keys(sem).map(function(k){ return sem[k]; });
+    if(semL.length)linhas+='<tr><td style="white-space:nowrap;vertical-align:top;color:var(--warn)"><b>Sem família</b><br><span class="note">ficam com o próprio nome</span></td><td>'+semL.map(item).join(' · ')+'</td></tr>';
+    var lista='<details style="margin-top:8px"><summary style="cursor:pointer;font-size:12.5px">Como os serviços foram agrupados ('+ordem.length+' famílias'+(semL.length?(', '+semL.length+' sem família'):'')+')</summary>'+
+      '<div class="tbl-wrap" style="margin-top:6px"><table class="edtbl" style="font-size:12px;min-width:0"><tbody>'+linhas+'</tbody></table></div>'+
+      '<div class="note" style="margin-top:4px">A família sai de palavras do nome do serviço; '+(rs.length>1?'o número entre parênteses é quantas obras têm aquele nome (passe o mouse para ver quais). ':'')+
+      'Em cada família, unidades diferentes viram gráficos separados.</div></details>';
+    return {bt:bt,lista:lista};
+  }
   function gerProdHTML(rs){
-    if(GER.modo==='junto'){
-      /* Somado pelo nome do serviço E pela unidade: m³ de uma obra com m de outra não se somam. */
+    /* Somado pela chave do serviço (família ou nome) E pela unidade. */
+    var junta=function(lista){
       var ag={}, ordem=[];
-      rs.forEach(function(r){ (r.prod||[]).forEach(function(p){
-        var k=chaveNomeServ(p.n)+'|'+chaveNomeServ(p.u);
-        if(!ag[k]){ ag[k]={sv:{n:p.n,u:p.u,hex:p.cor},prev:0,real:0,obras:{}}; ordem.push(k); }
-        ag[k].prev+=p.prev; ag[k].real+=p.real; ag[k].obras[r.nome]=1;
-      }); });
-      var linhas=ordem.map(function(k){ return ag[k]; }).sort(function(x,y){ return y.prev-x.prev; });
-      return '<div class="card"><div class="eyebrow" style="margin-bottom:6px">Produção consolidada — previsto × apontado, por serviço</div>'+
-        torreProdSVG(linhas)+
-        '<div class="note" style="margin-top:6px">Somado pelo nome do serviço e pela unidade, entre as obras selecionadas.</div></div>';
+      lista.forEach(function(x){
+        var C=gerChaveServ(x.p.n,x.p.u), a=ag[C.k];
+        if(!a){ a=ag[C.k]={sv:{n:C.n,u:C.u,hex:x.p.cor},prev:0,real:0,orig:{},obras:{}}; ordem.push(C.k); }
+        a.prev+=x.p.prev; a.real+=x.p.real; a.orig[x.p.n]=1; if(x.obra)a.obras[x.obra]=1;
+      });
+      return ordem.map(function(k){ var a=ag[k], o=Object.keys(a.orig);
+        if(o.length>1)a.sv.n=a.sv.n+' ('+o.length+')';
+        return a; }).sort(function(x,y){ return y.prev-x.prev; });
+    };
+    var F=gerFamCtlHTML(rs,'prod');
+    var ctl='<div class="card" style="margin-bottom:12px"><div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">'+F.bt+
+      '<span class="note" style="margin:0">'+(GER.fam?'O número entre parênteses é quantos serviços de nomes diferentes foram somados na família.':'Cada serviço pelo próprio nome.')+'</span></div>'+F.lista+'</div>';
+    if(GER.modo==='junto'){
+      var todos=[]; rs.forEach(function(r){ (r.prod||[]).forEach(function(p){ todos.push({p:p,obra:r.nome}); }); });
+      return ctl+'<div class="card"><div class="eyebrow" style="margin-bottom:6px">Produção consolidada — previsto × apontado, por '+(GER.fam?'família de serviço':'serviço')+'</div>'+
+        torreProdSVG(junta(todos))+
+        '<div class="note" style="margin-top:6px">Somado pela '+(GER.fam?'família':'nome do serviço')+' e pela unidade, entre as obras selecionadas.</div></div>';
     }
-    return '<div class="ger-grid">'+rs.map(function(r){
-      var linhas=(r.prod||[]).map(function(p){ return {sv:{n:p.n,u:p.u,hex:p.cor},prev:p.prev,real:p.real}; });
+    return ctl+'<div class="ger-grid">'+rs.map(function(r){
+      var linhas=junta((r.prod||[]).map(function(p){ return {p:p,obra:''}; }));
       return '<div class="card">'+gerCardTit(r)+torreProdSVG(linhas)+'</div>';
     }).join('')+'</div>';
   }
@@ -39267,22 +39353,34 @@
     }
     return '<svg class="chart" viewBox="0 0 '+W+' '+H+'" style="width:100%;height:auto">'+s+'</svg>';
   }
-  /** Soma o mesmo serviço (nome + unidade) de várias obras, por semana de calendário. */
-  function gerPsJunta(rs){
+  /** Junta séries semanais pela chave do serviço (família ou nome, + unidade). Uma série só
+   *  fica como veio (semanas de trabalho da obra, igual à tela dela); juntando duas ou mais, o
+   *  eixo vira semana de calendário, a única comum a todas. `lista` = [{p, obra}]. */
+  function gerPsAgrupa(lista){
     var ag={}, ordem=[];
-    rs.forEach(function(r){ (r.prodSem||[]).forEach(function(p){
-      var a=ag[p.k]; if(!a){ a=ag[p.k]={k:p.k,n:p.n,u:p.u,cor:p.cor,prev:{},real:{},obras:[]}; ordem.push(p.k); }
-      if(a.obras.indexOf(r.nome)<0)a.obras.push(r.nome);
-      p.datas.forEach(function(iso,i){ a.prev[iso]=(a.prev[iso]||0)+(p.prev[i]||0); a.real[iso]=(a.real[iso]||0)+(p.real[i]||0); });
-    }); });
+    lista.forEach(function(x){
+      var p=x.p, C=gerChaveServ(p.n,p.u), a=ag[C.k];
+      if(!a){ a=ag[C.k]={k:C.k,n:C.n,u:C.u,cor:p.cor,fam:C.fam,src:[],orig:{},obras:[]}; ordem.push(C.k); }
+      a.src.push(p); a.orig[p.n]=1;
+      if(x.obra&&a.obras.indexOf(x.obra)<0)a.obras.push(x.obra);
+    });
     return ordem.map(function(k){
-      var a=ag[k], ks=Object.keys(a.prev).sort(); if(!ks.length)return null;
+      var a=ag[k], out={k:a.k,n:a.n,u:a.u,cor:a.cor,fam:a.fam,obras:a.obras,orig:Object.keys(a.orig)};
+      if(a.src.length===1){ var p=a.src[0]; out.datas=p.datas; out.prev=p.prev; out.real=p.real; return out; }
+      var pv={}, rv={};
+      a.src.forEach(function(p){ p.datas.forEach(function(iso,i){ pv[iso]=(pv[iso]||0)+(p.prev[i]||0); rv[iso]=(rv[iso]||0)+(p.real[i]||0); }); });
+      var ks=Object.keys(pv).sort(); if(!ks.length)return null;
       var datas=[], d=new Date(ks[0]+'T00:00:00'), fim=ks[ks.length-1], g=0;
-      while(g++<2000){ var iso=d.toISOString().slice(0,10); if(iso>fim)break; datas.push(iso); d.setDate(d.getDate()+7); }
-      return {k:k,n:a.n,u:a.u,cor:a.cor,obras:a.obras,datas:datas,
-        prev:datas.map(function(x){ return a.prev[x]||0; }),real:datas.map(function(x){ return a.real[x]||0; })};
+      while(g++<3000){ var iso=d.toISOString().slice(0,10); if(iso>fim)break; datas.push(iso); d.setDate(d.getDate()+7); }
+      out.datas=datas; out.prev=datas.map(function(x){ return pv[x]||0; }); out.real=datas.map(function(x){ return rv[x]||0; });
+      return out;
     }).filter(Boolean).sort(function(p,q){ return (p.datas[0]<q.datas[0]?-1:(p.datas[0]>q.datas[0]?1:0))||(p.n<q.n?-1:1); });
   }
+  function gerPsJunta(rs){
+    var todos=[]; rs.forEach(function(r){ (r.prodSem||[]).forEach(function(p){ todos.push({p:p,obra:r.nome}); }); });
+    return gerPsAgrupa(todos);
+  }
+  function gerPsDaObra(r){ return gerPsAgrupa((r.prodSem||[]).map(function(p){ return {p:p,obra:''}; })); }
   function gerPsCard(p,big,extra){
     var tP=0,nP=0,pico=0,tR=0,nR=0;
     p.prev.forEach(function(v){ if(v>0){ tP+=v; nP++; pico=Math.max(pico,v); } });
@@ -39293,32 +39391,35 @@
     return '<div class="card" data-gerpsk="'+escAttr(p.k)+'" style="'+(big?'':'cursor:pointer')+'"'+(big?'':' title="Clique para ver este serviço ampliado"')+'>'+
       '<div style="font-size:'+(big?17:14)+'px;margin-bottom:2px"><b style="color:'+p.cor+'">'+escAttr(p.n)+'</b>'+
         '<span style="color:var(--muted)">, '+un+' por semana, '+per+'</span>'+(extra||'')+'</div>'+
+        ((p.orig&&(p.orig.length>1||(p.fam&&p.orig[0]!==p.n)))?('<div class="note" style="margin:0 0 2px" title="'+escAttr(p.orig.join(' · '))+'">Soma de: '+
+          escAttr(p.orig.slice(0,big?40:6).join(' · '))+(p.orig.length>(big?40:6)?(' · +'+(p.orig.length-(big?40:6))):'')+'</div>'):'')+
       '<div class="note" style="margin:0 0 4px">Previsto '+fmtBR(Math.round(tP))+' '+un+' · '+nP+' semana'+(nP===1?'':'s')+' com produção · média '+fmtBR(Math.round(nP?tP/nP:0))+' · pico '+fmtBR(Math.round(pico))+
         (tR>0?(' — <span style="color:var(--ink);font-weight:600">apontado '+fmtBR(Math.round(tR))+' '+un+' em '+nR+' semana'+(nR===1?'':'s')+' · média '+fmtBR(Math.round(tR/nR))+'</span>'):' — nada apontado')+'</div>'+
       gerPsSVG(p.datas,p.prev,real?p.real:null,p.cor,big)+'</div>';
   }
   function gerPsHTML(rs){
-    var nomes={}, ordem=[];
-    rs.forEach(function(r){ (r.prodSem||[]).forEach(function(p){ if(!nomes[p.k]){ nomes[p.k]=p; ordem.push(p.k); } }); });
+    var nomes={}, ordem=[], junto=gerPsJunta(rs);
+    junto.forEach(function(p){ if(!nomes[p.k]){ nomes[p.k]=p; ordem.push(p.k); } });
     ordem.sort(function(a,b){ var x=nomes[a].n.toLowerCase(), y=nomes[b].n.toLowerCase(); return x<y?-1:(x>y?1:0); });
     if(GER.psv&&!nomes[GER.psv])GER.psv='';
-    var big=!!GER.psv;
+    var big=!!GER.psv, FAM=gerFamCtlHTML(rs,'prodSem');
     var sel='<select class="esel" data-gerpsv="1" style="min-width:240px"><option value="">Todos os serviços</option>'+
       ordem.map(function(k){ var p=nomes[k]; return '<option value="'+escAttr(k)+'"'+(k===GER.psv?' selected':'')+'>'+escAttr(p.n+(p.u?(' ('+p.u+')'):''))+'</option>'; }).join('')+'</select>';
     var ctl='<div class="card" style="margin-bottom:12px"><div style="display:flex;gap:12px;flex-wrap:wrap;align-items:center">'+
       '<label style="font-size:12.5px;display:flex;gap:6px;align-items:center">Serviço '+sel+'</label>'+
       (big?'<button class="btn" data-gerpsv-todos="1">← Ver todos</button>':'')+
       '<button class="subtab'+(GER.psReal?' active':'')+'" data-gerpsreal="1" title="Mostra ou esconde o que foi apontado na Produção Diária">'+(GER.psReal?'☑':'☐')+' Apontado</button>'+
-      '</div><div class="note" style="margin-top:6px">Os mesmos gráficos de <b>Gráficos do cronograma</b> de cada obra: barras = quantidade prevista por semana no cronograma considerado (o escolhido em "Cenário, lotes e histograma de cada obra"); '+
+      FAM.bt+'</div>'+FAM.lista+'<div class="note" style="margin-top:6px">Os mesmos gráficos de <b>Gráficos do cronograma</b> de cada obra: barras = quantidade prevista por semana no cronograma considerado (o escolhido em "Cenário, lotes e histograma de cada obra"); '+
       'tracejado = <b>média prevista</b> (total ÷ semanas com produção — semana em que o serviço espera não puxa a média pra baixo). '+
       'Linha cheia preta = <b>apontado</b> da Produção Diária na mesma semana; pontilhado preto = média do apontado. '+
-      (GER.modo==='junto'?'No consolidado o serviço é somado pelo nome e pela unidade, semana a semana do calendário.':'Clique num gráfico para ampliar.')+'</div></div>';
+      (GER.fam?'Com <b>Agrupar por família</b>, os serviços de nome parecido (todo &quot;corte&quot;, todo &quot;aterro&quot;…) são somados, sempre separados pela unidade; juntando mais de um serviço, o eixo vira semana de calendário. ':'')+
+      (GER.modo==='junto'?'No consolidado as obras são somadas semana a semana do calendário.':'Clique num gráfico para ampliar.')+'</div></div>';
     var erros=rs.filter(function(r){ return r.prodSemErro; }).map(function(r){ return escAttr(r.nome)+': '+escAttr(r.prodSemErro); });
     var aviso=erros.length?('<div class="banner" style="border-color:var(--warn);margin-bottom:12px"><div style="font-size:12.5px">Não deu para montar a produtividade de: '+erros.join('<br>')+'</div></div>'):'';
     var filtra=function(lista){ return GER.psv?lista.filter(function(p){ return p.k===GER.psv; }):lista; };
     var grade=function(cards){ return big?cards.join('<div style="height:12px"></div>'):('<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(460px,1fr));gap:12px">'+cards.join('')+'</div>'); };
     if(GER.modo==='junto'){
-      var lj=filtra(gerPsJunta(rs));
+      var lj=filtra(junto);
       if(!lj.length)return ctl+aviso+'<div class="card"><div class="note">Nenhum serviço com produção prevista ou apontada nas obras selecionadas.</div></div>';
       return ctl+aviso+grade(lj.map(function(p){
         return gerPsCard(p,big,p.obras.length>1?('<span class="note" style="margin-left:6px" title="'+escAttr(p.obras.join(', '))+'">· '+p.obras.length+' obras</span>'):
@@ -39326,7 +39427,7 @@
       }));
     }
     var blocos=rs.map(function(r){
-      var l=filtra(r.prodSem||[]);
+      var l=filtra(gerPsDaObra(r));
       if(!l.length)return GER.psv?'':('<div class="card" style="margin-bottom:12px">'+gerCardTit(r)+'<div class="note">Nenhum serviço com produção prevista ou apontada.</div></div>');
       return '<div style="margin-bottom:16px">'+gerCardTit(r,'<span class="note" style="margin-left:8px">'+escAttr(r.cenarioUsado||'')+'</span>')+grade(l.map(function(p){ return gerPsCard(p,big); }))+'</div>';
     }).join('');
@@ -39337,6 +39438,9 @@
     if(s)s.addEventListener('change',function(){ GER.psv=s.value; gerRender(); });
     var t=el.querySelector('[data-gerpsv-todos]');
     if(t)t.addEventListener('click',function(){ GER.psv=''; gerRender(); });
+    el.querySelectorAll('[data-gerfam]').forEach(function(b){
+      b.addEventListener('click',function(){ GER.fam=!GER.fam; GER.psv=''; try{ safeStore.setItem('lps-tripoloni-ger-fam',GER.fam?'1':'0'); }catch(e){} gerRender(); });
+    });
     var rl=el.querySelector('[data-gerpsreal]');
     if(rl)rl.addEventListener('click',function(){ GER.psReal=!GER.psReal; gerRender(); });
     if(!GER.psv)el.querySelectorAll('[data-gerpsk]').forEach(function(c){
