@@ -36911,7 +36911,7 @@
   /** Como o painel abre: histograma consolidado (tudo junto), todos os recursos, mensal (média),
    *  todas as obras, legendas ligadas e o ano de referência. Cenários, lotes e inventário seguem
    *  como estavam. */
-  var GER_INI_DEF={aba:'hist',modo:'junto',hist:'todos',per:'mesmedia',anos:'auto',legendas:true};
+  var GER_INI_DEF={aba:'hist',modo:'junto',hist:'todos',per:'mesmedia',anos:'auto',legendas:true,grupo:'',grupoNome:''};
   function gerIniDe(ini){ var o=Object.assign({},GER_INI_DEF,(ini&&typeof ini==='object')?ini:{}); if(!Array.isArray(o.anos)&&o.anos!=='todos')o.anos='auto'; return o; }
   /** Os anos que a visão inicial marca: 'auto' = ano de referência; 'todos' = nenhum filtro. */
   function gerIniAnos(a){ return a==='todos'?[]:(Array.isArray(a)?a.map(String):[gerAnoInicial()]); }
@@ -36928,6 +36928,7 @@
     var per=['semana','mes','mesmedia'].indexOf(I.per)>=0?I.per:'mesmedia';
     GER.hf=dir?Object.assign({},GER.hf,{per:per,ano:''}):{classe:'todas',funcao:'',grupo:'',equip:'',parte:'todos',per:per,ano:''};
     GER.anos=gerIniAnos(I.anos);
+    if(I.grupo){ GER.hist='eq'; GER.hf.grupo=I.grupo; GER.hf.equip=''; GER.hf.funcao=''; }
     if(!dir||!gerCfg().esc)GER.sel=gerObras().map(function(o){ return o.id; });
   }
   /** O que o painel guarda no navegador (aba, modo, opções). */
@@ -39211,17 +39212,24 @@
     };
     var h=item('Pico da necessidade',fmtBR(tot[iT]),escAttr(C.rots[iT]));
     var aviso='';
+    if(gerOpc('i.regua')&&!GINV.itens&&gerHistEqFiltro()){
+      aviso=GINV.carregando?'Carregando o inventário da empresa…':
+        (GINV.erro?('Régua indisponível: '+escAttr(GINV.erro)):
+         (gerDir()?'O inventário da empresa ainda não foi importado — sem ele não há régua.':
+          (GINV.semTabela?'Sem régua: a tabela do inventário não existe no banco (rode <b>sql/45</b>) e este navegador não tem o inventário importado.':'Sem régua: nenhum inventário importado — use <b>Importar inventário</b>, no quadro abaixo.')));
+    }
     if(gerOpc('i.regua')&&GINV.itens){
       var cap=ginvCapacidade(rs);
       if(!gerHistEqFiltro())aviso='Escolha um <b>grupo de equipamento</b> ou um <b>equipamento</b> para comparar com a frota da empresa.';
       else if(cap&&!cap.F.famK.length)aviso='Nenhum equipamento deste filtro está ligado ao inventário'+(gerDir()?'.':' — use <b>Vínculos</b>.');
       else if(cap){
         var R=cap.v, d=tot[iT]-R, acima=0, prim='';
+        if(!R)aviso='A frota deu <b>0</b>: nenhum item destas famílias está nas situações marcadas no quadro do inventário.';
         tot.forEach(function(v,i){ if(v>R+1e-9){ acima++; if(!prim)prim=C.rots[i]; } });
         h+=item('Frota da empresa',fmtBR(R),escAttr(cap.F.rot),'var(--warn)');
         h+=item(d>1e-9?'Falta no pico':'Sobra no pico',fmtBR(d>1e-9?Math.ceil(d-1e-9):Math.floor(-d+1e-9)),d>1e-9?'a necessidade passa da frota':'a frota atende o pico',d>1e-9?'var(--crit)':'var(--good)');
         h+=item('Acima da frota',acima?(acima+' '+(acima===1?un:uns)):'nenhum '+un,acima?('a partir de '+escAttr(prim)):'',acima?'var(--crit)':'var(--good)');
-        if(cap.F.sem.length)aviso='<span style="color:var(--warn)" title="'+escAttr(cap.F.sem.join(' · '))+'">⚠ '+cap.F.sem.length+' equipamento'+(cap.F.sem.length>1?'s':'')+' sem vínculo com o inventário'+(gerDir()?'':' — acerte em Vínculos')+'.</span>';
+        if(cap.F.sem.length)aviso=(aviso?aviso+'<br>':'')+'<span style="color:var(--warn)" title="'+escAttr(cap.F.sem.join(' · '))+'">⚠ '+cap.F.sem.length+' equipamento'+(cap.F.sem.length>1?'s':'')+' sem vínculo com o inventário'+(gerDir()?'':' — acerte em Vínculos')+'.</span>';
       }
     }
     return '<div class="card" style="flex:1 0 230px;padding:12px 16px;align-self:stretch"><div class="eyebrow" style="margin:0 0 2px">Resumo</div>'+h+
@@ -40059,6 +40067,13 @@
         selI('modo','Obras',[['junto','Tudo junto'],['obra','Por obra']])+
         selI('hist','Histograma — recursos',[['todos','Tudo'],['mo','Mão de obra'],['eq','Equipamentos']])+
         selI('per','Histograma — período',[['mesmedia','Mensal (média)'],['mes','Mensal (pico)'],['semana','Semanal']])+
+        (function(){
+          var O=gerHfOpcoes(gerProntas()).grp, ops=[['','Nenhum (sem régua)']];
+          Object.keys(O).sort(function(a,b){ return String(O[a]).localeCompare(String(O[b]),'pt-BR'); }).forEach(function(k){ ops.push([k,O[k]]); });
+          if(I.grupo&&!O[I.grupo])ops.push([I.grupo,I.grupoNome||I.grupo]);
+          if(GER.hf.grupo&&!O[GER.hf.grupo]&&GER.hf.grupo!==I.grupo)ops.push([GER.hf.grupo,GER.hf.grupo]);
+          return selI('grupo','Grupo de equipamento (régua da frota)',ops)+(ops.length<2?'<span class="note" style="margin:0 0 6px">Abra o painel uma vez para listar os grupos.</span>':'');
+        })()+
         '<label style="font-size:12.5px;display:flex;gap:6px;align-items:center;padding-bottom:6px"><input type="checkbox" data-acpini="legendas"'+(I.legendas?' checked':'')+'> Legendas ligadas</label>'+
       '</div>'+
       '<div style="margin-top:12px;font-size:12.5px"><span style="font-weight:600;margin-right:10px">Anos</span>'+
@@ -40068,7 +40083,7 @@
         '<span style="display:inline-flex;gap:6px;flex-wrap:wrap;margin-left:8px;vertical-align:middle">'+anosLista.map(function(y){
           var on=anosModo==='lista'&&I.anos.indexOf(y)>=0;
           return '<label class="lotchip" style="cursor:pointer'+(anosModo==='lista'?'':';opacity:.5')+'"><input type="checkbox" data-acpiniano="'+y+'"'+(on?' checked':'')+(anosModo==='lista'?'':' disabled')+'> '+y+'</label>'; }).join('')+'</span></div>'+
-      '<div class="note" style="margin:10px 0 0">Vale para a diretoria e para você, toda vez que o painel abre. O cenário, os lotes e os filtros de grupo/função que a diretoria vê são os do seu painel na hora de salvar.</div></div>';
+      '<div class="note" style="margin:10px 0 0">Com um grupo de equipamento escolhido, o histograma abre só com esses equipamentos e com a régua da frota da empresa. Vale para a diretoria e para você, toda vez que o painel abre. O cenário, os lotes e os filtros de grupo/função que a diretoria vê são os do seu painel na hora de salvar.</div></div>';
     var bts='<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:30px">'+
       '<button class="btn primary" id="acpSalva">Salvar configuração do painel</button>'+
       '<button class="btn" id="acpVer" title="Abre o painel com estas opções, como a diretoria vai ver (antes de salvar)">👁 Ver como a diretoria</button></div>';
@@ -40285,7 +40300,8 @@
     });
     el.querySelectorAll('[data-acpopc]').forEach(function(cb){ cb.addEventListener('change',function(){ R.opc[cb.getAttribute('data-acpopc')]=cb.checked; if(/^aba\./.test(cb.getAttribute('data-acpopc')))acAdmRender(); }); });
     el.querySelectorAll('[data-acpini]').forEach(function(c){
-      c.addEventListener('change',function(){ var k=c.getAttribute('data-acpini'); R.ini=gerIniDe(R.ini); R.ini[k]=c.type==='checkbox'?c.checked:c.value; });
+      c.addEventListener('change',function(){ var k=c.getAttribute('data-acpini'); R.ini=gerIniDe(R.ini); R.ini[k]=c.type==='checkbox'?c.checked:c.value;
+        if(k==='grupo'){ var op=c.options[c.selectedIndex]; R.ini.grupoNome=c.value?(op?op.text:''):''; } });
     });
     el.querySelectorAll('input[name="acpAnosM"]').forEach(function(rd){
       rd.addEventListener('change',function(){
