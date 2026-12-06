@@ -36741,6 +36741,8 @@
     hf:{classe:'todas',funcao:'',grupo:'',equip:'',parte:'todos',per:'semana',ano:''},
     psv:'',       // produtividade: serviço ampliado (nome|unidade) — '' = todos
     psReal:true,  // produtividade: mostra o apontado por cima do previsto
+    psSo:true,    // produtividade: só Corte (m³) e Aterro (m³)
+    psPer:'semana', // produtividade: 'semana' ou 'mes'
     ffPct:false,  // físico-financeiro: R$ ou % do total
     fam:true};    // produção e produtividade: agrupa os serviços por família (corte, aterro…)
   /* Qual cronograma considerar em cada obra. 'ref' = a referência da obra (linha de base ativa,
@@ -36785,7 +36787,7 @@
     if(!gerPode()){ alert('O painel gerencial é só do desenvolvedor.'); return; }
     document.getElementById('gerencial').classList.add('show');
     PRES_TELA='Painel gerencial';
-    try{ var a=safeStore.getItem('lps-tripoloni-ger-aba'); if(a)GER.aba=a; var m=safeStore.getItem('lps-tripoloni-ger-modo'); if(m)GER.modo=m; if(safeStore.getItem('lps-tripoloni-ger-fam')==='0')GER.fam=false; }catch(e){}
+    try{ var a=safeStore.getItem('lps-tripoloni-ger-aba'); if(a)GER.aba=a; var m=safeStore.getItem('lps-tripoloni-ger-modo'); if(m)GER.modo=m; if(safeStore.getItem('lps-tripoloni-ger-fam')==='0')GER.fam=false; if(safeStore.getItem('lps-tripoloni-ger-psso')==='0')GER.psSo=false; if(safeStore.getItem('lps-tripoloni-ger-psper')==='mes')GER.psPer='mes'; }catch(e){}
     // Legendas ligadas ou desligadas: vale para todas as abas do painel e fica lembrado.
     try{ GER.semLeg=safeStore.getItem('lps-tripoloni-ger-semleg')==='1'; }catch(e){ GER.semLeg=false; }
     gerRender();
@@ -38857,6 +38859,8 @@
     return out;
   }
   function gerMedia(){ return GER.hf.per==='mesmedia'; }
+  /** Número de recursos como aparece no histograma: inteiro, ou 1 casa na média mensal quebrada. */
+  function gerHfNum(v){ return (gerMedia()&&Math.abs(v-Math.round(v))>0.05)?fmtDec(v,1):fmtBR(v); }
   /** Valor do período: pico das semanas ou, em Mensal (média), a média delas. */
   function gerPico(serie,per){
     if(gerMedia()){ var t=0; per.idx.forEach(function(i){ t+=serie[i]||0; }); return per.idx.length?t/per.idx.length:0; }
@@ -38917,7 +38921,7 @@
           return '<span><span class="swatch" style="background:'+gerCor(r.id)+'"></span>'+escAttr(r.nome)+(r.histFonte?' <i style="opacity:.7">(importado)</i>':'')+'</span>'; }).join('')+
           '<span><span class="swatch" style="background:var(--ink)"></span>Realizado (soma)</span>'+
           (ginvCapacidade(rs)&&ginvCapacidade(rs).F.famK.length?'<span><span class="swatch" style="background:var(--warn)"></span>Frota da empresa (régua)</span>':'')+'</div>'+
-          ginvReguaNota(rs)+nota+'</div>'+ginvCardHTML(rs);
+          ginvReguaNota(rs)+nota+'</div>'+gerPicoReguaHTML(rs)+ginvCardHTML(rs);
     }
     return '<div class="card" style="margin-bottom:12px">'+gerHistSel(rs)+ginvReguaNota(rs)+nota+'</div><div class="ger-grid">'+rs.map(function(r){
       var S=gerHfSerie(r), pk=0;
@@ -38941,6 +38945,40 @@
     if(!hj)return;
     var C=gerHistConsolidado(rs), cap=ginvCapacidade(rs);
     gerBarrasSVG(hj,C.datas,C.pilhas,C.real,C.rots,(cap&&cap.F.famK.length)?{v:cap.v,rot:'Frota: '+fmtBR(cap.v)+' ('+cap.F.rot+')'}:null);
+  }
+  /** Tabela do consolidado: pico de cada obra e o pico somado, e quanto cada um passa (ou
+   *  sobra) da régua da frota. A coluna "no pico" é quanto a obra tem no período do pico
+   *  somado — o pico somado não é a soma dos picos de cada obra, que podem cair em meses diferentes. */
+  function gerPicoReguaHTML(rs){
+    var C=gerHistConsolidado(rs); if(!C.datas.length||!C.pilhas.length)return '';
+    var cap=ginvCapacidade(rs), temR=!!(cap&&cap.F.famK.length), R=temR?cap.v:0;
+    var tot=C.datas.map(function(_,i){ var t=0; C.pilhas.forEach(function(p){ t+=p.v[i]||0; }); return t; });
+    var maxI=function(a){ var b=0; a.forEach(function(v,i){ if((v||0)>(a[b]||0))b=i; }); return b; };
+    var iT=maxI(tot), acima=0; tot.forEach(function(v){ if(temR&&v>R+1e-9)acima++; });
+    var perTxt=GER.hf.per==='semana'?'Semana':'Mês';
+    var dif=function(v){
+      if(!temR)return '<td class="r mono" style="color:var(--muted)">—</td>';
+      var d=v-R, c=d>1e-9?'var(--crit)':'var(--good)';
+      return '<td class="r mono" style="color:'+c+';font-weight:700">'+(d>1e-9?'+':(d<-1e-9?'−':''))+gerHfNum(Math.abs(d))+(d>1e-9?' falta':(d<-1e-9?' sobra':''))+'</td>';
+    };
+    var linhas=C.pilhas.map(function(p){
+      var i=maxI(p.v), pk=p.v[i]||0;
+      return '<tr><td><span class="swatch" style="background:'+p.cor+';display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px"></span>'+escAttr(p.nome)+'</td>'+
+        '<td class="r mono">'+gerHfNum(pk)+'</td><td>'+(pk>0?escAttr(C.rots[i]):'—')+'</td><td class="r mono">'+gerHfNum(p.v[iT]||0)+'</td>'+dif(pk)+'</tr>';
+    }).join('');
+    var tab='<table class="edtbl" style="min-width:0;font-size:12.5px"><thead><tr><th>Obra</th><th class="r">Pico</th><th>'+perTxt+' do pico</th><th class="r">No pico somado ('+escAttr(C.rots[iT])+')</th><th class="r">Pico − régua'+(temR?(' ('+fmtBR(R)+')'):'')+'</th></tr></thead><tbody>'+linhas+
+      '<tr style="font-weight:700;border-top:2px solid var(--line)"><td>Consolidado (soma das obras)</td><td class="r mono">'+gerHfNum(tot[iT])+'</td><td>'+escAttr(C.rots[iT])+'</td><td class="r mono">'+gerHfNum(tot[iT])+'</td>'+dif(tot[iT])+'</tr></tbody></table>';
+    var det='';
+    if(temR){
+      det='<details style="margin-top:8px"><summary style="cursor:pointer;font-size:12.5px">'+(GER.hf.per==='semana'?'Semana a semana':'Mês a mês')+' — total × régua'+(acima?(' · <b style="color:var(--crit)">'+acima+' acima da régua</b>'):'')+'</summary>'+
+        '<table class="edtbl" style="min-width:0;font-size:12px;margin-top:6px"><thead><tr><th>'+perTxt+'</th><th class="r">Total</th><th class="r">Régua</th><th class="r">Total − régua</th></tr></thead><tbody>'+
+        tot.map(function(v,i){ return v>0?('<tr'+(i===iT?' style="font-weight:700"':'')+'><td>'+escAttr(C.rots[i])+(i===iT?' (pico)':'')+'</td><td class="r mono">'+gerHfNum(v)+'</td><td class="r mono">'+fmtBR(R)+'</td>'+dif(v)+'</tr>'):''; }).join('')+
+        '</tbody></table></details>';
+    }
+    return '<div class="card" style="margin-top:12px"><div class="eyebrow" style="margin-bottom:8px">Pico × frota da empresa (régua)</div>'+
+      '<div style="overflow-x:auto">'+tab+'</div>'+
+      (temR?'':'<div class="note" style="margin-top:6px">Sem régua: escolha um <b>grupo de equipamento</b> ou um <b>equipamento</b> ligado ao inventário para ver a diferença.</div>')+
+      '<div class="note" style="margin-top:6px">Pico de cada obra = maior barra dela'+(GER.hf.ano?(' em '+escAttr(GER.hf.ano)):'')+'. Pico − régua positivo = falta equipamento; negativo = sobra.</div>'+det+'</div>';
   }
   /** O consolidado: eixo comum, cada obra numa camada, e o realizado somado. */
   function gerHistConsolidado(rs){
@@ -38976,9 +39014,19 @@
       var base=0, lab=rot(i);
       pilhas.forEach(function(p){
         var v2=p.v[i]||0; if(!(v2>0))return;
-        s+='<rect x="'+(xx(i)+bw*0.1).toFixed(1)+'" y="'+yy(base+v2).toFixed(1)+'" width="'+Math.max(0.5,bw*0.8).toFixed(1)+'" height="'+Math.max(0,yy(base)-yy(base+v2)).toFixed(1)+'" fill="'+p.cor+'" opacity="'+(pilhas.length>1?'.85':'.5')+'"><title>'+escAttr(p.nome)+' · '+escAttr(lab)+': '+(gerMedia()&&Math.abs(v2-Math.round(v2))>0.05?fmtDec(v2,1):fmtBR(v2))+'</title></rect>';
+        s+='<rect x="'+(xx(i)+bw*0.1).toFixed(1)+'" y="'+yy(base+v2).toFixed(1)+'" width="'+Math.max(0.5,bw*0.8).toFixed(1)+'" height="'+Math.max(0,yy(base)-yy(base+v2)).toFixed(1)+'" fill="'+p.cor+'" opacity="'+(pilhas.length>1?'.85':'.5')+'"><title>'+escAttr(p.nome)+' · '+escAttr(lab)+': '+gerHfNum(v2)+'</title></rect>';
+        /* a quantidade de cada obra dentro do seu pedaço da barra, quando cabe */
+        if(pilhas.length>1){
+          var tv=gerHfNum(v2), hSeg=yy(base)-yy(base+v2), fsV=Math.min(11,bw*0.8/(tv.length*0.62+0.4));
+          if(fsV>=6.5&&hSeg>=fsV+2)s+='<text x="'+(xx(i)+bw/2).toFixed(1)+'" y="'+(yy(base+v2/2)+fsV*0.36).toFixed(1)+'" text-anchor="middle" style="font-size:'+fsV.toFixed(1)+'px;font-weight:700;fill:#fff;paint-order:stroke;stroke:rgba(0,0,0,.45);stroke-width:2px;pointer-events:none">'+tv+'</text>';
+        }
         base+=v2;
       });
+      /* total do período em cima da barra */
+      if(pilhas.length>1&&base>0){
+        var tt=gerHfNum(base), fsT=Math.min(11,bw*0.98/(tt.length*0.62+0.2));
+        if(fsT>=6.5)s+='<text x="'+(xx(i)+bw/2).toFixed(1)+'" y="'+(yy(base)-3).toFixed(1)+'" text-anchor="middle" style="font-size:'+fsT.toFixed(1)+'px;font-weight:800;fill:var(--ink);paint-order:stroke;stroke:var(--surface);stroke-width:3px;pointer-events:none">'+tt+'</text>';
+      }
     }
     /* Régua da frota: só a linha. As barras ficam com as cores das obras também acima dela —
      * o que passa da linha é o que falta, e a obra que puxa a falta continua identificável. */
@@ -39297,7 +39345,8 @@
   /** O gráfico de produção semanal de "Gráficos do cronograma" (tcrProdSVG), com o eixo em
    *  datas — no consolidado as obras não têm as mesmas semanas de trabalho — e o apontado da
    *  Produção Diária por cima: pontos ligados semana a semana e a média do que foi apontado. */
-  function gerPsSVG(datas,prev,real,cor,big){
+  function gerPsSVG(datas,prev,real,cor,big,mensal){
+    var labP=function(i){ var d=new Date(datas[i]+'T00:00:00'); return mensal?orcMesLabel(gerMesDe(datas[i])):(rotSem(d)+' ('+fmtDate(d)+')'); };
     var n=Math.max(1,datas.length), W=big?1000:560, H=big?320:230, pl=54, pr=12, pt=22, pb=40, iw=W-pl-pr, ih=H-pt-pb;
     var media=function(a){ var t=0,k=0; a.forEach(function(v){ if(v>0){ t+=v; k++; } }); return k?t/k:0; };
     var mP=media(prev), mR=real?media(real):0, mx=0;
@@ -39314,7 +39363,15 @@
     datas.forEach(function(iso,i){
       var d=new Date(iso+'T00:00:00'), x=pl+slot*i;
       if(prev[i]>0)s+='<rect x="'+(x+(slot-bw)/2).toFixed(1)+'" y="'+yy(prev[i]).toFixed(1)+'" width="'+bw.toFixed(1)+'" height="'+Math.max(0.5,ih*prev[i]/ymax).toFixed(1)+'" fill="'+cor+'" opacity="'+(real?'.8':'1')+'">'+
-        '<title>'+rotSem(d)+' ('+fmtDate(d)+') · previsto '+fmtBR(Math.round(prev[i]))+(real?(' · apontado '+fmtBR(Math.round(real[i]||0))):'')+'</title></rect>';
+        '<title>'+labP(i)+' · previsto '+fmtBR(Math.round(prev[i]))+(real?(' · apontado '+fmtBR(Math.round(real[i]||0))):'')+'</title></rect>';
+      if(mensal){
+        // mensal: o mês embaixo de cada barra e o valor em cima, quando cabem
+        var rmM=tcrMesRot(d), fsMM=Math.min(big?11:10,slot/(rmM.length*0.62));
+        if(fsMM>=6)s+='<text class="axm" x="'+(x+slot/2).toFixed(1)+'" y="'+(pt+ih+13)+'" text-anchor="middle" style="font-size:'+fsMM.toFixed(1)+'px;font-weight:600">'+rmM+'</text>';
+        var tvM=fmtBR(Math.round(prev[i])), fsVM=Math.min(big?11:10,slot/(tvM.length*0.62+0.3));
+        if(prev[i]>0&&fsVM>=6)s+='<text x="'+(x+slot/2).toFixed(1)+'" y="'+(yy(prev[i])-3).toFixed(1)+'" text-anchor="middle" style="font-size:'+fsVM.toFixed(1)+'px;font-weight:700;fill:var(--ink);paint-order:stroke;stroke:var(--surface);stroke-width:3px;pointer-events:none">'+tvM+'</text>';
+        return;
+      }
       if(i%stepX===0)s+='<text class="axm" x="'+(x+slot/2).toFixed(1)+'" y="'+(pt+ih+12)+'" text-anchor="middle" style="font-size:'+fsS+'px">S'+isoWeek(d)+'</text>';
       var m=tcrMesRot(d);
       if(!meses.length||meses[meses.length-1].m!==m)meses.push({m:m,i0:i,i1:i}); else meses[meses.length-1].i1=i;
@@ -39340,7 +39397,7 @@
         var x=pl+slot*i+slot/2;
         if(v>0){
           pts.push(x.toFixed(1)+','+yy(v).toFixed(1));
-          tr+='<circle cx="'+x.toFixed(1)+'" cy="'+yy(v).toFixed(1)+'" r="'+(big?3.4:2.6)+'" fill="var(--ink)" stroke="var(--surface)" stroke-width="1.2"><title>'+rotSem(new Date(datas[i]+'T00:00:00'))+' · apontado '+fmtBR(Math.round(v))+'</title></circle>';
+          tr+='<circle cx="'+x.toFixed(1)+'" cy="'+yy(v).toFixed(1)+'" r="'+(big?3.4:2.6)+'" fill="var(--ink)" stroke="var(--surface)" stroke-width="1.2"><title>'+labP(i)+' · apontado '+fmtBR(Math.round(v))+'</title></circle>';
         } else {
           if(pts.length>1)s+='<polyline points="'+pts.join(' ')+'" fill="none" stroke="var(--ink)" stroke-width="2"/>';
           pts=[];
@@ -39382,6 +39439,8 @@
   }
   function gerPsDaObra(r){ return gerPsAgrupa((r.prodSem||[]).map(function(p){ return {p:p,obra:''}; })); }
   function gerPsCard(p,big,extra){
+    var mensal=GER.psPer==='mes'; if(mensal)p=gerPsMensal(p);
+    var uP=mensal?'mês':'semana', uPs=mensal?'meses':'semanas';
     var tP=0,nP=0,pico=0,tR=0,nR=0;
     p.prev.forEach(function(v){ if(v>0){ tP+=v; nP++; pico=Math.max(pico,v); } });
     p.real.forEach(function(v){ if(v>0){ tR+=v; nR++; } });
@@ -39390,15 +39449,38 @@
     var real=GER.psReal&&tR>0;
     return '<div class="card" data-gerpsk="'+escAttr(p.k)+'" style="'+(big?'':'cursor:pointer')+'"'+(big?'':' title="Clique para ver este serviço ampliado"')+'>'+
       '<div style="font-size:'+(big?17:14)+'px;margin-bottom:2px"><b style="color:'+p.cor+'">'+escAttr(p.n)+'</b>'+
-        '<span style="color:var(--muted)">, '+un+' por semana, '+per+'</span>'+(extra||'')+'</div>'+
+        '<span style="color:var(--muted)">, '+un+' por '+uP+', '+per+'</span>'+(extra||'')+'</div>'+
         ((p.orig&&(p.orig.length>1||(p.fam&&p.orig[0]!==p.n)))?('<div class="note" style="margin:0 0 2px" title="'+escAttr(p.orig.join(' · '))+'">Soma de: '+
           escAttr(p.orig.slice(0,big?40:6).join(' · '))+(p.orig.length>(big?40:6)?(' · +'+(p.orig.length-(big?40:6))):'')+'</div>'):'')+
-      '<div class="note" style="margin:0 0 4px">Previsto '+fmtBR(Math.round(tP))+' '+un+' · '+nP+' semana'+(nP===1?'':'s')+' com produção · média '+fmtBR(Math.round(nP?tP/nP:0))+' · pico '+fmtBR(Math.round(pico))+
-        (tR>0?(' — <span style="color:var(--ink);font-weight:600">apontado '+fmtBR(Math.round(tR))+' '+un+' em '+nR+' semana'+(nR===1?'':'s')+' · média '+fmtBR(Math.round(tR/nR))+'</span>'):' — nada apontado')+'</div>'+
-      gerPsSVG(p.datas,p.prev,real?p.real:null,p.cor,big)+'</div>';
+      '<div class="note" style="margin:0 0 4px">Previsto '+fmtBR(Math.round(tP))+' '+un+' · '+nP+' '+(nP===1?uP:uPs)+' com produção · média '+fmtBR(Math.round(nP?tP/nP:0))+' · pico '+fmtBR(Math.round(pico))+
+        (tR>0?(' — <span style="color:var(--ink);font-weight:600">apontado '+fmtBR(Math.round(tR))+' '+un+' em '+nR+' '+(nR===1?uP:uPs)+' · média '+fmtBR(Math.round(tR/nR))+'</span>'):' — nada apontado')+'</div>'+
+      gerPsSVG(p.datas,p.prev,real?p.real:null,p.cor,big,mensal)+'</div>';
+  }
+  /** Série semanal → mensal: soma as semanas de cada mês (a semana conta no mês da sua
+   *  segunda-feira), sem pular mês no meio. datas = dia 1 de cada mês. */
+  function gerPsMensal(p){
+    var por={}, ks=[];
+    p.datas.forEach(function(iso,i){ var k=gerMesDe(iso); if(!por[k]){ por[k]={p:0,r:0}; ks.push(k); } por[k].p+=p.prev[i]||0; por[k].r+=(p.real&&p.real[i])||0; });
+    ks.sort(); var out={datas:[],prev:[],real:[]};
+    if(ks.length){
+      var a=+ks[0].slice(0,4), m=+ks[0].slice(5,7), fim=ks[ks.length-1];
+      for(var g=0;g<600;g++){
+        var k=a+'-'+(m<10?'0':'')+m;
+        out.datas.push(k+'-01'); out.prev.push(por[k]?por[k].p:0); out.real.push(por[k]?por[k].r:0);
+        if(k===fim)break;
+        m++; if(m>12){ m=1; a++; }
+      }
+    }
+    var q={}; for(var c in p)q[c]=p[c];
+    q.datas=out.datas; q.prev=out.prev; q.real=out.real; return q;
+  }
+  /** Corte (m³) ou Aterro (m³)? Vale com ou sem o agrupamento por família. */
+  function gerPsEhCorteAterro(p){
+    var f=p.fam?p.n:gerFamilia(p.n);
+    return (f==='Corte'||f==='Aterro')&&gerUnid(p.u).k==='m³';
   }
   function gerPsHTML(rs){
-    var nomes={}, ordem=[], junto=gerPsJunta(rs);
+    var nomes={}, ordem=[], soCA=function(l){ return GER.psSo?l.filter(gerPsEhCorteAterro):l; }, junto=soCA(gerPsJunta(rs));
     junto.forEach(function(p){ if(!nomes[p.k]){ nomes[p.k]=p; ordem.push(p.k); } });
     ordem.sort(function(a,b){ var x=nomes[a].n.toLowerCase(), y=nomes[b].n.toLowerCase(); return x<y?-1:(x>y?1:0); });
     if(GER.psv&&!nomes[GER.psv])GER.psv='';
@@ -39409,7 +39491,9 @@
       '<label style="font-size:12.5px;display:flex;gap:6px;align-items:center">Serviço '+sel+'</label>'+
       (big?'<button class="btn" data-gerpsv-todos="1">← Ver todos</button>':'')+
       '<button class="subtab'+(GER.psReal?' active':'')+'" data-gerpsreal="1" title="Mostra ou esconde o que foi apontado na Produção Diária">'+(GER.psReal?'☑':'☐')+' Apontado</button>'+
-      FAM.bt+'</div>'+FAM.lista+'<div class="note" style="margin-top:6px">Os mesmos gráficos de <b>Gráficos do cronograma</b> de cada obra: barras = quantidade prevista por semana no cronograma considerado (o escolhido em "Cenário, lotes e histograma de cada obra"); '+
+      '<button class="subtab'+(GER.psSo?' active':'')+'" data-gerpsso="1" title="Mostra só os serviços de corte e de aterro medidos em m³">'+(GER.psSo?'☑':'☐')+' Só corte e aterro (m³)</button>'+
+      '<span style="display:inline-flex;gap:4px"><button class="subtab'+(GER.psPer!=='mes'?' active':'')+'" data-gerpsper="semana">Por semana</button><button class="subtab'+(GER.psPer==='mes'?' active':'')+'" data-gerpsper="mes">Por mês</button></span>'+
+      FAM.bt+'</div>'+FAM.lista+'<div class="note" style="margin-top:6px">'+(GER.psPer==='mes'?'<b>Por mês</b>: cada barra soma as semanas do mês (a semana conta no mês em que começa); a média é sobre os meses com produção. ':'')+'Os mesmos gráficos de <b>Gráficos do cronograma</b> de cada obra: barras = quantidade prevista por semana no cronograma considerado (o escolhido em "Cenário, lotes e histograma de cada obra"); '+
       'tracejado = <b>média prevista</b> (total ÷ semanas com produção — semana em que o serviço espera não puxa a média pra baixo). '+
       'Linha cheia preta = <b>apontado</b> da Produção Diária na mesma semana; pontilhado preto = média do apontado. '+
       (GER.fam?'Com <b>Agrupar por família</b>, os serviços de nome parecido (todo &quot;corte&quot;, todo &quot;aterro&quot;…) são somados, sempre separados pela unidade; juntando mais de um serviço, o eixo vira semana de calendário. ':'')+
@@ -39427,7 +39511,7 @@
       }));
     }
     var blocos=rs.map(function(r){
-      var l=filtra(gerPsDaObra(r));
+      var l=filtra(soCA(gerPsDaObra(r)));
       if(!l.length)return GER.psv?'':('<div class="card" style="margin-bottom:12px">'+gerCardTit(r)+'<div class="note">Nenhum serviço com produção prevista ou apontada.</div></div>');
       return '<div style="margin-bottom:16px">'+gerCardTit(r,'<span class="note" style="margin-left:8px">'+escAttr(r.cenarioUsado||'')+'</span>')+grade(l.map(function(p){ return gerPsCard(p,big); }))+'</div>';
     }).join('');
@@ -39440,6 +39524,11 @@
     if(t)t.addEventListener('click',function(){ GER.psv=''; gerRender(); });
     el.querySelectorAll('[data-gerfam]').forEach(function(b){
       b.addEventListener('click',function(){ GER.fam=!GER.fam; GER.psv=''; try{ safeStore.setItem('lps-tripoloni-ger-fam',GER.fam?'1':'0'); }catch(e){} gerRender(); });
+    });
+    var so=el.querySelector('[data-gerpsso]');
+    if(so)so.addEventListener('click',function(){ GER.psSo=!GER.psSo; GER.psv=''; try{ safeStore.setItem('lps-tripoloni-ger-psso',GER.psSo?'1':'0'); }catch(e){} gerRender(); });
+    el.querySelectorAll('[data-gerpsper]').forEach(function(b){
+      b.addEventListener('click',function(){ GER.psPer=b.getAttribute('data-gerpsper'); try{ safeStore.setItem('lps-tripoloni-ger-psper',GER.psPer); }catch(e){} gerRender(); });
     });
     var rl=el.querySelector('[data-gerpsreal]');
     if(rl)rl.addEventListener('click',function(){ GER.psReal=!GER.psReal; gerRender(); });
