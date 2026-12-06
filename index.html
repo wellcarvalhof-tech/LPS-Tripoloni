@@ -25773,8 +25773,25 @@
     /* Com um cenário aberto, o orçamento editado é o DELE: gravar na obra aqui jogaria o
      * orçamento do cenário por cima do da obra sem ninguém pedir. */
     if(ACTIVE_CENARIO){
-      try{ await saveIntoActiveCenario(); ORC_DIRTY=false; }
-      catch(e){ alert('Falha ao salvar no cenário: '+((e&&e.message)||e)); }
+      /* Foi assim que Pitanga e Sorriso ficaram sem orçamento: importado e salvo com um
+       * cenário aberto, ele foi para o cenário — e a obra, o painel gerencial e os outros
+       * cenários continuaram sem nenhum. Quando a obra não tem orçamento próprio, pergunta. */
+      var NLo=String.fromCharCode(10);
+      var obraSemOrc=!ORCS.length&&ORC&&ORC.itens&&ORC.itens.length;
+      var tambemObra=obraSemOrc&&confirm('O cenário "'+ACTIVE_CENARIO.nome+'" está aberto no editor, então este orçamento é salvo nele.'+NLo+NLo+
+        'A obra ainda NÃO tem orçamento próprio: fora deste cenário (na tela da obra, nos outros cenários, na AVA e no painel gerencial) ela continua sem nenhum.'+NLo+NLo+
+        'OK = salvar no cenário e também como orçamento da obra'+NLo+'Cancelar = salvar só no cenário');
+      try{
+        await saveIntoActiveCenario(); ORC_DIRTY=false;
+        if(tambemObra){
+          var vObra={id:orcNovoId(),nome:((ORC.cfg&&ORC.cfg.arquivo)||'Orçamento'),cenarioId:'',criadoEm:new Date().toISOString(),
+                     orc:JSON.parse(JSON.stringify(ORC))};
+          await sbUpdateObra(selectedObra.id,{orcamento:{v:2,versoes:[vObra],ativo:vObra.id}});
+          ORCS=[vObra]; ORC_ATIVO=vObra.id;
+          toast('Orçamento salvo no cenário "'+ACTIVE_CENARIO.nome+'" e como orçamento da obra.');
+        }
+      }
+      catch(e){ alert('Falha ao salvar: '+((e&&e.message)||e)); }
       return;
     }
     try{
@@ -27519,7 +27536,7 @@
   /** Série acumulada da AVA. Devolve tudo em fração do BAC (0..1) + os valores em R$. */
   function avaCalcular(){
     var O=orcAtual();
-    if(!orcTem())return null;
+    if(!(O&&O.itens&&O.itens.length))return null;   // o em uso: vendo um cenário, o dele
     var meses=avaMeses(), N=meses.length;
     if(!N)return null;
     var arv=orcArvore(), atvs=orcAtividades(arv);
@@ -27933,7 +27950,8 @@
     return {custo:custo,venda:venda,sem:sem,receitaPropria:orcRecTem()};
   }
   function fifiDados(){
-    if(!orcTem())return null;
+    var O0=orcAtual();
+    if(!(O0&&O0.itens&&O0.itens.length))return null;   // o em uso: vendo um cenário, o dele
     var wq=weeklyQtyBySvc(), tw=wq.tw;
     if(!tw)return null;
     var V=fifiValorPorServico(), O=orcAtual();
@@ -36970,7 +36988,13 @@
       /* Físico-financeiro: a mesma conta da aba da AVA da obra (fifiDados) — custo e receita,
        * previsto pelo cronograma e realizado pelo apontado, mês a mês. Guarda só as séries. */
       try{
-        r.fifiTemOrc=orcTem();
+        var Ouso=orcAtual();
+        r.fifiTemOrc=!!(Ouso&&Ouso.itens&&Ouso.itens.length);
+        /* Sem orçamento em uso, diz se ele está guardado em algum cenário — é o caso de quem
+         * importou com um cenário aberto no editor. */
+        r.orcSoEmCen=r.fifiTemOrc?[]:CENARIOS.filter(function(c){
+          var o=c.snap&&c.snap.orcamento; return !!(o&&o.itens&&o.itens.length);
+        }).map(function(c){ return c.nome; });
         var FD=r.fifiTemOrc?fifiDados():null;
         if(FD&&FD.N){
           var c2=function(a){ return a.map(function(v){ return Math.round((+v||0)*100)/100; }); };
@@ -39385,7 +39409,10 @@
       (GER.modo==='junto'?' No consolidado as obras são somadas em R$, mês a mês; em % a base é o total somado.':'')+'</div></div>';
     var semOrc=rs.filter(function(r){ return !r.fifi; });
     var nota=semOrc.length?('<div class="note" style="margin:0 0 10px;color:var(--warn)">Sem físico-financeiro: '+semOrc.map(function(r){
-      return escAttr(r.nome)+' ('+(r.fifiErro?('erro: '+escAttr(r.fifiErro)):(r.fifiTemOrc?'sem cronograma para distribuir':'sem orçamento importado'))+')'; }).join(', ')+'.</div>'):'';
+      var motivo=r.fifiErro?('erro: '+escAttr(r.fifiErro)):(r.fifiTemOrc?'sem cronograma para distribuir':
+        ((r.orcSoEmCen&&r.orcSoEmCen.length)?('a obra não tem orçamento próprio — ele está só no'+(r.orcSoEmCen.length>1?'s cenários ':' cenário ')+
+          r.orcSoEmCen.map(function(n){ return '“'+escAttr(n)+'”'; }).join(', ')+'; para ver, escolha '+(r.orcSoEmCen.length>1?'um deles':'esse cenário')+' em “Cenário, lotes e histograma de cada obra”'):'sem orçamento importado'));
+      return '<b>'+escAttr(r.nome)+'</b> ('+motivo+')'; }).join('; ')+'.</div>'):'';
     if(GER.modo==='junto'){
       var F=gerFifiSoma(rs);
       if(!F)return ctl+nota+'<div class="card"><div class="note">Nenhuma obra selecionada tem orçamento e cronograma para o físico-financeiro.</div></div>';
