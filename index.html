@@ -39922,7 +39922,7 @@
   /* ---------- Acessos (só o desenvolvedor) ----------
    * Uma tela com todos os acessos: quem abre o painel gerencial (painel_acessos) e o que ele
    * mostra (painel_config), e quem tem acesso a cada obra (obra_membros e convites). */
-  var ACADM={aba:'usuarios',vista:'pessoa',busca:'',acessos:[],membros:[],convites:[],usuarios:[],semRpc:false,rasc:null,erro:'',erroObras:'',carregando:false,myUid:null};
+  var ACADM={aba:'usuarios',vista:'pessoa',busca:'',acessos:[],membros:[],convites:[],usuarios:[],semRpc:false,erroRpc:'',presenca:[],rasc:null,erro:'',erroObras:'',carregando:false,myUid:null};
   async function acAdmAbrir(){
     if(!IS_APP_ADMIN){ alert('Só o desenvolvedor gerencia os acessos.'); return; }
     document.getElementById('acessosAdm').classList.add('show');
@@ -39969,8 +39969,17 @@
     try{
       var us=await SB.rpc('admin_listar_usuarios');
       if(us.error)throw us.error;
-      ACADM.usuarios=us.data||[]; ACADM.semRpc=false;
-    }catch(e){ ACADM.usuarios=[]; ACADM.semRpc=true; }
+      ACADM.usuarios=us.data||[]; ACADM.semRpc=false; ACADM.erroRpc='';
+    }catch(e){
+      ACADM.usuarios=[]; ACADM.semRpc=true;
+      var mr=String((e&&e.message)||e);
+      ACADM.erroRpc=/admin_listar_usuarios|could not find|does not exist|schema cache|PGRST202/i.test(mr)?'':mr;
+    }
+    // quem já abriu o sistema (migração 22): completa a lista e dá o último acesso
+    try{
+      var pr=await sbTudo(function(){ return SB.from('presenca').select('user_id,email,visto_em').order('user_id',{ascending:true}); });
+      ACADM.presenca=(!pr.error&&pr.data)||[];
+    }catch(e){ ACADM.presenca=[]; }
     ACADM.carregando=false; acAdmRender();
   }
   function acAdmObraNome(id){ var o=(window._OBRAS||[]).filter(function(x){ return x.id===id; })[0]; return o?(o.nome||'(sem nome)'):'(obra apagada ou sem acesso)'; }
@@ -40080,6 +40089,11 @@
   function acAdmPessoas(){
     var P={}, poe=function(em){ em=String(em||'').trim().toLowerCase(); if(!em)return null; return P[em]||(P[em]={email:em,conta:null,obras:[],convites:[],painel:null}); };
     ACADM.usuarios.forEach(function(u){ var p=poe(u.email); if(p)p.conta=u; });
+    ACADM.presenca.forEach(function(x){
+      var p=poe(x.email); if(!p)return;
+      if(!p.conta)p.conta={id:x.user_id,email:p.email,criado_em:null,ultimo_acesso:x.visto_em,admin:false,deduzida:true};
+      else if(p.conta.deduzida&&!p.conta.ultimo_acesso)p.conta.ultimo_acesso=x.visto_em;
+    });
     ACADM.membros.forEach(function(m){ var p=poe(m.email); if(p){ p.obras.push(m); if(!p.conta&&ACADM.semRpc)p.conta={id:m.user_id,email:p.email,criado_em:null,ultimo_acesso:null,admin:false,deduzida:true}; } });
     ACADM.convites.forEach(function(c){ var p=poe(c.email); if(p)p.convites.push(c); });
     ACADM.acessos.forEach(function(a){ var p=poe(a.email); if(p)p.painel=a; });
@@ -40096,7 +40110,7 @@
     var linhas=L.map(function(p){
       var obrasTxt=p.obras.map(function(m){ return acAdmObraNome(m.obra_id)+' ('+(PAPEL_LABEL[m.papel]||m.papel)+')'; })
         .concat(p.convites.map(function(c){ return acAdmObraNome(c.obra_id)+' (convite, '+(PAPEL_LABEL[c.papel]||c.papel)+')'; }));
-      var conta=p.conta?(p.conta.deduzida?'<span class="note" style="margin:0">tem conta</span>':
+      var conta=p.conta?(p.conta.deduzida?('<span class="note" style="margin:0">tem conta</span>'+(p.conta.ultimo_acesso?('<div class="note" style="margin:0;font-size:10.5px">visto em '+dt(p.conta.ultimo_acesso)+'</div>'):'')):
           ('<span style="font-size:12px">desde '+dt(p.conta.criado_em)+'</span><div class="note" style="margin:0;font-size:10.5px">último acesso '+dt(p.conta.ultimo_acesso)+'</div>'))
         :'<span class="pill warn">sem conta ainda</span>';
       var painel=semPainel?'<span class="note" style="margin:0">rode o sql/49</span>':
@@ -40109,7 +40123,11 @@
         '<td style="white-space:nowrap"><button class="btn" data-acdar="'+escAttr(p.email)+'" style="padding:3px 9px;font-size:11.5px">Dar acesso a obras…</button> '+
           '<button class="btn" data-acverpessoa="'+escAttr(p.email)+'" style="padding:3px 9px;font-size:11.5px" title="Ver e editar os acessos desta pessoa">Acessos</button></td></tr>';
     }).join('');
-    return (ACADM.semRpc?'<div class="banner" style="border-color:var(--warn);margin-bottom:12px"><div style="font-size:12.5px">A lista mostra só quem já tem obra, convite ou painel. Para ver <b>todas as contas</b> da plataforma (inclusive quem ainda não tem acesso a nada), rode a migração <b>sql/50_lista_usuarios_admin.sql</b> no SQL Editor do Supabase e clique em Recarregar.</div></div>':'')+
+    return (ACADM.semRpc?'<div class="banner" style="border-color:var(--warn);margin-bottom:12px"><div style="font-size:12.5px">'+
+        (ACADM.erroRpc
+          ?('A lista completa de contas deu erro no banco: <b>'+escAttr(ACADM.erroRpc)+'</b>. Por enquanto aparece quem tem obra, convite, painel ou já abriu o sistema.')
+          :('A lista mostra quem tem obra, convite, painel ou já abriu o sistema. Para ver <b>todas as contas</b> da plataforma (inclusive quem nunca entrou), rode a migração <b>sql/50_lista_usuarios_admin.sql</b> no SQL Editor do Supabase e clique em Recarregar.'))+
+        '</div></div>':'')+
       '<div class="card" style="margin-bottom:12px"><div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">'+
         '<input class="inp" id="acBusca" placeholder="Buscar e-mail ou obra" value="'+escAttr(ACADM.busca)+'" style="max-width:280px">'+
         '<span class="note" style="margin:0 0 0 auto">'+L.length+' pessoa(s) · '+L.filter(function(p){ return p.conta; }).length+' com conta · '+L.filter(function(p){ return p.painel&&p.painel.ativo; }).length+' com painel</span></div></div>'+
