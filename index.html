@@ -36896,11 +36896,12 @@
     document.getElementById('gerencial').classList.add('show');
     PRES_TELA='Painel gerencial';
     gerLeLocal();
+    var cfgA=gerCfg();
     if(gerDir()){
-      var esc=gerCfg().esc;
-      if(esc&&typeof esc==='object'&&Object.keys(esc).length){ painelEscAplica(esc); GER.sel=null; }
-      else gerVisaoInicial();
-    }else gerVisaoInicial();
+      var esc=cfgA.esc;
+      if(esc&&typeof esc==='object'&&Object.keys(esc).length){ painelEscAplica(esc); GER.sel=null; if(cfgA.ini)gerVisaoInicial(cfgA.ini); }
+      else gerVisaoInicial(cfgA.ini);
+    }else gerVisaoInicial(cfgA.ini);
     gerRender();
     ginvCarrega(false).then(function(){ if(GER.aba==='hist')gerRender(); });
     await gerCarrega(false);
@@ -36910,12 +36911,24 @@
   /** Como o painel abre: histograma consolidado (tudo junto), todos os recursos, mensal (média),
    *  todas as obras, legendas ligadas e o ano de referência. Cenários, lotes e inventário seguem
    *  como estavam. */
-  function gerVisaoInicial(){
-    GER.aba=(!gerDir()||gerOpc('aba.hist'))?'hist':GER.aba;
-    GER.modo='junto'; GER.hist='todos'; GER.semLeg=false;
-    GER.hf={classe:'todas',funcao:'',grupo:'',equip:'',parte:'todos',per:'mesmedia',ano:''};
-    GER.anos=[gerAnoInicial()];
-    GER.sel=gerObras().map(function(o){ return o.id; });
+  var GER_INI_DEF={aba:'hist',modo:'junto',hist:'todos',per:'mesmedia',anos:'auto',legendas:true};
+  function gerIniDe(ini){ var o=Object.assign({},GER_INI_DEF,(ini&&typeof ini==='object')?ini:{}); if(!Array.isArray(o.anos)&&o.anos!=='todos')o.anos='auto'; return o; }
+  /** Os anos que a visão inicial marca: 'auto' = ano de referência; 'todos' = nenhum filtro. */
+  function gerIniAnos(a){ return a==='todos'?[]:(Array.isArray(a)?a.map(String):[gerAnoInicial()]); }
+  /** Abre o painel na visão inicial escolhida em Acessos → Painel gerencial (painel_config.ini),
+   *  ou na padrão. No modo diretoria, os filtros do histograma que o desenvolvedor gravou
+   *  (grupo, função…) ficam; para ele, abrem limpos. Cenários, lotes e inventário não mudam. */
+  function gerVisaoInicial(ini){
+    var I=gerIniDe(ini), dir=gerDir();
+    var abas=['ind','curva','hist','tc','prod','psem','fifi'].filter(function(a){ return !dir||gerOpc('aba.'+a); });
+    GER.aba=abas.indexOf(I.aba)>=0?I.aba:(abas[0]||GER.aba);
+    GER.modo=I.modo==='obra'?'obra':'junto';
+    GER.hist=['mo','eq','todos'].indexOf(I.hist)>=0?I.hist:'todos';
+    GER.semLeg=!I.legendas;
+    var per=['semana','mes','mesmedia'].indexOf(I.per)>=0?I.per:'mesmedia';
+    GER.hf=dir?Object.assign({},GER.hf,{per:per,ano:''}):{classe:'todas',funcao:'',grupo:'',equip:'',parte:'todos',per:per,ano:''};
+    GER.anos=gerIniAnos(I.anos);
+    if(!dir||!gerCfg().esc)GER.sel=gerObras().map(function(o){ return o.id; });
   }
   /** O que o painel guarda no navegador (aba, modo, opções). */
   function gerLeLocal(){
@@ -40032,10 +40045,30 @@
       '<div class="note" style="margin-top:6px">Filtro desligado = a pessoa vê o painel com o filtro como você deixou (abaixo), sem poder mudar. As Sugestões, o pré-cadastro, o histograma externo e o quadro do inventário nunca aparecem para ela.</div></div>';
     var abaNome={ind:'Indicadores',curva:'Curva S',hist:'Histograma',tc:'Tempo-Caminho',prod:'Produção',psem:'Produtividade',fifi:'Físico-Financeiro',sug:'Sugestões'};
     if(!GER.lidoLocal)gerLeLocal();
-    var vis='<div class="card" style="margin-bottom:12px"><div class="eyebrow" style="margin-bottom:6px">Visão inicial</div>'+
-      '<div class="note" style="margin:0">Ao salvar, o painel dela passa a abrir como o seu está agora: <b>'+escAttr(abaNome[GER.aba]||GER.aba)+'</b>, <b>'+(GER.modo==='junto'?'Tudo junto':'Por obra')+'</b>, '+
-        'histograma '+(GER.hf.per==='semana'?'semanal':(GER.hf.per==='mesmedia'?'mensal (média)':'mensal (pico)'))+', anos '+escAttr((GER.anos&&GER.anos.length)?GER.anos.join(', '):'todos')+
-        ', e o cenário e os lotes que você escolheu para cada obra. Para mudar, ajuste o seu painel e salve de novo.</div></div>';
+    var I=R.ini=gerIniDe(R.ini);
+    var selI=function(k,rot,ops){ return '<label style="font-size:12.5px;display:flex;flex-direction:column;gap:3px"><span style="font-weight:600">'+rot+'</span><select class="esel" data-acpini="'+k+'" style="min-width:150px">'+
+      ops.map(function(o){ return '<option value="'+o[0]+'"'+(String(I[k])===o[0]?' selected':'')+'>'+escAttr(o[1])+'</option>'; }).join('')+'</select></label>'; };
+    var abasLib=['ind','curva','hist','tc','prod','psem','fifi'].filter(function(a){ return R.opc['aba.'+a]; });
+    if(abasLib.length&&abasLib.indexOf(I.aba)<0)I.aba=abasLib[0];
+    var anoAuto=gerAnoInicial(), anoBase=new Date().getFullYear(), anosLista=[];
+    for(var ya=anoBase-2;ya<=anoBase+4;ya++)anosLista.push(String(ya));
+    var anosModo=Array.isArray(I.anos)?'lista':I.anos;
+    var vis='<div class="card" style="margin-bottom:12px"><div class="eyebrow" style="margin-bottom:8px">Visão inicial — como o painel abre</div>'+
+      '<div style="display:flex;gap:16px;flex-wrap:wrap;align-items:flex-end">'+
+        selI('aba','Aba',abasLib.map(function(a){ return [a,abaNome[a]]; }))+
+        selI('modo','Obras',[['junto','Tudo junto'],['obra','Por obra']])+
+        selI('hist','Histograma — recursos',[['todos','Tudo'],['mo','Mão de obra'],['eq','Equipamentos']])+
+        selI('per','Histograma — período',[['mesmedia','Mensal (média)'],['mes','Mensal (pico)'],['semana','Semanal']])+
+        '<label style="font-size:12.5px;display:flex;gap:6px;align-items:center;padding-bottom:6px"><input type="checkbox" data-acpini="legendas"'+(I.legendas?' checked':'')+'> Legendas ligadas</label>'+
+      '</div>'+
+      '<div style="margin-top:12px;font-size:12.5px"><span style="font-weight:600;margin-right:10px">Anos</span>'+
+        '<label style="margin-right:12px"><input type="radio" name="acpAnosM" value="auto"'+(anosModo==='auto'?' checked':'')+'> Ano de referência (hoje: '+anoAuto+') <span class="note" style="margin:0">— o ano corrente; em dezembro, o seguinte</span></label>'+
+        '<label style="margin-right:12px"><input type="radio" name="acpAnosM" value="todos"'+(anosModo==='todos'?' checked':'')+'> Todos</label>'+
+        '<label><input type="radio" name="acpAnosM" value="lista"'+(anosModo==='lista'?' checked':'')+'> Escolher:</label>'+
+        '<span style="display:inline-flex;gap:6px;flex-wrap:wrap;margin-left:8px;vertical-align:middle">'+anosLista.map(function(y){
+          var on=anosModo==='lista'&&I.anos.indexOf(y)>=0;
+          return '<label class="lotchip" style="cursor:pointer'+(anosModo==='lista'?'':';opacity:.5')+'"><input type="checkbox" data-acpiniano="'+y+'"'+(on?' checked':'')+(anosModo==='lista'?'':' disabled')+'> '+y+'</label>'; }).join('')+'</span></div>'+
+      '<div class="note" style="margin:10px 0 0">Vale para a diretoria e para você, toda vez que o painel abre. O cenário, os lotes e os filtros de grupo/função que a diretoria vê são os do seu painel na hora de salvar.</div></div>';
     var bts='<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:30px">'+
       '<button class="btn primary" id="acpSalva">Salvar configuração do painel</button>'+
       '<button class="btn" id="acpVer" title="Abre o painel com estas opções, como a diretoria vai ver (antes de salvar)">👁 Ver como a diretoria</button></div>';
@@ -40250,10 +40283,28 @@
         var id=cb.getAttribute('data-acpobra'); R.obras=R.obras.filter(function(x){ return x!==id; }); if(cb.checked)R.obras.push(id); acAdmRender();
       });
     });
-    el.querySelectorAll('[data-acpopc]').forEach(function(cb){ cb.addEventListener('change',function(){ R.opc[cb.getAttribute('data-acpopc')]=cb.checked; }); });
+    el.querySelectorAll('[data-acpopc]').forEach(function(cb){ cb.addEventListener('change',function(){ R.opc[cb.getAttribute('data-acpopc')]=cb.checked; if(/^aba\./.test(cb.getAttribute('data-acpopc')))acAdmRender(); }); });
+    el.querySelectorAll('[data-acpini]').forEach(function(c){
+      c.addEventListener('change',function(){ var k=c.getAttribute('data-acpini'); R.ini=gerIniDe(R.ini); R.ini[k]=c.type==='checkbox'?c.checked:c.value; });
+    });
+    el.querySelectorAll('input[name="acpAnosM"]').forEach(function(rd){
+      rd.addEventListener('change',function(){
+        R.ini=gerIniDe(R.ini);
+        R.ini.anos=rd.value==='lista'?(Array.isArray(R.ini.anos)&&R.ini.anos.length?R.ini.anos:[gerAnoInicial()]):rd.value;
+        acAdmRender();
+      });
+    });
+    el.querySelectorAll('[data-acpiniano]').forEach(function(cb){
+      cb.addEventListener('change',function(){
+        var y=cb.getAttribute('data-acpiniano'); R.ini=gerIniDe(R.ini);
+        var l=(Array.isArray(R.ini.anos)?R.ini.anos:[]).filter(function(x){ return x!==y; }); if(cb.checked)l.push(y);
+        R.ini.anos=l.sort();
+      });
+    });
     var sv=el.querySelector('#acpSalva');
     if(sv)sv.addEventListener('click',async function(){
-      var cfg=acAdmRascDe(R); cfg.esc=painelEscCaptura();
+      var cfg=acAdmRascDe(R); cfg.esc=painelEscCaptura(); cfg.ini=gerIniDe(R.ini);
+      if(Array.isArray(cfg.ini.anos)&&!cfg.ini.anos.length){ alert('Marque pelo menos um ano, ou escolha "Todos".'); return; }
       var ids=(window._OBRAS||[]).map(function(o){ return o.id; }); cfg.obras=cfg.obras.filter(function(id){ return ids.indexOf(id)>=0; });
       try{
         await sbRequireSession();
@@ -40263,7 +40314,7 @@
       }catch(e){ alert('Falha ao salvar: '+((e&&e.message)||e)); }
     });
     var ver=el.querySelector('#acpVer');
-    if(ver)ver.addEventListener('click',function(){ var cfg=acAdmRascDe(R); cfg.esc=painelEscCaptura(); painelSimEntra(cfg); });
+    if(ver)ver.addEventListener('click',function(){ var cfg=acAdmRascDe(R); cfg.esc=painelEscCaptura(); cfg.ini=gerIniDe(R.ini); painelSimEntra(cfg); });
     // obras: perfil e remoção
     el.querySelectorAll('[data-acmpapel]').forEach(function(s2){
       s2.addEventListener('change',async function(){
