@@ -41,14 +41,15 @@ select c.id, c.obra_id, c.ajustes_manuais, c.congelado_em, c.created_at
   from public.cenarios c
  where jsonb_typeof(c.ajustes_manuais)='object'
    and (c.ajustes_manuais ? 'ovr' or c.ajustes_manuais ? 'servicos')
-   and not (c.ajustes_manuais ? 'equipeMacro');
+   -- sem o campo, ou com ele vazio (null) — que uma rodada anterior desta migração deixou
+   and coalesce(jsonb_typeof(c.ajustes_manuais->'equipeMacro'),'') <> 'object';
 
 -- 1. Cópia de segurança -------------------------------------------------------------
 create table if not exists public.bkp_cenarios_47 (
   id uuid, obra_id uuid, ajustes_manuais jsonb, copiado_em timestamptz default now());
 alter table public.bkp_cenarios_47 enable row level security;
-insert into public.bkp_cenarios_47(id, obra_id, ajustes_manuais)
-select v.id, v.obra_id, v.ajustes_manuais from _alvo47 v
+insert into public.bkp_cenarios_47(id, obra_id, ajustes_manuais, copiado_em)
+select v.id, v.obra_id, v.ajustes_manuais, now() from _alvo47 v
  where not exists (select 1 from public.bkp_cenarios_47 b where b.id=v.id);
 
 -- 2. Só o pedaço da auditoria que interessa, lido UMA vez ----------------------------
@@ -99,7 +100,8 @@ select v.id, v.obra_id,
          case when coalesce(v.ajustes_manuais->>'salvoEm','') ~ '^\d{4}-\d{2}-\d{2}'
               then (v.ajustes_manuais->>'salvoEm')::timestamptz end,
          (select max(a.em) from _aud47 a
-           where a.tabela='cenarios' and a.registro_id=v.id and a.salvou_cenario),
+           where a.tabela='cenarios' and a.registro_id=v.id and a.salvou_cenario
+             and a.em < coalesce((select min(b.copiado_em) from public.bkp_cenarios_47 b), now())),
          v.congelado_em, v.created_at) as t
   from _alvo47 v;
 
@@ -107,10 +109,12 @@ select v.id, v.obra_id,
 update public.cenarios c set ajustes_manuais =
   c.ajustes_manuais
   -- equipes de macro-grupo / macrofluxo / compartilhadas da obra em T
-  || jsonb_build_object('equipeMacro', coalesce(
-       pg_temp.estado_em('obras', k.obra_id, k.t,
-         (select jsonb_build_object('equipe_macro', o.equipe_macro) from public.obras o where o.id=k.obra_id))->'equipe_macro',
-       '{}'::jsonb))
+  -- (obra sem nenhuma equipe de grupo naquela data = {} — nunca null, que faria o cenário ler a obra de hoje)
+  || jsonb_build_object('equipeMacro', (
+       select case when jsonb_typeof(m.v)='object' then m.v else '{}'::jsonb end
+         from (select pg_temp.estado_em('obras', k.obra_id, k.t,
+                 (select jsonb_build_object('equipe_macro', o.equipe_macro) from public.obras o where o.id=k.obra_id))
+               ->'equipe_macro' as v) m))
   -- itens de apoio administrativo que existiam em T, com a configuração de T
   || jsonb_build_object('apoio', coalesce((
        select jsonb_agg(jsonb_build_object(
@@ -145,7 +149,9 @@ where k.id=c.id;
 
 -- 6. Conferência ---------------------------------------------------------------------
 select c.nome, k.t as estado_de,
-       (select count(*) from jsonb_object_keys(c.ajustes_manuais->'equipeMacro')) as equipes_de_grupo,
-       jsonb_array_length(c.ajustes_manuais->'apoio') as itens_apoio
+       case when jsonb_typeof(c.ajustes_manuais->'equipeMacro')='object'
+            then (select count(*) from jsonb_object_keys(c.ajustes_manuais->'equipeMacro')) end as equipes_de_grupo,
+       case when jsonb_typeof(c.ajustes_manuais->'apoio')='array'
+            then jsonb_array_length(c.ajustes_manuais->'apoio') end as itens_apoio
   from public.cenarios c join _cen47 k on k.id=c.id
  order by c.obra_id, k.t;
