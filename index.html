@@ -38006,7 +38006,7 @@
     el.querySelectorAll('[data-gertc]').forEach(function(svg){ var r=GER.cache[svg.getAttribute('data-gertc')]; if(r&&r.tc)gerTcSVG(svg,r); });
     var tj=el.querySelector('[data-gertcjunto]');
     if(tj)gerGanttSVG(tj,rs);
-    el.querySelectorAll('[data-gerfifi]').forEach(function(svg){ var r=GER.cache[svg.getAttribute('data-gerfifi')]; if(r&&r.fifi)gerFifiDraw(svg,r.fifi); });
+    el.querySelectorAll('[data-gerfifi]').forEach(function(svg){ var r=GER.cache[svg.getAttribute('data-gerfifi')]; if(r&&r.fifi)gerFifiDraw(svg,gerFifiAno(r.fifi)); });
     var fj=el.querySelector('[data-gerfifijunto]');
     if(fj){ var FJ=gerFifiSoma(rs); if(FJ)gerFifiDraw(fj,FJ); }
   }
@@ -39742,15 +39742,26 @@
 
   /* ---------- Físico-financeiro ---------- */
   function gerFifiAcum(a){ var out=[],t=0; a.forEach(function(v){ t+=v; out.push(t); }); return out; }
+  /** O físico-financeiro só dos anos marcados: os meses fora saem, os totais (base do %) passam
+   *  a ser os do período e os acumulados começam do zero no primeiro mês — o avanço do período
+   *  vai de 0 a 100%. Sem ano marcado, a obra inteira. */
+  function gerFifiAno(f){
+    if(!f||!gerAnosEf().length)return f;
+    var ix=gerIdxAnos(f.meses), q={}; for(var c in f)q[c]=f[c];
+    ['meses','bCustoP','bCustoR','bRecP','bRecR'].forEach(function(k){ q[k]=gerPega(f[k]||[],ix); });
+    var soma=function(a){ var t=0; a.forEach(function(v){ t+=v||0; }); return t; };
+    q.totCusto=soma(q.bCustoP); q.totVenda=soma(q.bRecP); q.semCusto=0; q.semVenda=0; q.recorte=true;
+    return q;
+  }
   /** Soma as obras mês a mês, em R$ — o consolidado do físico-financeiro é dinheiro, não %. */
   function gerFifiSoma(rs){
-    var com=rs.filter(function(r){ return r.fifi; }); if(!com.length)return null;
-    var set={}; com.forEach(function(r){ r.fifi.meses.forEach(function(m){ set[m]=1; }); });
+    var com=rs.filter(function(r){ return r.fifi&&gerFifiAno(r.fifi).meses.length; }); if(!com.length)return null;
+    var set={}; com.forEach(function(r){ gerFifiAno(r.fifi).meses.forEach(function(m){ set[m]=1; }); });
     var meses=Object.keys(set).sort(), idx={}; meses.forEach(function(m,i){ idx[m]=i; });
     var z=function(){ return meses.map(function(){ return 0; }); };
     var F={meses:meses,bCustoP:z(),bCustoR:z(),bRecP:z(),bRecR:z(),totCusto:0,totVenda:0,semCusto:0,semVenda:0,obras:com.length};
     com.forEach(function(r){
-      var f=r.fifi;
+      var f=gerFifiAno(r.fifi);
       f.meses.forEach(function(m,i){ var k=idx[m];
         F.bCustoP[k]+=f.bCustoP[i]||0; F.bCustoR[k]+=f.bCustoR[i]||0; F.bRecP[k]+=f.bRecP[i]||0; F.bRecR[k]+=f.bRecR[i]||0; });
       F.totCusto+=f.totCusto||0; F.totVenda+=f.totVenda||0; F.semCusto+=f.semCusto||0; F.semVenda+=f.semVenda||0;
@@ -39772,12 +39783,8 @@
       bCustoP:conv(F.bCustoP,baseC), bCustoR:conv(F.bCustoR,baseC), bRecP:conv(F.bRecP,baseR), bRecR:conv(F.bRecR,baseR),
       lCustoP:conv(gerFifiAcum(F.bCustoP),baseC), lCustoR:conv(gerFifiAcum(F.bCustoR),baseC),
       lRecP:conv(gerFifiAcum(F.bRecP),baseR), lRecR:conv(gerFifiAcum(F.bRecR),baseR)};
-    var ixA=gerIdxAnos(F.meses), mesesV=F.meses;
-    if(gerAnosEf().length){
-      if(!ixA.length){ svg.outerHTML='<div class="note">Nada previsto em '+escAttr(gerAnosTxt())+'.</div>'; return; }
-      for(var kd in dados)dados[kd]=gerPega(dados[kd],ixA);
-      mesesV=gerPega(F.meses,ixA);
-    }
+    if(!F.meses.length){ svg.outerHTML='<div class="note">Nada previsto em '+escAttr(gerAnosTxt())+'.</div>'; return; }
+    var mesesV=F.meses;
     var linhas=[], barras=[];
     FIFI_SERIES.forEach(function(c){
       if(!vis[c.id])return;
@@ -39817,7 +39824,8 @@
       '<button class="subtab'+(GER.ffPct?' active':'')+'" data-gerffunid="pct">%</button>'):'')+'</div>'+(gerOpc('f.fifiSeries')?chips:'')+
       '<div class="note" style="margin-top:6px">A mesma curva de <b>AVA → Físico-Financeiro</b> de cada obra: barra = o que entra no mês, linha = acumulado; '+
       'custo e receita, previsto pelo cronograma considerado e realizado pelo apontado da Produção Diária. Acumulado no eixo da esquerda, mês no da direita.'+
-      (GER.modo==='junto'?' No consolidado as obras são somadas em R$, mês a mês; em % a base é o total somado.':'')+'</div></div>';
+      (GER.modo==='junto'?' No consolidado as obras são somadas em R$, mês a mês; em % a base é o total somado.':'')+
+      (gerAnosEf().length?(' <b>Só '+escAttr(gerAnosTxt())+'</b>: totais, margens e % são do período, e os acumulados começam do zero no primeiro mês — o avanço vai de 0 a 100% dentro do período.'):'')+'</div></div>';
     var semOrc=rs.filter(function(r){ return !r.fifi; });
     var nota=semOrc.length?('<div class="note" style="margin:0 0 10px;color:var(--warn)">Sem físico-financeiro: '+semOrc.map(function(r){
       var motivo=r.fifiErro?('erro: '+escAttr(r.fifiErro)):(r.fifiTemOrc?'sem cronograma para distribuir':
@@ -39828,10 +39836,10 @@
       var F=gerFifiSoma(rs);
       if(!F)return ctl+nota+'<div class="card"><div class="note">Nenhuma obra selecionada tem orçamento e cronograma para o físico-financeiro.</div></div>';
       var rsOk=gerOpc('i.rs');
-      var linhas=rs.filter(function(r){ return r.fifi; }).map(function(r){
-        var N=gerFifiNum(r.fifi);
+      var linhas=rs.filter(function(r){ return r.fifi&&gerFifiAno(r.fifi).meses.length; }).map(function(r){
+        var ff=gerFifiAno(r.fifi), N=gerFifiNum(ff);
         return '<tr><td><span class="dot" style="display:inline-block;width:9px;height:9px;border-radius:50%;background:'+gerCor(r.id)+';margin-right:6px"></span>'+escAttr(r.nome)+'</td>'+
-          (rsOk?('<td class="r mono">'+gerMoeda(r.fifi.totCusto)+'</td><td class="r mono">'+gerMoeda(r.fifi.totVenda)+'</td>'):'')+
+          (rsOk?('<td class="r mono">'+gerMoeda(ff.totCusto)+'</td><td class="r mono">'+gerMoeda(ff.totVenda)+'</td>'):'')+
           '<td class="r mono">'+(N.margem==null?'—':fmtDec(N.margem,0)+'%')+'</td>'+
           (rsOk?('<td class="r mono">'+gerMoeda(N.realC)+'</td><td class="r mono">'+gerMoeda(N.realR)+'</td>'):'')+
           '<td class="r mono">'+(N.pctReal==null?'—':fmtDec(N.pctReal,0)+'%')+'</td>'+
@@ -39844,7 +39852,7 @@
         (rsOk?'<th class="r">Custo realizado</th><th class="r">Receita realizada</th>':'')+'<th class="r">% da receita</th><th class="r">Margem realizada</th></tr></thead><tbody>'+linhas+'</tbody></table></div></div>';
     }
     var cards=rs.filter(function(r){ return r.fifi; }).map(function(r){
-      return '<div class="card">'+gerCardTit(r,gerCenNota(r))+gerFifiResumo(r.fifi)+
+      return '<div class="card">'+gerCardTit(r,gerCenNota(r))+(gerFifiAno(r.fifi).meses.length?gerFifiResumo(gerFifiAno(r.fifi)):'')+
         '<svg class="chart" data-gerfifi="'+escAttr(r.id)+'" style="width:100%;height:auto"></svg></div>';
     }).join('');
     return ctl+nota+(cards?('<div class="ger-grid">'+cards+'</div>'):'<div class="card"><div class="note">Nenhuma obra selecionada tem orçamento e cronograma para o físico-financeiro.</div></div>');
