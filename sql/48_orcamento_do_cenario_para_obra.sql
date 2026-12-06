@@ -3,7 +3,7 @@
 -- Com um cenário aberto no editor, "Salvar orçamento" grava no cenário (ajustes_manuais.orcamento),
 -- não na obra. Foi assim que obras com orçamento importado e salvo ficaram, para a tela da obra,
 -- a AVA e o painel gerencial, sem orçamento nenhum — ele só aparecia com aquele cenário aberto.
--- (A partir da lps-v288 o sistema pergunta, nesse caso, se o orçamento vai também para a obra.)
+-- (A partir da lps-v289 o orçamento é sempre salvo na obra, com ou sem cenário aberto.)
 --
 -- O que faz: para cada obra que NÃO tem orçamento próprio e tem orçamento guardado em algum
 -- cenário/linha de base, copia esse orçamento para a obra como a versão em uso. Havendo mais de

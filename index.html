@@ -25770,28 +25770,35 @@
   /* ---------- persistência ---------- */
   async function orcSalvar(){
     if(!selectedObra||!SB){ toast('Abra uma obra conectada pra salvar.'); return; }
-    /* Com um cenário aberto, o orçamento editado é o DELE: gravar na obra aqui jogaria o
-     * orçamento do cenário por cima do da obra sem ninguém pedir. */
+    /* O orçamento é SEMPRE da obra. Antes, com um cenário aberto no editor, ele ia só para o
+     * cenário — e a obra, a AVA, o painel gerencial e os outros cenários ficavam sem ele (foi
+     * o que aconteceu com Pitanga e Sorriso). Agora grava na obra e o cenário acompanha. */
     if(ACTIVE_CENARIO){
-      /* Foi assim que Pitanga e Sorriso ficaram sem orçamento: importado e salvo com um
-       * cenário aberto, ele foi para o cenário — e a obra, o painel gerencial e os outros
-       * cenários continuaram sem nenhum. Quando a obra não tem orçamento próprio, pergunta. */
-      var NLo=String.fromCharCode(10);
-      var obraSemOrc=!ORCS.length&&ORC&&ORC.itens&&ORC.itens.length;
-      var tambemObra=obraSemOrc&&confirm('O cenário "'+ACTIVE_CENARIO.nome+'" está aberto no editor, então este orçamento é salvo nele.'+NLo+NLo+
-        'A obra ainda NÃO tem orçamento próprio: fora deste cenário (na tela da obra, nos outros cenários, na AVA e no painel gerencial) ela continua sem nenhum.'+NLo+NLo+
-        'OK = salvar no cenário e também como orçamento da obra'+NLo+'Cancelar = salvar só no cenário');
       try{
-        await saveIntoActiveCenario(); ORC_DIRTY=false;
-        if(tambemObra){
-          var vObra={id:orcNovoId(),nome:((ORC.cfg&&ORC.cfg.arquivo)||'Orçamento'),cenarioId:'',criadoEm:new Date().toISOString(),
-                     orc:JSON.parse(JSON.stringify(ORC))};
-          await sbUpdateObra(selectedObra.id,{orcamento:{v:2,versoes:[vObra],ativo:vObra.id}});
-          ORCS=[vObra]; ORC_ATIVO=vObra.id;
-          toast('Orçamento salvo no cenário "'+ACTIVE_CENARIO.nome+'" e como orçamento da obra.');
+        var dono=ORCS.filter(function(v){ return v.orc===ORC; })[0], onde='';
+        if(!dono&&ORC&&ORC.itens&&ORC.itens.length){
+          // o orçamento na tela veio do retrato do cenário: igual a uma versão da obra, é ela
+          var txt=JSON.stringify(ORC.itens);
+          dono=ORCS.filter(function(v){ return v.orc&&JSON.stringify(v.orc.itens)===txt; })[0];
+          if(dono){ dono.orc=ORC; }
+          else{
+            /* Diferente de tudo o que a obra tem: entra como versão nova. Obra sem orçamento
+             * passa a usá-la; obra que já tem um continua com o seu em uso, e a versão nova
+             * fica ligada a este cenário (é o orçamento que ele usa). */
+            var semNenhum=!ORCS.length;
+            dono={id:orcNovoId(),nome:((ORC.cfg&&ORC.cfg.arquivo)||'Orçamento')+(semNenhum?'':(' (cenário '+ACTIVE_CENARIO.nome+')')),
+                  cenarioId:semNenhum?'':ACTIVE_CENARIO.id,criadoEm:new Date().toISOString(),orc:ORC};
+            ORCS.push(dono);
+            if(semNenhum)ORC_ATIVO=dono.id;
+            onde=semNenhum?' como o orçamento da obra':' na obra, como uma versão ligada ao cenário — a versão em uso da obra continua a mesma';
+          }
         }
+        await sbUpdateObra(selectedObra.id,{orcamento:{v:2,versoes:ORCS,ativo:ORC_ATIVO}});
+        await saveIntoActiveCenario();   // o retrato do cenário acompanha o que está na tela
+        ORC_DIRTY=false;
+        toast('Orçamento salvo'+(onde||' na obra')+' (e no cenário "'+ACTIVE_CENARIO.nome+'").');
       }
-      catch(e){ alert('Falha ao salvar: '+((e&&e.message)||e)); }
+      catch(e){ alert('Falha ao salvar o orçamento: '+((e&&e.message)||e)); }
       return;
     }
     try{
