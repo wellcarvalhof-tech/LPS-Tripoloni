@@ -8,6 +8,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@600;700;800&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500;600&display=swap">
+<script>try{var _t=localStorage.getItem('lps-tripoloni-tema');if(_t==='light'||_t==='dark')document.documentElement.setAttribute('data-theme',_t);}catch(e){}</script>
 <style>
   :root{
     --bg:#EEF1F4; --surface:#FFFFFF; --elev:#F5F7F9; --line:#DDE3E9; --line-2:#E9EDF1;
@@ -809,6 +810,7 @@
     <button class="btn" id="gerVoltar" title="Voltar pra lista de obras">← Obras</button>
     <svg class="lpsmark" aria-hidden="true"><use href="#lpsmark"/></svg>
     <span class="brand-tag" style="border-left:0;padding-left:0"><b>LPS</b><span>Painel gerencial</span></span>
+    <button class="btn" id="themeBtn3" style="margin-left:auto" title="Alternar entre tema claro e escuro (fica guardado neste navegador)">◐ Tema</button>
   </div>
   <div class="ger-body" id="gerBody"></div>
 </section>
@@ -36570,7 +36572,7 @@
     raw:{},       // cadastro de cada obra como veio do banco: trocar o cenário recalcula sem buscar de novo
     cen:null,     // {obraId: 'ref' | 'vivo' | id do cenário}
     cenAberto:false,
-    hf:{classe:'todas',funcao:'',grupo:'',equip:'',parte:'todos',per:'semana'}};
+    hf:{classe:'todas',funcao:'',grupo:'',equip:'',parte:'todos',per:'semana',ano:''}};
   /* Qual cronograma considerar em cada obra. 'ref' = a referência da obra (linha de base ativa,
    * ou o ao vivo quando não há) — é o que o Resumo dela mostra. Fica guardado no navegador. */
   function gerCenLe(){
@@ -36580,6 +36582,15 @@
   }
   function gerCenGrava(){ try{ safeStore.setItem('lps-tripoloni-ger-cen',JSON.stringify(GER.cen||{})); }catch(e){} }
   function gerCenarioEscolha(id){ return gerCenLe()[id]||'ref'; }
+  /* Lotes considerados em cada obra: {obraId: {loteId:true}}; sem entrada = todos. É o mesmo
+   * recorte do botão Lotes da obra (só o que aparece; o cronograma continua calculado com
+   * todos), escolhido aqui sem mexer no filtro de quem está na obra. */
+  function gerLotLe(){
+    if(GER.lot)return GER.lot;
+    try{ GER.lot=JSON.parse(safeStore.getItem('lps-tripoloni-ger-lot')||'{}')||{}; }catch(e){ GER.lot={}; }
+    return GER.lot;
+  }
+  function gerLotGrava(){ try{ safeStore.setItem('lps-tripoloni-ger-lot',JSON.stringify(GER.lot||{})); }catch(e){} }
   var GER_CORES=['#2f6fd0','#e23b3b','#3c9127','#e8a33a','#8e44ad','#16a085','#d35400','#5d6d7e','#c2185b','#00838f','#7cb342','#6d4c41'];
   function gerPode(){ return !!IS_APP_ADMIN; }
   function gerObras(){ return (window._OBRAS||[]).slice(); }
@@ -36662,8 +36673,12 @@
     selectedObra={id:o.id,nome:o.nome};
     /* A obra inteira: filtro de lotes, pacote e projeção são escolhas de tela de cada um, e um
      * painel de gestão que herdasse o filtro de alguém mostraria só um pedaço sem dizer. */
-    LOT_VIEW=null; window._curvaSPacote=''; window._curvaSProjMode=null;
+    var lsel=gerLotLe()[o.id];
+    LOT_VIEW=(lsel&&typeof lsel==='object'&&Object.keys(lsel).length)?lsel:null;
+    window._curvaSPacote=''; window._curvaSProjMode=null;
     var r={id:o.id,nome:o.nome||'(sem nome)',codigo:o.codigo||'',inicio:(window._OBRA||{}).data_inicio||null,em:new Date().toISOString()};
+    r.lotInfo=LOTS.map(function(nm,li){ return {id:(window._LOTIDS||[])[li]||'',nome:nm,pac:pacoteOfLote(li)}; });
+    r.lotVer=lotViewSet()?viewLotIdxs().length:0;
     /* O cronograma considerado. Cenário escolhido entra como "visto" (CENARIO_VISTA): é o mesmo
      * caminho do botão Ver da obra, então curva, histograma e tempo-caminho saem dele. "Ao vivo"
      * desliga a linha de base só nesta cópia em memória — nada é gravado. */
@@ -36859,8 +36874,10 @@
   /** Qual cronograma de cada obra o painel considera — vale pra todas as abas. */
   function gerCenariosHTML(){
     var rs=gerSelecionadas();
+    var nLot=rs.filter(function(o){ var r=GER.cache[o.id]; return r&&r.lotVer; }).length;
     var cab='<button class="btn" data-gercenabre="1" style="padding:3px 10px;font-size:12px;margin-bottom:'+(GER.cenAberto?'8':'12')+'px">'+
-      (GER.cenAberto?'▾':'▸')+' Cenário e histograma de cada obra</button>';
+      (GER.cenAberto?'▾':'▸')+' Cenário, lotes e histograma de cada obra'+
+      (nLot?(' <b style="color:var(--warn)">· '+nLot+' obra'+(nLot>1?'s':'')+' com lotes filtrados</b>'):'')+'</button>';
     if(!GER.cenAberto)return '<div>'+cab+'</div>';
     var linhas=rs.map(function(o){
       var r=GER.cache[o.id], esc=gerCenarioEscolha(o.id);
@@ -36874,13 +36891,56 @@
         '<span class="dot" style="width:9px;height:9px;border-radius:50%;background:'+gerCor(o.id)+';flex:none"></span>'+
         '<span style="min-width:210px;font-size:12.5px"><b>'+escAttr(o.nome)+'</b></span>'+
         (r?('<select class="esel" data-gercen="'+escAttr(o.id)+'" style="max-width:520px">'+ops+'</select>'+
+            ((r.lotInfo&&r.lotInfo.length)?('<button class="btn'+(r.lotVer?' active':'')+'" data-gerlot="'+escAttr(o.id)+'" style="padding:3px 10px;font-size:12px;white-space:nowrap'+(r.lotVer?';border-color:var(--warn);color:var(--warn)':'')+'" title="Escolher quais lotes desta obra entram no painel">'+
+              'Lotes: '+(r.lotVer?(r.lotVer+' de '+r.lotInfo.length):'todos')+' ▾</button>'):'')+
             '<span class="note" style="margin:0">'+escAttr(r.cenarioUsado||'')+'</span>'+gerHimpLinhaHTML(o.id))
           :'<span class="note" style="margin:0">carregando…</span>')+'</div>';
     }).join('');
     return '<div>'+cab+'<div class="card" style="margin-bottom:12px;padding:10px 14px">'+linhas+
-      '<div class="note" style="margin:6px 0 0">Vale pra todas as abas do painel. A escolha fica guardada neste navegador.</div>'+
+      '<div class="note" style="margin:6px 0 0">Vale pra todas as abas do painel. A escolha fica guardada neste navegador. '+
+        '<b>Lotes</b>: recorta curva S, histograma e tempo-caminho da obra (o cronograma continua calculado com todos os lotes); o realizado do histograma é apontado por obra, sem lote, e fica inteiro.</div>'+
       '<div class="note" style="margin:6px 0 0;display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span><b>Histograma externo:</b> obra que não é planejada no LPS (crie a obra só com o nome) ou cujo histograma ainda não está fechado — importe o histograma pronto e o painel usa ele no lugar do calculado. Fica gravado na obra. O realizado continua sendo o apontado no LPS.</span>'+
         '<button class="btn" id="gerHimpModelo" style="padding:3px 10px;font-size:12px">⤓ Modelo de histograma</button></div></div></div>';
+  }
+  function gerLotDialogo(id){
+    var r=GER.cache[id]; if(!r||!r.lotInfo)return;
+    var L=r.lotInfo, cur=gerLotLe()[id]||null, byPac={}, pacs=[];
+    L.forEach(function(l,li){ var p=l.pac||''; if(!byPac[p]){ byPac[p]=[]; if(p)pacs.push(p); } byPac[p].push(li); });
+    var back=document.createElement('div');
+    back.className='segmenu-backdrop';
+    back.innerHTML='<div class="segmenu-panel card" style="max-width:560px">'+
+      '<div class="eyebrow" style="margin-bottom:2px">Lotes de '+escAttr(r.nome)+' no painel</div>'+
+      '<div class="note" style="margin-bottom:10px">Só muda o que o painel mostra desta obra (curva S, histograma, tempo-caminho). O cronograma continua calculado com todos os lotes, e o filtro de lotes de quem está na obra não muda.</div>'+
+      '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px">'+
+        '<button class="btn" data-glpac="*">Todos</button>'+
+        pacs.map(function(p){ return '<button class="btn" data-glpac="'+escAttr(p)+'">'+escAttr(p)+' <span class="note">('+byPac[p].length+')</span></button>'; }).join('')+
+        '<button class="btn" data-glpac="">Nenhum</button></div>'+
+      '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:4px 10px;max-height:46vh;overflow:auto;border:1px solid var(--line);border-radius:8px;padding:8px">'+
+        L.map(function(l){ var on=!cur||!!cur[l.id];
+          return '<label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;white-space:nowrap"><input type="checkbox" data-gllot="'+escAttr(l.id)+'"'+(on?' checked':'')+'>'+escAttr(l.nome)+(l.pac?' <span class="note">'+escAttr(l.pac)+'</span>':'')+'</label>'; }).join('')+
+      '</div>'+
+      '<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px"><button class="btn" id="glCancela">Cancelar</button><button class="btn primary" id="glAplica">Aplicar</button></div></div>';
+    document.body.appendChild(back);
+    var fecha=function(){ back.remove(); };
+    var cbs=function(){ return back.querySelectorAll('[data-gllot]'); };
+    back.addEventListener('pointerdown',function(e){ if(e.target===back)fecha(); });
+    back.querySelectorAll('[data-glpac]').forEach(function(b){
+      b.addEventListener('click',function(){
+        var p=b.getAttribute('data-glpac'), lis=p==='*'?L.map(function(_,li){ return li; }):(byPac[p]||[]), ids={};
+        lis.forEach(function(li){ ids[L[li].id]=true; });
+        cbs().forEach(function(cb){ cb.checked=!!ids[cb.getAttribute('data-gllot')]; });
+      });
+    });
+    back.querySelector('#glCancela').addEventListener('click',fecha);
+    back.querySelector('#glAplica').addEventListener('click',function(){
+      var sel={}, n=0;
+      cbs().forEach(function(cb){ if(cb.checked){ sel[cb.getAttribute('data-gllot')]=true; n++; } });
+      if(!n){ alert('Selecione pelo menos um lote.'); return; }
+      if(n===L.length)delete gerLotLe()[id]; else gerLotLe()[id]=sel;
+      gerLotGrava(); fecha();
+      GER.prog='Recalculando '+r.nome+'…'; gerRender();
+      setTimeout(function(){ gerRecalcula(id); GER.prog=''; gerRender(); },20);
+    });
   }
   /* ---------- Sugestões: gestão e indicadores (painel gerencial) ----------
    * A fila inteira, de todas as obras, num lugar só — a tela Ajuda → Sugestões mostra só a obra
@@ -37356,6 +37416,7 @@
     el.querySelectorAll('[data-gerpredesf]').forEach(function(b){ b.addEventListener('click',function(){ gerPreDesfaz(b.getAttribute('data-gerpredesf')); }); });
     var hab=document.getElementById('gerHimpAbre');
     if(hab)hab.addEventListener('click',function(){ GER.cenAberto=true; gerRender(); var b=document.querySelector('[data-gercenabre]'); if(b)b.scrollIntoView({block:'start'}); });
+    el.querySelectorAll('[data-gerlot]').forEach(function(b){ b.addEventListener('click',function(){ gerLotDialogo(b.getAttribute('data-gerlot')); }); });
     el.querySelectorAll('[data-gercen]').forEach(function(sl){
       sl.addEventListener('change',function(){
         var id=sl.getAttribute('data-gercen'); gerCenLe()[id]=sl.value; gerCenGrava();
@@ -37930,18 +37991,20 @@
     var a=ginvAuto(eqNome); return a?[a]:[];
   }
   /* ---------- Equipamentos que o painel junta ----------
-   * Caminhão basculante, basculante de minério e basculante noturno fazem o mesmo serviço e
-   * se substituem na obra — no painel são UM equipamento, e a régua soma as famílias CB e CBM
-   * do inventário. Vale só para o painel gerencial: cada obra continua com os seus recursos.
-   * Basculante roll on/roll off (CBR) e de passageiro (CBP) são outra coisa e ficam de fora. */
+   * Caminhão basculante e basculante de minério fazem o mesmo serviço e se substituem na
+   * obra — no painel são UM equipamento, e a régua soma as famílias CB e CBM do inventário.
+   * Vale só para o painel gerencial: cada obra continua com os seus recursos. Basculante
+   * NOTURNO fica separado (é o segundo turno, outra mobilização), e basculante roll on/roll
+   * off (CBR) e de passageiro (CBP) são outra coisa. */
   var GER_JUNTA=[
-    {k:'__junta_basculante',n:'CB - CAMINHÃO BASCULANTE (inclui minério e noturno)',cat:'CAMINHAO',fams:['CB','CBM'],
+    {k:'__junta_basculante',n:'CB - CAMINHÃO BASCULANTE (inclui minério)',cat:'CAMINHAO',fams:['CB','CBM'],
      casa:function(nome){
        var p=ginvSepara(nome), c=ginvN(p.cod), n=ginvN(nome), sn=ginvN(p.nome);
+       if(/NOTURNO/.test(n))return false;
        if(c==='CB'||c==='CBM')return true;
        if(c&&c!=='CB'&&c!=='CBM')return false;
        if(!/BASCULANTE/.test(n)||/ROLL|PASSAGEIRO/.test(n))return false;
-       return /NOTURNO|MINERIO/.test(n)||/^CAMINHAO BASCULANTE$/.test(sn)||/^BASCULANTE$/.test(sn);
+       return /MINERIO/.test(n)||/^CAMINHAO BASCULANTE$/.test(sn)||/^BASCULANTE$/.test(sn);
      }}
   ];
   function gerJuntaPorK(k){ var a=null; GER_JUNTA.forEach(function(j){ if(j.k===k)a=j; }); return a; }
@@ -38072,7 +38135,7 @@
     var perTxt=GER.hf.per==='semana'?'semana':'mês';
     return '<div class="note" style="margin-top:4px">Frota da empresa para <b>'+escAttr(cap.F.rot)+'</b>: <b>'+fmtBR(cap.v)+'</b> (situações marcadas no quadro do inventário). '+
       (acima
-        ? '<b style="color:var(--crit)">A necessidade passa da frota em '+acima+' '+perTxt+(acima>1?(perTxt==='mês'?'es':'s'):'')+'</b> — a partir de '+escAttr(prim)+'; falta até <b>'+fmtBR(Math.ceil(falta-1e-9))+'</b> '+(perTxt==='semana'?'na pior semana':'no pior mês')+' (pico de '+fmtBR(Math.round(pico*10)/10)+'). A parte vermelha das barras é o que falta.'
+        ? '<b style="color:var(--crit)">A necessidade passa da frota em '+acima+' '+perTxt+(acima>1?(perTxt==='mês'?'es':'s'):'')+'</b> — a partir de '+escAttr(prim)+'; falta até <b>'+fmtBR(Math.ceil(falta-1e-9))+'</b> '+(perTxt==='semana'?'na pior semana':'no pior mês')+' (pico de '+fmtBR(Math.round(pico*10)/10)+'). O que passa da linha tracejada é o que falta.'
         : '<b style="color:var(--good)">A frota atende</b> — o pico da necessidade é '+fmtBR(Math.round(pico*10)/10)+'.')+semV+'</div>';
   }
   async function ginvCarrega(forca){
@@ -38311,8 +38374,8 @@
       (GER.raw[r.id].rec||[]).forEach(function(rc){
         if(rc.tipo!=='equipamento')return;
         var k=chaveNomeServ(rc.nome), fk=ginvFamDe(k,rc.nome), J=null;
-        /* Basculante noturno não tem família própria no inventário: a categoria é a do
-         * basculante, mas o nome fica — ele é outro recurso na obra. */
+        /* Equipamento juntado sem família própria no inventário: a categoria é a do grupo,
+         * mas o nome fica — ele é outro recurso na obra. */
         if(!fk&&!Object.prototype.hasOwnProperty.call(GINV.vinc,k)){ J=gerJuntaDe({tipo:'equipamento',n:rc.nome}); if(J)fk=J.fams.filter(function(f){ return !!F[f]; })[0]||''; }
         linhas.push({obra:r,rc:rc,k:k,fk:fk,semNome:!!(J&&fk),catMan:''});
       });
@@ -38521,10 +38584,23 @@
   /** Agrupa semanas em períodos. pesoSem(i) escolhe a semana que representa o período (a de
    *  maior total) — assim, no consolidado mensal, as barras de cada obra são as da MESMA
    *  semana, e a pilha mostra o pico simultâneo, não a soma de picos de semanas diferentes. */
-  function gerPeriodos(datas){
-    if(GER.hf.per==='semana')return datas.map(function(d,i){ return {lab:rotSem(new Date(d+'T00:00:00')),d:d,idx:[i]}; });
+  /** O ano de uma semana ou mês, pela data (segunda-feira) em que começa. */
+  function gerAnoDe(iso){ return String(iso).slice(0,4); }
+  /** Os anos que aparecem no histograma das obras selecionadas. */
+  function gerAnos(rs){
+    var a={}; rs.forEach(function(r){ ((r.hist2&&r.hist2.datas)||[]).forEach(function(d){ a[gerAnoDe(d)]=1; }); });
+    return Object.keys(a).sort();
+  }
+  /** Agrupa semanas em períodos (e recorta no ano escolhido, salvo com todos=true). */
+  function gerPeriodos(datas,todos){
+    var ano=todos?'':(GER.hf.ano||''), passa=function(d){ return !ano||gerAnoDe(d)===ano; };
+    if(GER.hf.per==='semana'){
+      var sem=[]; datas.forEach(function(d,i){ if(passa(d))sem.push({lab:rotSem(new Date(d+'T00:00:00')),d:d,idx:[i]}); });
+      return sem;
+    }
     var out=[], por={};
     datas.forEach(function(d,i){
+      if(!passa(d))return;
       var k=gerMesDe(d);
       if(!por[k]){ por[k]={lab:orcMesLabel(k),d:d,idx:[]}; out.push(por[k]); }
       por[k].idx.push(i);
@@ -38569,6 +38645,9 @@
     }
     h+=sel('parte','Realizado',[['todos','Próprio + terceiro'],['proprio','Só próprio'],['terceiro','Só terceiro']],hf.parte);
     h+=sel('per','Período',[['semana','Semanal'],['mes','Mensal (pico)'],['mesmedia','Mensal (média)']],hf.per);
+    var anos=gerAnos(rs||gerProntas());
+    if(hf.ano&&anos.indexOf(hf.ano)<0)hf.ano='';
+    h+=sel('ano','Ano',[['','Todos']].concat(anos.map(function(a){ return [a,a]; })),hf.ano);
     return '<div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">'+h+
       '<button class="btn" id="gerHimpAbre" style="padding:4px 11px;font-size:12px;margin-left:auto" title="Importar o histograma pronto de uma obra (feito em outra ferramenta)">↥ Histograma externo…</button>'+
       '<button class="btn" id="gerHistXls" style="padding:4px 11px;font-size:12px" title="Planilha com o consolidado, uma aba por obra e todos os dados por recurso">⤓ Exportar Excel</button></div>';
@@ -38592,7 +38671,8 @@
           ginvReguaNota(rs)+nota+'</div>'+ginvCardHTML(rs);
     }
     return '<div class="card" style="margin-bottom:12px">'+gerHistSel(rs)+ginvReguaNota(rs)+nota+'</div><div class="ger-grid">'+rs.map(function(r){
-      var S=gerHfSerie(r), pk=S?Math.max.apply(null,[0].concat(S.prev)):0;
+      var S=gerHfSerie(r), pk=0;
+      if(S)S.datas.forEach(function(d,i){ if(!GER.hf.ano||gerAnoDe(d)===GER.hf.ano)pk=Math.max(pk,S.prev[i]||0); });
       return '<div class="card">'+gerCardTit(r,'<span class="note" style="margin:0 0 0 6px">pico '+fmtBR(pk)+'</span>'+
         (r.histFonte?('<span class="pill" style="margin-left:6px;font-size:10.5px" title="Histograma importado de '+escAttr(r.histFonte.arquivo)+'">importado</span>'):''))+
         (S&&S.datas.length?'<svg class="chart" data-gerhistobra="'+escAttr(r.id)+'" viewBox="0 0 900 260"></svg>'+
@@ -38632,7 +38712,8 @@
   /** Barras empilhadas por período e uma linha de realizado. rots = rótulos (semana ou mês). */
   function gerBarrasSVG(svg,datas,pilhas,real,rots,regua){
     var n=datas.length, W=900, H=+((svg.getAttribute('viewBox')||'0 0 900 260').split(' ')[3])||260;
-    var pl=44, pr=10, pt=12, pb=26, iw=W-pl-pr, ih=H-pt-pb;
+    var semanal=GER.hf.per==='semana';
+    var pl=44, pr=10, pt=12, pb=semanal?42:26, iw=W-pl-pr, ih=H-pt-pb;
     if(!n){ svg.innerHTML=''; return; }
     var rot=function(i){ return rots?rots[i]:rotSem(new Date(datas[i]+'T00:00:00')); };
     var tot=datas.map(function(_,i){ var t=0; pilhas.forEach(function(p){ t+=p.v[i]||0; }); return t; });
@@ -38650,18 +38731,36 @@
         base+=v2;
       });
     }
-    /* Régua da frota: a parte das barras acima dela é o que falta à empresa. */
+    /* Régua da frota: só a linha. As barras ficam com as cores das obras também acima dela —
+     * o que passa da linha é o que falta, e a obra que puxa a falta continua identificável. */
     if(regua){
-      for(var q=0;q<n;q++){
-        if(!(tot[q]>regua.v+1e-9))continue;
-        s+='<rect x="'+(xx(q)+bw*0.1).toFixed(1)+'" y="'+yy(tot[q]).toFixed(1)+'" width="'+Math.max(0.5,bw*0.8).toFixed(1)+'" height="'+Math.max(0,yy(regua.v)-yy(tot[q])).toFixed(1)+'" fill="var(--crit)" opacity=".55"><title>'+escAttr(rot(q))+': faltam '+fmtBR(Math.ceil(tot[q]-regua.v-1e-9))+' (necessidade '+fmtBR(Math.round(tot[q]*10)/10)+' × frota '+fmtBR(regua.v)+')</title></rect>';
-      }
       var yr=yy(regua.v).toFixed(1);
       s+='<line x1="'+pl+'" y1="'+yr+'" x2="'+(W-pr)+'" y2="'+yr+'" stroke="var(--warn)" stroke-width="2.2" stroke-dasharray="7 4"><title>'+escAttr(regua.rot)+'</title></line>'+
         '<text x="'+(W-pr-4)+'" y="'+(+yr-5)+'" text-anchor="end" font-size="12" font-weight="700" fill="var(--warn)">'+escAttr(regua.rot)+'</text>';
     }
-    var passo=Math.max(1,Math.ceil(n/10));
-    for(var k=0;k<n;k+=passo)s+='<text class="axm" x="'+(xx(k)+bw/2).toFixed(1)+'" y="'+(H-8)+'" text-anchor="middle">'+escAttr(rot(k))+'</text>';
+    /* Eixo: no semanal, as semanas numa linha e TODOS os meses embaixo, com um traço onde
+     * cada mês começa; no mensal, todos os meses. */
+    var MESC=['jan','fev','mar','abr','mai','jun','jul','ago','set','out','nov','dez'];
+    if(semanal){
+      var passo=Math.max(1,Math.ceil(n/10));
+      for(var k=0;k<n;k+=passo)s+='<text class="axm" x="'+(xx(k)+bw/2).toFixed(1)+'" y="'+(H-24)+'" text-anchor="middle">'+escAttr(rot(k))+'</text>';
+      /* Largura de um mês cheio decide o rótulo, igual para todos: "jan/27", "jan" ou "j".
+       * Janeiro vai em negrito, marcando a virada do ano. */
+      var mesW=bw*52/12, ini=0;
+      for(var m=1;m<=n;m++){
+        if(m<n&&gerMesDe(datas[m])===gerMesDe(datas[ini]))continue;
+        var x0=xx(ini), x1=xx(m), mk=gerMesDe(datas[ini]), mm=+mk.slice(5,7), ano1=(mm===1||ini===0);
+        s+='<line x1="'+x0.toFixed(1)+'" y1="'+(pt+ih)+'" x2="'+x0.toFixed(1)+'" y2="'+(H-2)+'" stroke="var(--line)"/>';
+        var tx=mesW>=18?MESC[mm-1]:MESC[mm-1].charAt(0);
+        if(ano1&&mesW>=34&&x1-x0>=30)tx+='/'+mk.slice(2,4);
+        if(x1-x0>=(mesW>=18?14:5))
+          s+='<text class="axm" x="'+((x0+x1)/2).toFixed(1)+'" y="'+(H-6)+'" text-anchor="middle"'+(mm===1?' font-weight="700"':'')+'><title>'+escAttr(orcMesLabel(mk))+'</title>'+escAttr(tx)+'</text>';
+        ini=m;
+      }
+    } else {
+      var passoM=Math.max(1,Math.ceil(34/Math.max(1,bw)));
+      for(var k2=0;k2<n;k2+=passoM)s+='<text class="axm" x="'+(xx(k2)+bw/2).toFixed(1)+'" y="'+(H-8)+'" text-anchor="middle">'+escAttr(rot(k2))+'</text>';
+    }
     var d='', on=false;
     for(var j=0;j<n;j++){
       if(datas[j]>hoje){ on=false; continue; }
@@ -38698,10 +38797,10 @@
       ['Período',mes?(media?'Mensal (média das semanas do mês)':'Mensal (pico do mês)'):'Semanal'],['Recursos',rotTipo],['Mão de obra',clas],
       ['Função',hf.funcao?(O.fun[hf.funcao]||hf.funcao):'Todas'],['Grupo de equipamento',hf.grupo?(O.grp[hf.grupo]||hf.grupo):'Todos'],
       ['Equipamento',hf.equip?(O.eqp[hf.equip]||hf.equip):'Todos'],
-      ['Realizado',hf.parte==='proprio'?'Só próprio':(hf.parte==='terceiro'?'Só terceiro':'Próprio + terceiro')],[],
+      ['Realizado',hf.parte==='proprio'?'Só próprio':(hf.parte==='terceiro'?'Só terceiro':'Próprio + terceiro')],['Ano',hf.ano||'Todos'],[],
       ['Obra','Cronograma considerado']];
     rs.forEach(function(r){ fl.push([r.nome,r.cenarioUsado||'']); });
-    fl.push([]); fl.push(['As abas "Consolidado" e de cada obra seguem os filtros acima. A aba "Dados" traz todos os recursos, sem filtro.']);
+    fl.push([]); fl.push(['As abas "Consolidado" e de cada obra seguem os filtros acima. A aba "Dados" traz todos os recursos e todos os anos, sem filtro.']);
     fl.push(['Em todas as abas: um recurso (ou obra) por linha e um período por coluna — a 1ª linha é o rótulo do período, a 2ª a segunda-feira em que ele começa.'+(mes?(media?' No mês vale a média das semanas.':' No mês vale o pico.'):'')]);
     /* Layout pedido pela obra: RECURSO por linha, PERÍODO (semana ou mês) por coluna — duas
      * linhas de cabeçalho, o rótulo do período e a segunda-feira em que ele começa. */
@@ -38737,7 +38836,7 @@
       XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet(L),nomeAba(r.nome));
     });
     // Dados: todos os recursos de todas as obras, sem filtro — uma linha por recurso e medida
-    var eixoD=gerEixo(rs.map(function(r){ return r.hist2.datas; })), persD=gerPeriodos(eixoD);
+    var eixoD=gerEixo(rs.map(function(r){ return r.hist2.datas; })), persD=gerPeriodos(eixoD,true);
     var D=cabPer(['Obra','Cronograma considerado','Recurso','Tipo','Classe / grupo','Medida'],persD);
     rs.forEach(function(r){
       var H=r.hist2, pos={}; H.datas.forEach(function(d,i){ pos[d]=i; });
@@ -38966,10 +39065,17 @@
   }
 
   /* ---------- theme + boot ---------- */
+  /** Tema escolhido: guardado no navegador, vale para o app todo (obra, lista e painel). */
+  function temaEscuro(){ var t=root.getAttribute('data-theme'); return t? t==='dark' : window.matchMedia('(prefers-color-scheme: dark)').matches; }
+  function temaRotulos(){
+    var b=document.getElementById('themeBtn3');
+    if(b)b.textContent=temaEscuro()?'☀ Tema claro':'☾ Tema escuro';
+  }
   function toggleTheme(){
-    var t=root.getAttribute('data-theme');
-    var dark = t? t==='dark' : window.matchMedia('(prefers-color-scheme: dark)').matches;
+    var dark=temaEscuro();
     root.setAttribute('data-theme',dark?'light':'dark');
+    try{ localStorage.setItem('lps-tripoloni-tema',dark?'light':'dark'); }catch(e){}
+    temaRotulos();
     if(selectedObra) go(current); else renderLanding(document.getElementById('obraSearch').value);
     var gp=document.getElementById('gerencial');
     if(gp&&gp.classList.contains('show'))gerRender();   // as cores dos gráficos saem do tema
@@ -38977,6 +39083,8 @@
   document.getElementById('topReloadBtn').addEventListener('click',recarregarObra);
   document.getElementById('themeBtn').addEventListener('click',toggleTheme);
   document.getElementById('themeBtn2').addEventListener('click',toggleTheme);
+  document.getElementById('themeBtn3').addEventListener('click',toggleTheme);
+  temaRotulos();
   document.getElementById('menuBtn').addEventListener('click',function(){document.getElementById('side').classList.toggle('open');});
   (function(){
     var appEl=document.querySelector('.app'), btn=document.getElementById('navToggleBtn');
