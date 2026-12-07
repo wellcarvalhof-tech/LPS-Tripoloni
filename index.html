@@ -8361,11 +8361,71 @@
   function macroTipoTxt(m){ return macroEhCmp(m)?'equipe compartilhada':macroEhEap(m)?'macrofluxo':'macro-grupo'; }
   /** Cria uma equipe compartilhada. Com um serviço de partida, ele já entra nela e a equipe
    *  típica dele vira a do conjunto — o histograma não muda até outro serviço ser marcado. */
-  function cmpNova(si){
+  /** Antes: um prompt pedindo o nome, e só depois a lista de serviços. Agora a lista vem
+   *  primeiro: um diálogo com os serviços (e a equipe típica de cada um) para marcar quais a
+   *  mesma equipe faz, e, se já houver equipe compartilhada, a opção de entrar numa delas. O
+   *  nome sai do serviço de partida e se troca depois, no quadro da equipe. cb(chave) ao criar
+   *  ou juntar; nada ao cancelar. */
+  function cmpDialogo(si,cb){
     var sv=(si!=null&&SERV[si])?SERV[si]:null;
-    var nome=prompt('Nome da equipe compartilhada (ex.: Equipe de drenagem):',sv?('Equipe '+sv.n):'Equipe compartilhada');
-    if(nome==null)return null;
-    nome=String(nome).trim()||'Equipe compartilhada';
+    var existentes=sv?Object.keys(EQUIPE_MACRO).filter(function(k){ return macroEhCmp(k)&&!macroTem(k,sv); }):[];
+    var rotSvc=function(x){ return x?x.n:''; };
+    var resumoEq=function(x){
+      var cr=((x.cfg&&x.cfg.crew)||[]).filter(function(it){ return it&&it.resourceId; });
+      if(!cr.length)return 'sem equipe típica';
+      var t=0; cr.forEach(function(it){ t+=+it.qtyPerTeam||0; });
+      return cr.length+' recurso'+(cr.length===1?'':'s')+' · '+fmtBR(Math.round(t*10)/10)+' por equipe';
+    };
+    var linhas=SERV.map(function(x,xi){
+      if(sv&&x.id===sv.id)return '';
+      var sob=servicoSobMacro(x), em=sob?(' · já em '+macroRotulo(sob)):'';
+      return '<label style="display:flex;gap:8px;align-items:flex-start;padding:5px 8px;border-bottom:1px solid var(--line-2);cursor:pointer">'+
+        '<input type="checkbox" data-cmpdlg="'+xi+'" style="margin-top:3px">'+
+        '<span><b>'+escAttr(x.n)+'</b><div class="note" style="margin:0">'+escAttr(resumoEq(x)+em)+'</div></span></label>';
+    }).join('');
+    var back=document.createElement('div'); back.className='segmenu-backdrop';
+    back.innerHTML='<div class="segmenu-panel card" style="max-width:620px">'+
+      '<div class="eyebrow" style="margin-bottom:4px">'+(sv?('Compartilhar a equipe de "'+escAttr(sv.n)+'"'):'Nova equipe compartilhada')+'</div>'+
+      (existentes.length?(
+        '<div style="font-size:12.5px;font-weight:600;margin:6px 0 4px">Entrar numa equipe compartilhada que já existe</div>'+
+        '<div style="display:flex;flex-direction:column;gap:4px;margin-bottom:10px">'+existentes.map(function(k){
+          var c=EQUIPE_MACRO[k], ss=SERV.filter(function(x){ return macroTem(k,x); }).map(rotSvc);
+          return '<button class="btn" data-cmpjunta="'+escAttr(k)+'" style="text-align:left;justify-content:flex-start">'+
+            '<b>'+escAttr((c&&c.nome)||'Equipe compartilhada')+'</b><span class="note" style="margin:0 0 0 6px">'+escAttr(ss.join(', ')||'sem serviço')+'</span></button>';
+        }).join('')+'</div>'+
+        '<div style="font-size:12.5px;font-weight:600;margin:0 0 4px">Ou criar uma nova com os serviços</div>'):
+        '<div class="note" style="margin:0 0 6px">'+(sv?'Marque os outros serviços que a mesma equipe faz. A equipe típica de "'+escAttr(sv.n)+'" vira a equipe do conjunto.':'Marque os serviços que a mesma equipe faz.')+'</div>')+
+      '<div class="tbl-wrap" style="max-height:46vh;overflow:auto;border:1px solid var(--line);border-radius:8px">'+(linhas||'<div class="note" style="padding:8px">Não há outro serviço nesta obra.</div>')+'</div>'+
+      '<div class="note" id="cmpDlgAviso" style="margin-top:6px">Serviço marcado que já está em outra equipe passa a contar nesta também; o quadro da equipe avisa a duplicidade.</div>'+
+      '<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:12px">'+
+        '<button class="btn" id="cmpDlgCancel">Cancelar</button><button class="btn primary" id="cmpDlgOk" disabled>Compartilhar</button></div></div>';
+    document.body.appendChild(back);
+    var fecha=function(){ back.remove(); };
+    var ok=back.querySelector('#cmpDlgOk');
+    var marcados=function(){ return [].slice.call(back.querySelectorAll('[data-cmpdlg]:checked')).map(function(c){ return SERV[+c.getAttribute('data-cmpdlg')]; }).filter(Boolean); };
+    back.querySelectorAll('[data-cmpdlg]').forEach(function(c){ c.addEventListener('change',function(){
+      var n=marcados().length; ok.disabled=!n;
+      ok.textContent=n?('Compartilhar com '+n+' serviço'+(n===1?'':'s')):'Compartilhar';
+    }); });
+    back.addEventListener('pointerdown',function(e){ if(e.target===back)fecha(); });
+    back.querySelector('#cmpDlgCancel').addEventListener('click',fecha);
+    back.querySelectorAll('[data-cmpjunta]').forEach(function(b){ b.addEventListener('click',function(){
+      var k=b.getAttribute('data-cmpjunta'), c=macroCfg(k);
+      c.svcs=(c.svcs||[]).filter(function(x){ return x!==sv.id; }).concat([sv.id]);
+      macroDirty(); fecha(); cb(k);
+    }); });
+    ok.addEventListener('click',function(){
+      var ms=marcados(); if(!ms.length)return;
+      var base=sv||ms[0];
+      var k=cmpNova(SERV.indexOf(base),'Equipe '+base.n);
+      var c=macroCfg(k);
+      ms.forEach(function(x){ if(c.svcs.indexOf(x.id)<0)c.svcs.push(x.id); });
+      macroDirty(); fecha(); cb(k);
+    });
+  }
+  function cmpNova(si,nomeDado){
+    var sv=(si!=null&&SERV[si])?SERV[si]:null;
+    var nome=String(nomeDado||'').trim()||(sv?('Equipe '+sv.n):'Equipe compartilhada');
     var k='cmp::'+Date.now().toString(36)+Math.random().toString(36).slice(2,6);
     var crew=[];
     if(sv)((sv.cfg&&sv.cfg.crew)||[]).forEach(function(it){
@@ -17891,9 +17951,9 @@
       if(svcSelEl)svcSelEl.addEventListener('change',function(){
         var v=String(svcSelEl.value||'');
         if(v==='m::__novacmp'){
-          var k=cmpNova(HIST_MACRO?null:(HIST_SVC==null?(SERV.length?0:null):HIST_SVC));
-          if(k)HIST_MACRO=k;
-          go('cr-hist'); return;
+          go('cr-hist');   // o seletor volta ao que estava; o diálogo decide
+          cmpDialogo(HIST_MACRO?null:(HIST_SVC==null?(SERV.length?0:null):HIST_SVC),function(k){ HIST_MACRO=k; go('cr-hist'); });
+          return;
         }
         if(v.indexOf('m::')===0){ HIST_MACRO=v.slice(3); }
         else { HIST_MACRO=null; HIST_SVC=+v.slice(3); }
@@ -17901,8 +17961,7 @@
       });
       var cmpSv=document.getElementById('cmpDoServico');
       if(cmpSv)cmpSv.addEventListener('click',function(){
-        var k=cmpNova(HIST_SVC==null?(SERV.length?0:null):HIST_SVC);
-        if(k){ HIST_MACRO=k; go('cr-hist'); }
+        cmpDialogo(HIST_SVC==null?(SERV.length?0:null):HIST_SVC,function(k){ HIST_MACRO=k; go('cr-hist'); });
       });
       document.querySelectorAll('[data-abremacro]').forEach(function(b){
         b.addEventListener('click',function(){ HIST_MACRO=b.getAttribute('data-abremacro'); go('cr-hist'); });
