@@ -8797,6 +8797,109 @@
     XLSX.writeFile(wb,'modelo-apoio-distribuicao-'+(tipo==='semana'?'semanal':'mensal')+'.xlsx');
     toast('Modelo exportado.');
   }
+  /* ---------- Importações do apoio: como entra e onde aplica ----------
+   * As duas importações da alocação do apoio (a composição e a distribuição mês a mês) perguntam
+   * antes:
+   *  - complementar: o que a planilha cita entra ou troca a linha do mesmo recurso; o resto fica;
+   *  - sobrepor tudo: a planilha passa a ser o apoio inteiro; o que não está nela sai.
+   * E onde aplicar: na obra ou num cenário de rascunho. A linha de base não aparece: é o compromisso
+   * da obra e não muda por importação. O que está aberto no editor muda na tela e grava no "Salvar
+   * alterações", como sempre; outro destino (a obra com um cenário aberto, ou um cenário fechado)
+   * grava direto, sem mexer no que está na tela. */
+  function apoioImpEscolha(titulo,txt,cb){
+    var abertoId=ACTIVE_CENARIO?ACTIVE_CENARIO.id:null;
+    var ops=[{v:'obra',t:'Obra'+(abertoId?'':' (o que está no editor)')}];
+    CENARIOS.forEach(function(c){
+      if(c.tipo==='baseline')return;
+      ops.push({v:c.id,t:'Cenário "'+c.nome+'"'+(c.id===abertoId?' (aberto no editor)':'')});
+    });
+    var def=abertoId&&ops.some(function(o){ return o.v===abertoId; })?abertoId:'obra';
+    var back=document.createElement('div'); back.className='segmenu-backdrop';
+    var radio=function(v,rot,d,on){
+      return '<label style="display:flex;gap:8px;align-items:flex-start;padding:7px 9px;border:1px solid var(--line);border-radius:8px;cursor:pointer">'+
+        '<input type="radio" name="apoImpModo" value="'+v+'"'+(on?' checked':'')+' style="margin-top:3px">'+
+        '<span><b>'+rot+'</b><div class="note" style="margin:0">'+d+'</div></span></label>';
+    };
+    back.innerHTML='<div class="segmenu-panel card" style="max-width:600px">'+
+      '<div class="eyebrow" style="margin-bottom:8px">'+escAttr(titulo)+'</div>'+
+      '<div style="font-size:12.5px;font-weight:600;margin-bottom:4px">Como entra</div>'+
+      '<div style="display:flex;flex-direction:column;gap:6px">'+
+        radio('comp','Complementar',txt.comp,true)+radio('sob','Sobrepor tudo',txt.sob,false)+'</div>'+
+      '<div style="font-size:12.5px;font-weight:600;margin:12px 0 4px">Onde aplicar</div>'+
+      '<select class="inp" id="apoImpDest" style="max-width:100%">'+ops.map(function(o){
+        return '<option value="'+escAttr(o.v)+'"'+(o.v===def?' selected':'')+'>'+escAttr(o.t)+'</option>'; }).join('')+'</select>'+
+      '<div class="note" id="apoImpDestNota" style="margin-top:6px"></div>'+
+      '<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px">'+
+        '<button class="btn" id="apoImpCancel">Cancelar</button><button class="btn primary" id="apoImpOk">Continuar</button></div></div>';
+    document.body.appendChild(back);
+    var sel=back.querySelector('#apoImpDest'), nota=back.querySelector('#apoImpDestNota');
+    var explica=function(){
+      var v=sel.value;
+      nota.innerHTML=(v===(abertoId||'obra'))?'Muda o que está na tela; grava quando você clicar em <b>Salvar alterações</b>.'
+        :(v==='obra'?'Grava direto no cadastro da obra. O cenário aberto no editor não muda.'
+          :'Grava direto no cenário, sem abrir. O que está na tela não muda.')+
+        ' A linha de base não aparece aqui: ela é o compromisso da obra e não muda por importação.';
+    };
+    sel.addEventListener('change',explica); explica();
+    var fecha=function(){ back.remove(); };
+    back.addEventListener('pointerdown',function(e){ if(e.target===back)fecha(); });
+    back.querySelector('#apoImpCancel').addEventListener('click',fecha);
+    back.querySelector('#apoImpOk').addEventListener('click',function(){
+      var m=back.querySelector('input[name="apoImpModo"]:checked');
+      var op={modo:(m&&m.value==='sob')?'sob':'comp',dest:sel.value};
+      fecha(); cb(op);
+    });
+  }
+  /** O retrato do cenário como está gravado (sem passar por normalizeSnap, que descarta o que não
+   *  conhece): é ele que volta para o banco, só com o apoio trocado. */
+  async function sbCenarioBruto(id){
+    await sbRequireSession();
+    var r=await SB.from('cenarios').select('ajustes_manuais').eq('id',id).single();
+    if(r.error)throw r.error;
+    return r.data?r.data.ajustes_manuais:null;
+  }
+  /** A lista de apoio do destino e como gravá-la. */
+  async function apoioImpAlvo(dest){
+    var abertoId=ACTIVE_CENARIO?ACTIVE_CENARIO.id:null;
+    if(dest===(abertoId||'obra'))
+      return {lista:APOIO,noEditor:true,rot:abertoId?('no cenário "'+ACTIVE_CENARIO.nome+'"'):'na obra'};
+    var copia=function(l){ return (l||[]).map(function(a){ return {id:a.id,n1:a.n1||'',n2:a.n2||'',n3:a.n3||'',cfg:JSON.parse(JSON.stringify(a.cfg||{}))}; }); };
+    var obraApo=abertoId?((OBRA_MACRO_VIVO&&OBRA_MACRO_VIVO.apo)||[]):APOIO;
+    if(dest==='obra'){
+      var lo=copia(obraApo);
+      return {lista:lo,noEditor:false,rot:'na obra',grava:async function(mud){
+        for(var i=0;i<lo.length;i++){ if(mud[i]&&lo[i].id)await sbUpdateApoio(lo[i].id,{config:lo[i].cfg||{}}); }
+        if(OBRA_MACRO_VIVO)OBRA_MACRO_VIVO.apo=copia(lo);
+      }};
+    }
+    var c=CENARIOS.filter(function(x){ return x.id===dest; })[0];
+    if(!c)throw new Error('cenário não encontrado');
+    if(c.tipo==='baseline')throw new Error('a linha de base não muda por importação');
+    var bruto=await sbCenarioBruto(c.id);
+    var raw=(bruto&&typeof bruto==='object')?JSON.parse(JSON.stringify(bruto)):{};
+    if(!(raw.ovr||raw.feriados||raw.servicos))raw={ovr:raw,feriados:{holidayWeeks:[],rainPeriods:[]},servicos:null};
+    // cenário sem apoio próprio usa o da obra: o importado parte dele
+    var lc=copia(Array.isArray(raw.apoio)?raw.apoio:obraApo);
+    return {lista:lc,noEditor:false,rot:'no cenário "'+c.nome+'"',grava:async function(){
+      raw.apoio=copia(lc);
+      await sbUpdateCenario(c.id,{ajustes_manuais:raw});
+      c.snap=normalizeSnap(raw);
+    }};
+  }
+  /** Fecha a importação: no editor, marca para o Salvar; fora dele, grava. */
+  async function apoioImpFecha(alvoL,mud,msg){
+    var ks=Object.keys(mud);
+    if(alvoL.noEditor){
+      ks.forEach(function(ai){ APOIO_DIRTY[ai]=true; });
+      go('cr-hist');
+      toast(msg+' Clique em "Salvar alterações" pra confirmar.');
+      return;
+    }
+    try{ await alvoL.grava(mud); }
+    catch(e){ alert('Falha ao gravar '+alvoL.rot+': '+((e&&e.message)||e)+String.fromCharCode(10)+'Nada foi alterado.'); return; }
+    go(current);
+    toast(msg+' Gravado '+alvoL.rot+'.');
+  }
   function importApoioDistWorkbook(wb){
     if(!selectedObra){alert('Abra uma obra antes de importar.');return;}
     if(isReadOnly()){ toast('Seu perfil é só de visualização.'); return; }
@@ -8845,12 +8948,27 @@
       alert('Duas colunas da planilha são o mesmo '+(tipo==='semana'?'período (semana)':'mês')+': '+dup.join(', ')+'. Nada foi importado.');
       return;
     }
+    apoioImpEscolha('Importar distribuição',{
+      comp:'Cada recurso citado passa a seguir a quantidade de cada período da planilha. Recurso não citado não muda.',
+      sob:'Nos itens da planilha fica só o que ela traz, e os itens que ela não cita ficam sem recurso. Sem as colunas Nível 1/2/3, vale só para o item selecionado na tela.'
+    },function(op){ importApoioDistAplica(T,tipo,op); });
+  }
+  async function importApoioDistAplica(T,tipo,op){
+    var NL=String.fromCharCode(10), sob=op.modo==='sob';
+    var alvoL;
+    try{ alvoL=await apoioImpAlvo(op.dest); }catch(e){ alert('Não deu pra abrir o destino: '+((e&&e.message)||e)); return; }
+    var L=alvoL.lista;
     var col=function(re){ for(var i=0;i<T.cab.length;i++)if(re.test(T.cab[i]))return i; return -1; };
     var c1=col(/^NIVEL ?1$/), c2=col(/^NIVEL ?2$/), c3=col(/^NIVEL ?3$/), cT=col(/^TIPO/);
     var temNiv=c1>=0||c2>=0||c3>=0;
-    var apoSel=window._histApoioSel==null?(APOIO.length?0:null):window._histApoioSel;
-    if(!temNiv&&(apoSel==null||!APOIO[apoSel])){ alert('A planilha não tem as colunas Nível 1/2/3 e não há item de apoio selecionado na tela.'); return; }
-    var apoByKey={}; APOIO.forEach(function(a,ai){ apoByKey[apoioChave(a.n1,a.n2,a.n3)]=ai; });
+    var apoSel0=window._histApoioSel==null?(APOIO.length?0:null):window._histApoioSel;
+    if(!temNiv&&(apoSel0==null||!APOIO[apoSel0])){ alert('A planilha não tem as colunas Nível 1/2/3 e não há item de apoio selecionado na tela.'); return; }
+    var apoByKey={}; L.forEach(function(a,ai){ apoByKey[apoioChave(a.n1,a.n2,a.n3)]=ai; });
+    var apoSel=null;
+    if(!temNiv){
+      var aS=APOIO[apoSel0]; apoSel=apoByKey[apoioChave(aS.n1,aS.n2,aS.n3)];
+      if(apoSel==null){ alert('O item selecionado na tela ("'+[aS.n1,aS.n2,aS.n3].filter(Boolean).join(' › ')+'") não existe '+alvoL.rot+'. Nada foi importado.'); return; }
+    }
     var txt=function(r,c){ return (c<0||!r||r[c]==null)?'':String(r[c]).trim(); };
     var alvo={}, ordem=[], probA=[], probR=[], vistoA={}, vistoR={}, ultimo=null;
     for(var li=T.lin+1;li<T.aoa.length;li++){
@@ -8898,14 +9016,22 @@
     });
     var ksPer=T.per.map(function(x){ return x.p.k; }).sort();
     var foraL=Object.keys(fora).sort();
-    if(!confirm('Importar a distribuição '+(tipo==='semana'?'SEMANAL':'MENSAL')+' do apoio?'+NL+NL+
+    var esvazia=(sob&&temNiv)?L.filter(function(a,ai){ return !itens[ai]&&((a.cfg&&a.cfg.crew)||[]).length; }).length:0;
+    if(!confirm('Importar a distribuição '+(tipo==='semana'?'SEMANAL':'MENSAL')+' do apoio '+alvoL.rot+'?'+NL+NL+
       'Aba "'+T.aba+'": '+ksPer.length+(tipo==='semana'?' semana(s)':' mês(es)')+', de '+apoioRotPer(ksPer[0],tipo)+' a '+apoioRotPer(ksPer[ksPer.length-1],tipo)+'.'+NL+
       ordem.length+' recurso(s) em '+Object.keys(itens).length+' item(ns) de apoio'+(temNiv?'':' (todos no item selecionado na tela)')+'.'+NL+NL+
-      'Cada recurso citado passa a seguir a quantidade de cada '+(tipo==='semana'?'semana':'mês')+' da planilha, no lugar da quantidade fixa e da janela. Recurso não citado não muda.'+
+      (sob?('SOBREPOR TUDO: nos itens citados fica só o que a planilha traz, cada recurso com a quantidade de cada '+(tipo==='semana'?'semana':'mês')+'.'+
+            (temNiv?(esvazia?(' '+esvazia+' item(ns) que a planilha não cita ficam SEM recurso.'):' Nenhum outro item tem recurso hoje.'):' Os outros itens não mudam.'))
+          :('COMPLEMENTAR: cada recurso citado passa a seguir a quantidade de cada '+(tipo==='semana'?'semana':'mês')+' da planilha, no lugar da quantidade fixa e da janela. Recurso não citado não muda.'))+
       (zerados?NL+NL+zerados+' recurso(s) com a linha toda zerada saem do item.':'')+
       (foraL.length?NL+NL+'Atenção: '+foraL.length+' período(s) com quantidade ficam fora do horizonte do cronograma ('+foraL.slice(0,6).map(function(k){ return apoioRotPer(k,tipo); }).join(', ')+(foraL.length>6?'…':'')+') — ficam guardados, mas não aparecem no histograma enquanto o cronograma não chegar lá.':'')))return;
+    var mud={};
+    if(sob&&temNiv)L.forEach(function(a,ai){
+      if(alvo[ai]||!((a.cfg&&a.cfg.crew)||[]).length)return;
+      a.cfg=Object.assign({},a.cfg,{crew:[]}); mud[ai]=true;
+    });
     Object.keys(alvo).forEach(function(ai){
-      var a=APOIO[ai], crew=((a.cfg&&a.cfg.crew)||[]).filter(function(c){ return !alvo[ai][c.resourceId]; });
+      var a=L[ai], crew=sob?[]:((a.cfg&&a.cfg.crew)||[]).filter(function(c){ return !alvo[ai][c.resourceId]; });
       Object.keys(alvo[ai]).forEach(function(rid){
         var d=alvo[ai][rid], pk=0; Object.keys(d).forEach(function(k){ pk=Math.max(pk,d[k]); });
         var ant=((a.cfg&&a.cfg.crew)||[]).filter(function(c){ return c.resourceId===rid; })[0];
@@ -8913,10 +9039,10 @@
       });
       a.cfg=Object.assign({},a.cfg,{crew:crew});
       apoioLiga(a,true);
-      APOIO_DIRTY[ai]=true;
+      mud[ai]=true;
     });
-    go('cr-hist');
-    toast('Distribuição importada: '+ordem.length+' recurso(s) em '+Object.keys(itens).length+' item(ns) de apoio. Clique em "Salvar alterações" pra confirmar.');
+    await apoioImpFecha(alvoL,mud,'Distribuição importada ('+(sob?'sobrepondo':'complementando')+'): '+ordem.length+' recurso(s) em '+Object.keys(itens).length+' item(ns) de apoio'+
+      (esvazia?(', '+esvazia+' item(ns) esvaziado(s)'):'')+'.');
   }
   /** Rótulo curto da janela, pra tabela e para o aviso. */
   function janelaTxt(item){
@@ -31889,17 +32015,27 @@
     if(!ws){alert('Planilha vazia.');return;}
     var aoa=sheetRows(ws);
     if(aoa.length<2){alert('Planilha vazia.');return;}
+    var rows=aoa.slice(1).map(function(r,idx){ return {row:r,line:idx+2}; })
+      .filter(function(x){ return x.row&&String(x.row[4]==null?'':x.row[4]).trim()!==''; });
+    if(!rows.length){alert('Nenhuma linha com recurso na planilha.');return;}
+    apoioImpEscolha('Importar apoio',{
+      comp:'Nos itens citados, cada recurso da planilha entra (ou troca a linha do mesmo recurso). Os outros recursos do item e os itens não citados ficam como estão.',
+      sob:'A planilha passa a ser a alocação inteira do apoio: nos itens citados fica só o que ela traz, e os itens que ela não cita ficam sem recurso.'
+    },function(op){ importApoioAplica(aoa,rows,op); });
+  }
+  async function importApoioAplica(aoa,rows,op){
+    var NL=String.fromCharCode(10), sob=op.modo==='sob';
+    var alvoL;
+    try{ alvoL=await apoioImpAlvo(op.dest); }catch(e){ alert('Não deu pra abrir o destino: '+((e&&e.message)||e)); return; }
+    var L=alvoL.lista;
     /* As colunas de janela são opcionais: o cabeçalho decide se a planilha manda nelas. */
     var cab=(aoa[0]||[]).map(function(x){ return normName(x); });
     var temJanelaCols=cab.some(function(t){ return /MOBILIZ/.test(t); })&&cab.some(function(t){ return /DESMOBILIZ/.test(t); });
     var cDist=cab.findIndex(function(t){ return /DISTRIBUI/.test(t); });   // vem do "Exportar apoio": não editar
     var cTerc=cab.findIndex(function(t){ return /^TERCEIR/.test(t); });   // sem a coluna, a marca que já existe fica
     var apoByKey={};
-    APOIO.forEach(function(a,ai){ apoByKey[apoioChave(a.n1,a.n2,a.n3)]=ai; });
+    L.forEach(function(a,ai){ apoByKey[apoioChave(a.n1,a.n2,a.n3)]=ai; });
     var recByKey={}; RECURSOS.forEach(function(r){ recByKey[r.tipo+'::'+r.n.trim().toLowerCase()]=r; });
-    var rows=aoa.slice(1).map(function(r,idx){ return {row:r,line:idx+2}; })
-      .filter(function(x){ return x.row&&String(x.row[4]==null?'':x.row[4]).trim()!==''; });
-    if(!rows.length){alert('Nenhuma linha com recurso na planilha.');return;}
 
     var apoProblems=[], recProblems=[], vistoA={}, vistoR={};
     rows.forEach(function(x){
@@ -31907,7 +32043,7 @@
       var k=apoioChave(row[0],row[1],row[2]);
       if(apoByKey[k]==null&&!vistoA[k]){
         vistoA[k]=true;
-        apoProblems.push('Linha '+x.line+': item de apoio "'+[row[0],row[1],row[2]].filter(Boolean).join(' › ')+'" não encontrado em Apoio Administrativo');
+        apoProblems.push('Linha '+x.line+': item de apoio "'+[row[0],row[1],row[2]].filter(Boolean).join(' › ')+'" não encontrado '+alvoL.rot);
       }
       var tipo=String(row[3]||'').trim().toLowerCase().indexOf('eq')===0?'equipamento':'funcao';
       var rk=tipo+'::'+String(row[4]).trim().toLowerCase();
@@ -31917,32 +32053,40 @@
       }
     });
     if(apoProblems.length||recProblems.length){
-      var NL=String.fromCharCode(10);
-      var msg='A planilha tem nomes que não batem com o que já está cadastrado nesta obra. '+
+      var msg='A planilha tem nomes que não batem com o que já está cadastrado. '+
         'O nome precisa ser idêntico ao cadastrado (sem contar maiúsculas/minúsculas) — ou cadastre o item que falta antes de importar. Nada foi importado ainda.'+NL;
       if(apoProblems.length)msg+=NL+'ITENS DE APOIO não encontrados:'+NL+apoProblems.join(NL)+NL;
       if(recProblems.length)msg+=NL+'FUNÇÕES/EQUIPAMENTOS não encontrados:'+NL+recProblems.join(NL);
       alert(msg);
       return;
     }
-
-    var NL2=String.fromCharCode(10);
-    if(!confirm('Importar esta planilha de apoio?'+NL2+NL2+
-      'Para cada item de apoio citado, a alocação é SUBSTITUÍDA pela da planilha. Item não citado não é tocado.'+NL2+
+    var citados={};
+    rows.forEach(function(x){ citados[apoByKey[apoioChave(x.row[0],x.row[1],x.row[2])]]=true; });
+    var esvazia=sob?L.filter(function(a,ai){ return !citados[ai]&&((a.cfg&&a.cfg.crew)||[]).length; }).length:0;
+    if(!confirm('Importar esta planilha de apoio '+alvoL.rot+'?'+NL+NL+
+      (sob?('SOBREPOR TUDO: nos '+Object.keys(citados).length+' item(ns) citados fica só o que a planilha traz.'+
+            (esvazia?(' '+esvazia+' item(ns) que a planilha não cita ficam SEM recurso.'):' Nenhum outro item tem recurso hoje.'))
+          :('COMPLEMENTAR: nos '+Object.keys(citados).length+' item(ns) citados, cada recurso da planilha entra ou troca a linha do mesmo recurso. O resto fica como está.'))+NL+NL+
       (temJanelaCols?'As colunas de janela mandam: em branco, o recurso passa a valer a obra inteira.'
                     :'A planilha não traz colunas de janela, então as janelas já cadastradas ficam como estão.')))return;
 
-    var tocados={}, aplicadas=0;
+    var orig={}; L.forEach(function(a,ai){ orig[ai]=((a.cfg&&a.cfg.crew)||[]).slice(); });
+    var mud={}, aplicadas=0, tocados={};
+    if(sob)L.forEach(function(a,ai){
+      if(citados[ai]||!orig[ai].length)return;
+      a.cfg=Object.assign({},a.cfg,{crew:[]}); mud[ai]=true;
+    });
     rows.forEach(function(x){
       var row=x.row;
       var ai=apoByKey[apoioChave(row[0],row[1],row[2])];
       var tipo=String(row[3]||'').trim().toLowerCase().indexOf('eq')===0?'equipamento':'funcao';
       var r=recByKey[tipo+'::'+String(row[4]).trim().toLowerCase()];
       var qty=Math.max(0,+row[5]||0); if(qty<=0)return;
-      var a=APOIO[ai];
-      var anterior=((a.cfg&&a.cfg.crew)||[]).filter(function(c){ return c.resourceId===r.id; })[0];
-      if(!tocados[ai]){ a.cfg=Object.assign({},a.cfg,{crew:[]}); tocados[ai]=true; }
-      var crew=a.cfg.crew.filter(function(c){ return c.resourceId!==r.id; });
+      var a=L[ai];
+      var anterior=orig[ai].filter(function(c){ return c.resourceId===r.id; })[0];
+      if(sob&&!tocados[ai])a.cfg=Object.assign({},a.cfg,{crew:[]});
+      tocados[ai]=true;
+      var crew=((a.cfg&&a.cfg.crew)||[]).filter(function(c){ return c.resourceId!==r.id; });
       var novo={resourceId:r.id,qtyPerTeam:qty};
       if(temJanelaCols){
         if(+row[6]>0)novo.mob=+row[6];
@@ -31957,11 +32101,11 @@
       crew.push(novo);
       a.cfg=Object.assign({},a.cfg,{crew:crew});
       apoioLiga(a,true);
-      APOIO_DIRTY[ai]=true;
+      mud[ai]=true;
       aplicadas++;
     });
-    go('cr-hist');
-    toast('Importado: '+aplicadas+' alocação(ões) em '+Object.keys(tocados).length+' item(ns) de apoio. Clique em "Salvar alterações" pra confirmar.');
+    await apoioImpFecha(alvoL,mud,'Importado ('+(sob?'sobrepondo':'complementando')+'): '+aplicadas+' alocação(ões) em '+Object.keys(tocados).length+' item(ns) de apoio'+
+      (sob&&esvazia?(', '+esvazia+' item(ns) esvaziado(s)'):'')+'.');
   }
   var EQUIPES_HEADER=['Servico','Tipo','Recurso','Quantidade por equipe','Terceiro'];
   function downloadEquipesModelo(){
