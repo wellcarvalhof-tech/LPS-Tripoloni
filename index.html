@@ -25050,7 +25050,8 @@
      * pede, e com o ponto logo depois das letras — "TOTAL" ou "Item" continuam não sendo
      * código. */
     if(aceitaPrefixo){
-      var mp=t.match(/^([A-Za-z]{1,6})\.([\d.\s]*)$/);
+      // e o Compor com etapa numerada: "S1.", "S1.  1.", "S12. 3. 4."
+      var mp=t.match(/^([A-Za-z]{1,6}\d{0,3})\.([\d.\s]*)$/);
       if(mp){
         var resto=mp[2].split('.').map(function(x){ return x.trim(); }).filter(function(x){ return x!==''; });
         if(resto.some(function(x){ return !/^\d+$/.test(x); }))return null;
@@ -25589,18 +25590,24 @@
       var cQt=achaH(/^quantidade/);
       if(cQt<0)continue;
       var cPu=achaH(/^pr(eco)? ?unit/), cPt=achaH(/^pr(eco)? ?total/), cFat=achaH(/fatur|venda/);
+      /* Preço de venda na mesma estrutura (Compor com a coluna "Preço de Venda"): entra como
+       * faturamento de cada item. A EAP de receita à parte continua opcional — é só para
+       * quando a receita tem outra estrutura. */
+      var cVt=achaH(/^(venda total|total (de |da )?venda|pr(eco)? (de )?venda total|fatur\w* total)$/);
+      var cVu=achaH(/^(pr(eco)? (de )?venda( unit\w*)?|venda unit\w*|fatur\w* unit\w*)$/);
+      if(cVu===cVt)cVu=-1;
       if(cPu>=0&&cPt>=0&&cFat<0&&modo==='distribuicao')
         throw new Error('Esta é a planilha de preços do Compor (Pr. Unitário e Pr. Total, sem faturamento) — lida como distribuição, os valores sairiam trocados. Use "Importar estrutura (Compor)".');
-      if(cPu>=0&&cPt>=0&&cFat<0){
+      if(cPu>=0&&cPt>=0&&(cFat<0||(modo==='compor'&&(cVu>=0||cVt>=0)))){
         formatoPrecos=true;
-        var cIt=achaH(/^item/), cCp=achaH(/^comp/), cDs=achaH(/^descri/), cUn=achaH(/^unid/);
+        var cIt=achaH(/^item/), cCp=achaH(/^(cod\w* )?comp/), cDs=achaH(/^desc/), cUn=achaH(/^unid/);
         COL={cod:cIt>=0?cIt:0,folha:cCp>=0?cCp:1,desc:cDs>=0?cDs:2,un:cUn>=0?cUn:3,qtd:cQt,
-             cu:cPu,custo:cPt,vu:-1,venda:-1};
+             cu:cPu,custo:cPt,vu:cFat<0?-1:cVu,venda:cFat<0?-1:cVt};
       }
       break;
     }
     if(modo==='compor'&&!formatoPrecos)
-      throw new Error('Não é a planilha de estrutura do Compor: não achei as colunas "Pr. Unitário" e "Pr. Total" no cabeçalho (ou a planilha tem faturamento). Pra planilha de saldo com cronograma de custo, use "Importar distribuição".');
+      throw new Error('Não é a planilha de estrutura do Compor: não achei, numa mesma linha do cabeçalho, as colunas "Quantidade", "Pr. Unitário" e "Pr. Total" (o "Preço de Venda" é opcional). Pra planilha de saldo com cronograma de custo, use "Importar distribuição".');
     var pegaCol=function(lin,c){ return c>=0?lin[c]:null; };
     saldo.aoa.forEach(function(lin){
       if(!lin||!lin.length)return;
@@ -25626,6 +25633,8 @@
         cu:orcNum(pegaCol(lin,COL.cu)),custo:orcNum(pegaCol(lin,COL.custo)),
         vu:orcNum(pegaCol(lin,COL.vu)),venda:orcNum(pegaCol(lin,COL.venda)),
         folha:!!String(lin[COL.folha]==null?'':lin[COL.folha]).trim(),svc:null,pm:{},rm:{}};
+      // só o preço de venda unitário: o total é quantidade × unitário
+      if(formatoPrecos&&COL.venda<0&&COL.vu>=0&&it.vu>0&&it.qtd>0)it.venda=it.qtd*it.vu;
       porChave[chave]=it;
       novo.itens.push(it);
     });
