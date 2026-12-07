@@ -25000,6 +25000,9 @@
   function orcVersaoDoCenario(cid){ return cid?(ORCS.filter(function(v){ return v.cenarioId===cid; })[0]||null):null; }
   function orcCarregaVersoes(raw){
     ORCS=[]; ORC_ATIVO='';
+    // os resumos (painel do replanejamento) moram na mesma coluna, ao lado das versões
+    ORC_RESUMOS=(raw&&Array.isArray(raw.resumos))?raw.resumos.filter(function(r){ return r&&(r.fat||(r.abc&&r.abc.length)); }):[];
+    ORC_RESUMO_ATIVO=(raw&&raw.resumoAtivo)||''; ORS_TOP='';
     if(raw&&typeof raw==='object'){
       if(Array.isArray(raw.versoes)){
         ORCS=raw.versoes.filter(function(v){ return v&&v.orc&&v.orc.itens&&v.orc.itens.length; })
@@ -25159,7 +25162,7 @@
   function orcParaGravar(){
     var va=orcVersaoAtiva();
     if(va)va.orc=ORC||va.orc;      // ORC é o objeto da versão, mas garante o laço
-    return {v:2,versoes:ORCS,ativo:ORC_ATIVO};
+    return {v:2,versoes:ORCS,ativo:ORC_ATIVO,resumos:ORC_RESUMOS,resumoAtivo:ORC_RESUMO_ATIVO};
   }
   /** Troca a versão em uso. Não grava sozinho: quem grava é o botão de salvar. */
   function orcUsaVersao(id){
@@ -26016,7 +26019,7 @@
             onde=semNenhum?' como o orçamento da obra':' na obra, como uma versão ligada ao cenário — a versão em uso da obra continua a mesma';
           }
         }
-        await sbUpdateObra(selectedObra.id,{orcamento:{v:2,versoes:ORCS,ativo:ORC_ATIVO}});
+        await sbUpdateObra(selectedObra.id,{orcamento:{v:2,versoes:ORCS,ativo:ORC_ATIVO,resumos:ORC_RESUMOS,resumoAtivo:ORC_RESUMO_ATIVO}});
         await saveIntoActiveCenario();   // o retrato do cenário acompanha o que está na tela
         ORC_DIRTY=false;
         toast('Orçamento salvo'+(onde||' na obra')+' (e no cenário "'+ACTIVE_CENARIO.nome+'").');
@@ -27034,6 +27037,419 @@
       });
     });
   }
+  /* ---------------- Resumo do orçamento (planilha de replanejamento) ----------------
+   * A planilha de replanejamento (REPLAN) traz uma aba PAINEL montada a partir das outras:
+   * FATURAMENTO (faturamento, custo direto, indireto, impostos e margem, mês a mês) e as
+   * CURVAS ABC (serviços, terceiros, materiais, mão de obra, equipamentos). Aqui quem importa
+   * escolhe as abas, e o app remonta o mesmo painel CALCULANDO dos dados delas — não copia as
+   * células do PAINEL, que têm texto fixo que envelhece ("até jul/27") e fórmula que aponta
+   * pra coluna errada (o "pico" que caía no acumulado).
+   * Fica em obras.orcamento.resumos, ao lado das versões, e grava com o "Salvar orçamento".
+   * Não mexe na EAP, nos pesos nem na AVA. */
+  var ORC_RESUMOS=[], ORC_RESUMO_ATIVO='', ORS_TOP='';
+  var ORS_COR={fat:'#2E4A6F',cus:'#E8A06A',mac:'#2B9A66'};
+  function orsNorm(v){ return String(v==null?'':v).normalize('NFD').replace(/[\u0300-\u036f]/g,'').toUpperCase().replace(/\s+/g,' ').trim(); }
+  function orsNum(v){ var n=(typeof v==='number')?v:orcNum(v); return isFinite(n)?n:0; }
+  function orsTxt(v){ return String(v==null?'':v).replace(/\s+/g,' ').trim(); }
+  function orsAtivo(){
+    return ORC_RESUMOS.filter(function(r){ return r.id===ORC_RESUMO_ATIVO; })[0]||ORC_RESUMOS[ORC_RESUMOS.length-1]||null;
+  }
+  /** 'nov/26', 'NOV/2026' ou o que o orcMesKey já entende (data, 2026-11, 11/2026). */
+  function orsMesKey(h){
+    var k=orcMesKey(h); if(k)return k;
+    var m=/^(JAN|FEV|MAR|ABR|MAI|JUN|JUL|AGO|SET|OUT|NOV|DEZ)[A-Z]*\/(\d{2}|\d{4})$/.exec(orsNorm(h));
+    if(!m)return null;
+    var mi=['JAN','FEV','MAR','ABR','MAI','JUN','JUL','AGO','SET','OUT','NOV','DEZ'].indexOf(m[1])+1;
+    var a=m[2].length===2?('20'+m[2]):m[2];
+    return a+'-'+('0'+mi).slice(-2);
+  }
+  function orsTipoAba(nome){
+    var n=orsNorm(nome);
+    if(/^PAINEL\b/.test(n))return 'painel';
+    if(/^FATURAMENTO\b/.test(n))return 'fat';
+    if(/CURVA ?ABC/.test(n))return 'abc';
+    return '';
+  }
+  function orsAoa(wb,nome){ return XLSX.utils.sheet_to_json(wb.Sheets[nome],{header:1,raw:true,defval:null}); }
+  /** Aba FATURAMENTO: linha de cabeçalho com DESCRIÇÃO, "Acumulado até ...", os meses e TOTAL;
+   *  depois as linhas pelo rótulo. As de dentro do custo direto e do indireto (equipamentos,
+   *  mão de obra, materiais...) somam a composição do custo por insumo. */
+  function orsLeFat(aoa){
+    var hr=-1, dc=-1;
+    for(var r=0;r<Math.min(aoa.length,40)&&hr<0;r++){
+      var row=aoa[r]||[];
+      for(var c=0;c<row.length;c++){ if(/^DESCRI/.test(orsNorm(row[c]))){ hr=r; dc=c; break; } }
+    }
+    if(hr<0)throw new Error('não achei a linha de cabeçalho (DESCRIÇÃO e os meses)');
+    var H=aoa[hr], cols=[], ca=-1, ct=-1;
+    for(var c2=dc+1;c2<H.length;c2++){
+      var t=orsNorm(H[c2]);
+      if(t==='TOTAL'){ ct=c2; break; }
+      var k=orsMesKey(H[c2]);
+      if(k)cols.push({c:c2,k:k});
+      else if(/ACUMULAD/.test(t)&&ca<0)ca=c2;
+    }
+    if(!cols.length)throw new Error('não achei as colunas dos meses no cabeçalho');
+    var soma=function(a){ return a.reduce(function(x,y){ return x+y; },0); };
+    var serie=function(row){
+      var m=cols.map(function(o){ return orsNum(row[o.c]); });
+      var ac=ca>=0?orsNum(row[ca]):0;
+      var tot=(ct>=0&&row[ct]!=null&&row[ct]!=='')?orsNum(row[ct]):ac+soma(m);
+      return {ac:ac,m:m,tot:tot};
+    };
+    var F={meses:cols.map(function(o){ return o.k; }),rotAcum:ca>=0?orsTxt(H[ca]):'',
+           fat:null,cd:null,ci:null,imp:null,tot:null,marg:null,margAc:null,
+           comp:{equip:0,mo:0,mat:0,serv:0,transp:0}};
+    var bloco='';
+    for(var r2=hr+1;r2<aoa.length;r2++){
+      var row2=aoa[r2]||[], t2=orsNorm(row2[dc]); if(!t2)continue;
+      if(/^FATURAMENTO/.test(t2)){ if(!F.fat)F.fat=serie(row2); bloco=''; }
+      else if(/CUSTO DIRETO/.test(t2)){ F.cd=serie(row2); bloco='cd'; }
+      else if(/CUSTO INDIRETO/.test(t2)){ F.ci=serie(row2); bloco='ci'; }
+      else if(/^IMPOSTOS/.test(t2)){ F.imp=serie(row2); bloco='imp'; }
+      else if(/^TOTAL DE CUSTO/.test(t2)){ F.tot=serie(row2); bloco=''; }
+      else if(/^MARGEM ACUMULADA/.test(t2)){ F.margAc=serie(row2); bloco=''; }
+      else if(t2==='MARGEM'){ F.marg=serie(row2); bloco=''; }
+      else if(/^MARGEM/.test(t2)){ bloco=''; }
+      else if(bloco==='cd'||bloco==='ci'){
+        // peças e materiais de equipamento contam como equipamento
+        var cat=/EQUIP/.test(t2)?'equip':/MAO DE OBRA/.test(t2)?'mo':/MATERIA/.test(t2)?'mat':
+                /SERVIC/.test(t2)?'serv':/TRANSPORT/.test(t2)?'transp':'';
+        if(cat)F.comp[cat]+=serie(row2).tot;
+      }
+    }
+    if(!F.fat)throw new Error('não achei a linha de faturamento');
+    var zero=function(){ return {ac:0,m:F.meses.map(function(){ return 0; }),tot:0}; };
+    ['cd','ci','imp'].forEach(function(f){ if(!F[f])F[f]=zero(); });
+    if(!F.tot){
+      F.tot={ac:F.cd.ac+F.ci.ac+F.imp.ac,m:F.meses.map(function(_,i){ return F.cd.m[i]+F.ci.m[i]+F.imp.m[i]; })};
+      F.tot.tot=F.tot.ac+soma(F.tot.m);
+    }
+    if(!F.marg){
+      F.marg={ac:F.fat.ac-F.tot.ac,m:F.meses.map(function(_,i){ return F.fat.m[i]-F.tot.m[i]; })};
+      F.marg.tot=F.fat.tot-F.tot.tot;
+    }
+    // a margem acumulada é sempre recalculada: o TOTAL dessa linha, na planilha, é um percentual
+    var acc=F.marg.ac;
+    F.margAc={ac:acc,m:F.marg.m.map(function(v){ acc+=v; return acc; }),tot:acc};
+    if(!(F.fat.tot>0))throw new Error('o faturamento total está zerado');
+    return F;
+  }
+  /** Aba de curva ABC: código, descrição, unidade, quantidade e valor (ou custo total), até a
+   *  linha TOTAL. A faixa (A/B/C) da planilha vale quando ela tem a coluna; sem ela, A é até
+   *  80% acumulado e B até 95%. */
+  function orsLeAbc(aoa,nome){
+    var hr=-1, C={};
+    for(var r=0;r<Math.min(aoa.length,40)&&hr<0;r++){
+      var row=aoa[r]||[], cc={};
+      row.forEach(function(v,c){
+        var t=orsNorm(v);
+        if(/^COD/.test(t)&&cc.cod==null)cc.cod=c;
+        else if(/^DESCRI/.test(t)&&cc.desc==null)cc.desc=c;
+        else if(/^UN/.test(t)&&cc.un==null)cc.un=c;
+        else if(/^(QTDE|QUANTIDADE)\.?$/.test(t)&&cc.q==null)cc.q=c;
+        else if(/^(VALOR|CUSTO TOTAL|VALOR TOTAL)$/.test(t)&&cc.v==null)cc.v=c;
+        else if(/^(FAIXA|CLASSE)$/.test(t)&&cc.fx==null)cc.fx=c;
+      });
+      if(cc.desc!=null&&cc.v!=null){ hr=r; C=cc; }
+    }
+    if(hr<0)throw new Error('não achei o cabeçalho (DESCRIÇÃO e VALOR ou CUSTO TOTAL)');
+    var itens=[];
+    for(var r2=hr+1;r2<aoa.length;r2++){
+      var row2=aoa[r2]||[];
+      var cod=orsTxt(C.cod!=null?row2[C.cod]:''), d=orsTxt(row2[C.desc]);
+      if(orsNorm(cod)==='TOTAL'||orsNorm(d)==='TOTAL'||orsNorm(row2[0])==='TOTAL')break;
+      var v=orsNum(row2[C.v]); if(!(v>0))continue;
+      var fx=C.fx!=null?orsNorm(row2[C.fx]):'';
+      itens.push({c:cod,d:d,u:orsTxt(C.un!=null?row2[C.un]:''),q:C.q!=null?orsNum(row2[C.q]):0,
+                  v:Math.round(v*100)/100,fx:/^[ABC]$/.test(fx)?fx:''});
+    }
+    if(!itens.length)throw new Error('nenhum item com valor');
+    itens.sort(function(a,b){ return b.v-a.v; });
+    var total=itens.reduce(function(a,i){ return a+i.v; },0), ac=0;
+    itens.forEach(function(i,ix){
+      i.p=100*i.v/total; ac+=i.p; i.a=ac;
+      if(!i.fx)i.fx=(i.a<=80.0001||ix===0)?'A':(i.a<=95.0001?'B':'C');
+    });
+    var g=String(nome).replace(/^.*curva\s*abc\s*-?\s*/i,'').trim()||String(nome);
+    var gn=orsNorm(g);
+    var rot=gn==='SERVICOS'?'Serviços (composições)':gn==='SERVICOS TERCEIROS'?'Serviços de terceiros':
+            (g.charAt(0).toUpperCase()+g.slice(1).toLowerCase());
+    return {aba:String(nome),grupo:rot,total:Math.round(total*100)/100,itens:itens.slice(0,400)};
+  }
+  function orsLePainel(aoa){
+    var linhas=[];
+    for(var r=0;r<Math.min(aoa.length,6)&&linhas.length<2;r++){
+      var t=(aoa[r]||[]).map(orsTxt).filter(Boolean)[0];
+      if(t)linhas.push(t);
+    }
+    return {titulo:linhas[0]||'',subtitulo:linhas[1]||''};
+  }
+  /* ---------- importação: escolher as abas ---------- */
+  function orsImportar(){
+    if(isReadOnly()){ alert('Seu perfil é só de visualização.'); return; }
+    pickExcelFile(function(file){
+      readWorkbookFile(file).then(function(wb){ orsDialogo(wb,file.name); })
+        .catch(function(e){ alert('Não consegui abrir o arquivo: '+((e&&e.message)||e)); });
+    });
+  }
+  function orsDialogo(wb,arquivo){
+    var ocultas={};
+    ((wb.Workbook&&wb.Workbook.Sheets)||[]).forEach(function(sh){ if(sh&&sh.Hidden)ocultas[sh.name]=true; });
+    var abas=wb.SheetNames.map(function(nome,ix){
+      var tipo=orsTipoAba(nome), o={ix:ix,nome:nome,tipo:tipo,oculta:!!ocultas[nome],dado:null,erro:'',info:''};
+      if(!tipo)return o;
+      try{
+        var aoa=orsAoa(wb,nome);
+        if(tipo==='fat'){
+          o.dado=orsLeFat(aoa);
+          o.info=o.dado.meses.length+' meses ('+orcMesLabel(o.dado.meses[0])+' a '+orcMesLabel(o.dado.meses[o.dado.meses.length-1])+
+            ') · faturamento '+fmtMoedaCurta(o.dado.fat.tot)+' · custo '+fmtMoedaCurta(o.dado.tot.tot);
+        }else if(tipo==='abc'){
+          o.dado=orsLeAbc(aoa,nome);
+          o.info=o.dado.grupo+' · '+o.dado.itens.length+(o.dado.itens.length===1?' item · ':' itens · ')+fmtMoedaCurta(o.dado.total);
+        }else{
+          o.dado=orsLePainel(aoa);
+          o.info='título e data do painel'+(o.dado.subtitulo?(' — '+o.dado.subtitulo):'');
+        }
+      }catch(e){ o.erro=(e&&e.message)||String(e); }
+      return o;
+    });
+    var uso={fat:'números do topo, fluxo mensal, demonstrativo e composição do custo',
+             abc:'concentração de custos e lista dos maiores itens',painel:'cabeçalho'};
+    var back=document.createElement('div'); back.className='segmenu-backdrop';
+    back.innerHTML='<div class="segmenu-panel card" style="max-width:680px">'+
+      '<div class="eyebrow" style="margin-bottom:2px">Importar resumo do orçamento</div>'+
+      '<div class="note" style="margin-bottom:10px">Arquivo <b class="mono">'+escAttr(arquivo)+'</b>. Marque as abas que entram: '+
+        'o painel é montado só com elas. Abas que o painel não usa ficam apagadas.</div>'+
+      '<div class="tbl-wrap" style="max-height:52vh;overflow:auto"><table class="edtbl" style="font-size:12.5px"><tbody>'+
+      abas.map(function(a){
+        var pode=!!(a.tipo&&a.dado&&!a.erro);
+        return '<tr'+(a.tipo?'':' style="opacity:.55"')+'><td style="width:26px"><input type="checkbox" data-orsaba="'+a.ix+'"'+
+            (pode?' checked':' disabled')+'></td>'+
+          '<td><b>'+escAttr(a.nome)+'</b>'+(a.oculta?' <span class="note" style="margin:0">(oculta)</span>':'')+
+          '<div class="note" style="margin:0">'+(a.erro?('<span style="color:var(--crit)">Não deu pra ler: '+escAttr(a.erro)+'</span>')
+            :(a.tipo?(escAttr(a.info)+'<br>entra em: '+uso[a.tipo]):'não usada no painel'))+'</div></td></tr>';
+      }).join('')+
+      '</tbody></table></div>'+
+      '<div class="note" id="orsAviso" style="margin-top:8px"></div>'+
+      '<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:12px">'+
+        '<button class="btn" id="orsCancel">Cancelar</button>'+
+        '<button class="btn primary" id="orsOk">Importar</button></div></div>';
+    document.body.appendChild(back);
+    function fecha(){ back.remove(); }
+    back.addEventListener('pointerdown',function(e){ if(e.target===back)fecha(); });
+    back.querySelector('#orsCancel').addEventListener('click',fecha);
+    var marcadas=function(){
+      return [].slice.call(back.querySelectorAll('[data-orsaba]')).filter(function(cb){ return cb.checked; })
+        .map(function(cb){ return abas[+cb.getAttribute('data-orsaba')]; });
+    };
+    var aviso=function(){
+      var m=marcadas(), el=back.querySelector('#orsAviso');
+      var temFat=m.some(function(a){ return a.tipo==='fat'; }), temAbc=m.some(function(a){ return a.tipo==='abc'; });
+      el.innerHTML=(!temFat&&!temAbc)?'<span style="color:var(--crit)">Marque a FATURAMENTO ou pelo menos uma curva ABC.</span>':
+        (!temFat?'<span style="color:var(--warn)">Sem a FATURAMENTO, o painel fica sem os números do topo, o fluxo mensal e o demonstrativo.</span>':
+        (!temAbc?'<span style="color:var(--warn)">Sem curva ABC, o painel fica sem a concentração de custos e os maiores itens.</span>':''));
+      back.querySelector('#orsOk').disabled=!temFat&&!temAbc;
+    };
+    back.querySelectorAll('[data-orsaba]').forEach(function(cb){ cb.addEventListener('change',aviso); });
+    aviso();
+    back.querySelector('#orsOk').addEventListener('click',function(){
+      var m=marcadas();
+      var fat=m.filter(function(a){ return a.tipo==='fat'; })[0];
+      var pn=m.filter(function(a){ return a.tipo==='painel'; })[0];
+      var abc=m.filter(function(a){ return a.tipo==='abc'; }).map(function(a){ return a.dado; });
+      if(!fat&&!abc.length)return;
+      var res={id:orcNovoId(),arquivo:arquivo,importadoEm:new Date().toISOString(),
+               titulo:pn?pn.dado.titulo:'',subtitulo:pn?pn.dado.subtitulo:'',
+               abas:m.map(function(a){ return a.nome; }),fat:fat?fat.dado:null,abc:abc};
+      ORC_RESUMOS.push(res); ORC_RESUMO_ATIVO=res.id; ORS_TOP=''; ORC_TAB='resumo';
+      fecha(); orcSujo(); go('cad-orc');
+      toast('Resumo importado. Salve o orçamento pra gravar na obra.');
+    });
+  }
+  /* ---------- o painel ---------- */
+  function orsPasso(x){
+    if(!(x>0))return 1;
+    var p=Math.pow(10,Math.floor(Math.log10(x))), m=x/p;
+    return (m<=1?1:m<=2?2:m<=5?5:10)*p;
+  }
+  function orsEixo(v,mi){ return mi?(fmtDec(v/1e6,Math.abs(v)<1e6&&v!==0?1:0)+' mi'):(fmtDec(v/1e3,0)+' mil'); }
+  function orsPct(p){ return (p==null||!isFinite(p))?'—':(fmtDec(100*p,1)+'%'); }
+  function orsR(v){ return fmtBR(v); }
+  /** Fluxo mensal: barras de faturamento e custo total, linha da margem acumulada. */
+  function orsGrafFluxo(F){
+    var n=F.meses.length, W=780, H=300, L=58, R=10, T=12, B=30;
+    var fat=F.fat.m, cus=F.tot.m, mac=F.margAc.m;
+    var todos=fat.concat(cus,mac,[0]);
+    var mx=Math.max.apply(null,todos), mn=Math.min.apply(null,todos);
+    var passo=orsPasso((mx-mn)/6); mx=Math.ceil(mx/passo)*passo; mn=Math.floor(mn/passo)*passo; if(mx<=mn)mx=mn+passo;
+    var mi=(mx-mn)>=3e6;
+    var y=function(v){ return T+(mx-v)/(mx-mn)*(H-T-B); };
+    var gw=(W-L-R)/n, bw=Math.max(3,Math.min(20,gw*0.32));
+    var g='';
+    for(var v=mn;v<=mx+passo/2;v+=passo){
+      g+='<line x1="'+L+'" x2="'+(W-R)+'" y1="'+y(v).toFixed(1)+'" y2="'+y(v).toFixed(1)+'" stroke="var(--line)" stroke-width="'+(Math.abs(v)<passo/2?1.4:0.7)+'"/>'+
+         '<text x="'+(L-6)+'" y="'+(y(v)+3.5).toFixed(1)+'" text-anchor="end" font-size="10.5" fill="var(--muted)">'+orsEixo(v,mi)+'</text>';
+    }
+    var barra=function(x,val,cor,rot){
+      var y0=y(0), y1=y(val), top=Math.min(y0,y1), h=Math.max(0.5,Math.abs(y1-y0));
+      return '<rect x="'+x.toFixed(1)+'" y="'+top.toFixed(1)+'" width="'+bw.toFixed(1)+'" height="'+h.toFixed(1)+'" fill="'+cor+'" rx="1.5"><title>'+rot+': R$ '+orsR(val)+'</title></rect>';
+    };
+    var pts=[];
+    F.meses.forEach(function(k,i){
+      var cx=L+i*gw+gw/2, ml=orcMesLabel(k);
+      g+=barra(cx-bw-1,fat[i],ORS_COR.fat,'Faturamento '+ml)+barra(cx+1,cus[i],ORS_COR.cus,'Custo total '+ml);
+      g+='<text x="'+cx.toFixed(1)+'" y="'+(H-B+16)+'" text-anchor="middle" font-size="10.5" fill="var(--muted)">'+ml+'</text>';
+      pts.push([cx,y(mac[i])]);
+    });
+    g+='<polyline fill="none" stroke="'+ORS_COR.mac+'" stroke-width="2.2" points="'+pts.map(function(p){ return p[0].toFixed(1)+','+p[1].toFixed(1); }).join(' ')+'"/>';
+    pts.forEach(function(p,i){
+      g+='<circle cx="'+p[0].toFixed(1)+'" cy="'+p[1].toFixed(1)+'" r="3" fill="'+ORS_COR.mac+'"><title>Margem acumulada '+orcMesLabel(F.meses[i])+': R$ '+orsR(mac[i])+'</title></circle>';
+    });
+    var leg=function(cor,t,linha){
+      return '<span style="display:inline-flex;align-items:center;gap:6px;margin-right:16px">'+
+        (linha?'<span style="width:18px;height:3px;background:'+cor+';border-radius:2px"></span>':'<span style="width:11px;height:11px;background:'+cor+';border-radius:2px"></span>')+t+'</span>';
+    };
+    return '<svg viewBox="0 0 '+W+' '+H+'" style="width:100%;height:auto;display:block;font-family:inherit">'+g+'</svg>'+
+      '<div class="note" style="margin:6px 0 0;text-align:center">'+leg(ORS_COR.fat,'Faturamento')+leg(ORS_COR.cus,'Custo total')+leg(ORS_COR.mac,'Margem acumulada',true)+'</div>';
+  }
+  function orsComp(F){
+    var c=F.comp;
+    var l=[['Equipamentos',c.equip],['Mão de obra',c.mo],['Materiais',c.mat],['Serviços',c.serv],['Transporte',c.transp]];
+    var tot=l.reduce(function(a,x){ return a+x[1]; },0);
+    return {linhas:l,tot:tot};
+  }
+  function orsGrafComp(F){
+    var cp=orsComp(F), W=380, rh=40, T=6, Lb=96, Rv=118, H=T+cp.linhas.length*rh;
+    var mx=Math.max.apply(null,cp.linhas.map(function(x){ return x[1]; }).concat([1]));
+    var g='';
+    cp.linhas.forEach(function(x,i){
+      var yy=T+i*rh, w=(W-Lb-Rv)*x[1]/mx;
+      g+='<text x="'+(Lb-8)+'" y="'+(yy+rh/2+4)+'" text-anchor="end" font-size="11.5" fill="var(--ink-2)">'+x[0]+'</text>'+
+        '<rect x="'+Lb+'" y="'+(yy+9)+'" width="'+Math.max(0.5,w).toFixed(1)+'" height="'+(rh-18)+'" fill="'+ORS_COR.fat+'" rx="2"><title>'+x[0]+': R$ '+orsR(x[1])+'</title></rect>'+
+        '<text x="'+(Lb+w+6).toFixed(1)+'" y="'+(yy+rh/2+4)+'" font-size="11" fill="var(--ink)">'+fmtMoedaCurta(x[1])+' · '+orsPct(cp.tot?x[1]/cp.tot:0)+'</text>';
+    });
+    return '<svg viewBox="0 0 '+W+' '+H+'" style="width:100%;height:auto;display:block;font-family:inherit">'+g+'</svg>';
+  }
+  function orsRotAcum(F){
+    var m=/AT[EÉ]\s+([A-Za-zÇç]{3})\W?(\d{2,4})/i.exec(F.rotAcum||'');
+    return m?('Até '+m[1].toLowerCase()+'/'+m[2].slice(-2)+' (acum.)'):(F.rotAcum||'Acumulado anterior');
+  }
+  function orsHTML(){
+    var podeEditar=!isReadOnly();
+    var R=orsAtivo();
+    var btImp=podeEditar?'<button class="btn" id="orsImp" title="Planilha de replanejamento (REPLAN): escolha as abas — FATURAMENTO e as CURVAS ABC — e o painel é montado com elas">↥ Importar planilha de resumo</button>':'';
+    if(!R){
+      return '<div class="card"><div class="eyebrow" style="margin-bottom:4px">Nenhum resumo importado</div>'+
+        '<div class="note">Importe a planilha de replanejamento (REPLAN) e escolha as abas que entram. Com a <b>FATURAMENTO</b> o painel '+
+        'mostra os números do topo, o fluxo mensal de faturamento × custo, o demonstrativo mês a mês e a composição do custo por insumo; '+
+        'com as <b>CURVAS ABC</b>, a concentração de custos e os maiores itens. Não mexe na EAP, nos pesos nem na AVA.</div>'+
+        '<div style="margin-top:10px">'+btImp+'</div></div>';
+    }
+    var F=R.fat, abc=R.abc||[];
+    var sel=ORC_RESUMOS.length>1?('<select class="inp" id="orsSel" style="max-width:340px">'+ORC_RESUMOS.slice().reverse().map(function(x){
+        return '<option value="'+x.id+'"'+(x.id===R.id?' selected':'')+'>'+escAttr(x.arquivo||'resumo')+' · '+brDate(String(x.importadoEm||'').slice(0,10))+'</option>';
+      }).join('')+'</select>'):'';
+    var titulo=R.titulo||('Painel de indicadores — '+((selectedObra&&selectedObra.nome)||'obra'));
+    var cab='<div class="card"><div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap">'+
+      '<div><div class="eyebrow" style="margin:0">'+escAttr(titulo)+'</div>'+
+      (R.subtitulo?'<div class="note" style="margin:2px 0 0">'+escAttr(R.subtitulo)+'</div>':'')+
+      '<div class="note" style="margin:2px 0 0">Importado de <b class="mono">'+escAttr(R.arquivo||'—')+'</b> em '+brDate(String(R.importadoEm||'').slice(0,10))+
+        ' · abas: '+escAttr((R.abas||[]).join(', '))+'</div></div>'+
+      '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">'+sel+btImp+
+        (podeEditar?'<button class="btn" id="orsDel" title="Tira este resumo da obra (o orçamento e a EAP ficam)">🗑 Remover resumo</button>':'')+'</div></div></div>';
+    var h=cab;
+    if(F){
+      var n=F.meses.length, iPico=0;
+      F.fat.m.forEach(function(v,i){ if(v>F.fat.m[iPico])iPico=i; });
+      var ultFat=-1; F.fat.m.forEach(function(v,i){ if(v>0)ultFat=i; });
+      var saldo=F.fat.tot-F.fat.ac, mIni=orcMesLabel(F.meses[0]);
+      var acRot=orsRotAcum(F).replace(/^Até /,'').replace(/ \(acum\.\)$/,'');
+      h+='<div class="kpis" style="margin:12px 0">'+
+        kpi('info','Faturamento total previsto',fmtMoedaCurta(F.fat.tot),'contrato completo'+(ultFat>=0?(', até '+orcMesLabel(F.meses[ultFat])):''))+
+        kpi('warn','Custo total previsto',fmtMoedaCurta(F.tot.tot),'direto + indireto + impostos + custo anterior')+
+        kpi(F.marg.tot>=0?'good':'crit','Margem operacional',fmtMoedaCurta(F.marg.tot),orsPct(F.marg.tot/F.fat.tot)+' do faturamento')+
+        kpi('accent','Saldo a faturar ('+mIni+' →)',fmtMoedaCurta(saldo),orsPct(saldo/F.fat.tot)+' do total')+
+        (F.fat.ac?kpi('info','Faturado até '+acRot,fmtMoedaCurta(F.fat.ac),orsPct(F.fat.ac/F.fat.tot)+' do total'):'')+
+        kpi('info','Pico mensal de faturamento',fmtMoedaCurta(F.fat.m[iPico]),orcMesLabel(F.meses[iPico]))+
+      '</div>';
+      h+='<div style="display:flex;flex-wrap:wrap;gap:12px;margin-bottom:12px">'+
+        '<div class="card" style="flex:2 1 520px;min-width:0"><div class="eyebrow">Fluxo mensal — faturamento × custo × margem acumulada</div>'+orsGrafFluxo(F)+'</div>'+
+        '<div class="card" style="flex:1 1 300px;min-width:0"><div class="eyebrow">Composição do custo por insumo (CD + CI)</div>'+orsGrafComp(F)+'</div>'+
+      '</div>';
+      // demonstrativo mensal
+      var linha=function(rot,f,c,i2,im,t,mg,mac,pf,neg){
+        return '<tr'+(neg?' style="font-weight:700;background:var(--elev)"':'')+'><td>'+rot+'</td>'+
+          [f,c,i2,im,t].map(function(v){ return '<td class="r mono">'+orsR(v)+'</td>'; }).join('')+
+          '<td class="r mono"'+(mg<0?' style="color:var(--crit)"':'')+'>'+orsR(mg)+'</td>'+
+          '<td class="r mono"'+(mg<0?' style="color:var(--crit)"':'')+'>'+(f?orsPct(mg/f):'—')+'</td>'+
+          '<td class="r mono"'+(mac<0?' style="color:var(--crit)"':'')+'>'+orsR(mac)+'</td>'+
+          '<td class="r mono">'+orsPct(pf)+'</td></tr>';
+      };
+      var fa=F.fat.ac, linhas='';
+      if(F.rotAcum||F.fat.ac||F.tot.ac)
+        linhas+=linha(orsRotAcum(F),F.fat.ac,F.cd.ac,F.ci.ac,F.imp.ac,F.tot.ac,F.marg.ac,F.margAc.ac,fa/F.fat.tot);
+      F.meses.forEach(function(k,i){
+        fa+=F.fat.m[i];
+        linhas+=linha(orcMesLabel(k),F.fat.m[i],F.cd.m[i],F.ci.m[i],F.imp.m[i],F.tot.m[i],F.marg.m[i],F.margAc.m[i],fa/F.fat.tot);
+      });
+      linhas+=linha('Total',F.fat.tot,F.cd.tot,F.ci.tot,F.imp.tot,F.tot.tot,F.marg.tot,F.margAc.tot,1,true);
+      h+='<div class="card" style="margin-bottom:12px"><div class="eyebrow">Demonstrativo mensal (R$)</div>'+
+        '<div class="tbl-wrap"><table class="edtbl" style="font-size:12px"><thead><tr><th>Mês</th><th class="r">Faturamento</th><th class="r">Custo direto</th>'+
+        '<th class="r">Custo indireto</th><th class="r">Impostos / taxas</th><th class="r">Custo total</th><th class="r">Margem</th><th class="r">Margem %</th>'+
+        '<th class="r">Margem acumulada</th><th class="r">% faturado (acum.)</th></tr></thead><tbody>'+linhas+'</tbody></table></div></div>';
+    }
+    var blocos='';
+    if(F){
+      var cp=orsComp(F);
+      blocos+='<div class="card" style="min-width:0"><div class="eyebrow">Composição do custo (CD + CI)</div>'+
+        '<div class="tbl-wrap"><table class="edtbl" style="font-size:12px"><thead><tr><th>Insumo</th><th class="r">Valor (R$)</th><th class="r">% do total</th></tr></thead><tbody>'+
+        cp.linhas.map(function(x){ return '<tr><td>'+x[0]+'</td><td class="r mono">'+orsR(x[1])+'</td><td class="r mono">'+orsPct(cp.tot?x[1]/cp.tot:0)+'</td></tr>'; }).join('')+
+        '<tr style="font-weight:700;background:var(--elev)"><td>Total</td><td class="r mono">'+orsR(cp.tot)+'</td><td class="r mono">'+orsPct(cp.tot?1:0)+'</td></tr>'+
+        '</tbody></table></div></div>';
+    }
+    if(abc.length){
+      blocos+='<div class="card" style="min-width:0"><div class="eyebrow">Concentração de custos — curvas ABC</div>'+
+        '<div class="tbl-wrap"><table class="edtbl" style="font-size:12px"><thead><tr><th>Grupo</th><th class="r">Nº de itens</th><th class="r">Itens classe A</th>'+
+        '<th class="r">Valor total (R$)</th><th class="r">% do valor na classe A</th></tr></thead><tbody>'+
+        abc.map(function(g){
+          var a=g.itens.filter(function(i){ return i.fx==='A'; }), va=a.reduce(function(s2,i){ return s2+i.v; },0);
+          return '<tr><td>'+escAttr(g.grupo)+'</td><td class="r mono">'+g.itens.length+'</td><td class="r mono">'+a.length+'</td>'+
+            '<td class="r mono">'+orsR(g.total)+'</td><td class="r mono">'+orsPct(g.total?va/g.total:0)+'</td></tr>';
+        }).join('')+'</tbody></table></div></div>';
+    }
+    if(blocos)h+='<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:12px;margin-bottom:12px">'+blocos+'</div>';
+    if(abc.length){
+      var gi=abc.filter(function(g){ return g.aba===ORS_TOP; })[0]||abc[0];
+      var opts=abc.map(function(g){ return '<option value="'+escAttr(g.aba)+'"'+(g===gi?' selected':'')+'>'+escAttr(g.grupo)+'</option>'; }).join('');
+      h+='<div class="card"><div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:6px">'+
+        '<div class="eyebrow" style="margin:0">Top 10 por custo — curva ABC de '+escAttr(gi.grupo.toLowerCase())+'</div>'+
+        (abc.length>1?'<select class="inp" id="orsTop" style="max-width:260px">'+opts+'</select>':'')+'</div>'+
+        '<div class="tbl-wrap"><table class="edtbl" style="font-size:12px"><thead><tr><th>Código</th><th>Descrição</th><th>Unid.</th><th class="r">Quantidade</th>'+
+        '<th class="r">Custo total (R$)</th><th class="r">% do custo</th><th class="r">% acumulado</th><th>Faixa</th></tr></thead><tbody>'+
+        gi.itens.slice(0,10).map(function(i){
+          return '<tr><td class="mono">'+escAttr(i.c)+'</td><td>'+escAttr(i.d)+'</td><td>'+escAttr(i.u)+'</td><td class="r mono">'+(i.q?fmtAuto(i.q):'—')+'</td>'+
+            '<td class="r mono">'+orsR(i.v)+'</td><td class="r mono">'+fmtDec(i.p,2)+'%</td><td class="r mono">'+fmtDec(i.a,2)+'%</td><td>'+escAttr(i.fx)+'</td></tr>';
+        }).join('')+'</tbody></table></div></div>';
+    }
+    return h;
+  }
+  function orsWire(){
+    var bi=document.getElementById('orsImp'); if(bi)bi.addEventListener('click',orsImportar);
+    var bd=document.getElementById('orsDel');
+    if(bd)bd.addEventListener('click',function(){
+      var R=orsAtivo(); if(!R)return;
+      if(!confirm('Tirar o resumo "'+(R.arquivo||'resumo')+'" desta obra? O orçamento e a EAP não mudam.'))return;
+      ORC_RESUMOS=ORC_RESUMOS.filter(function(x){ return x.id!==R.id; });
+      ORC_RESUMO_ATIVO=ORC_RESUMOS.length?ORC_RESUMOS[ORC_RESUMOS.length-1].id:'';
+      orcSujo(); go('cad-orc');
+    });
+    var se=document.getElementById('orsSel');
+    if(se)se.addEventListener('change',function(){ ORC_RESUMO_ATIVO=se.value; ORS_TOP=''; orcSujo(); go('cad-orc'); });
+    var st=document.getElementById('orsTop');
+    if(st)st.addEventListener('change',function(){ ORS_TOP=st.value; go('cad-orc'); });
+  }
   VIEWS['cad-orc']=function(){
     if(!selectedObra)return '<div class="card"><div class="note">Abra uma obra.</div></div>';
     var O=orcAtual();
@@ -27044,8 +27460,14 @@
       (orcTem()?'<button class="btn" id="orcExp">↧ Exportar Excel</button><button class="btn" id="orcLimpar">🗑 Limpar</button>':'')+
       '<button class="btn primary" id="orcSalvar"'+(ORC_DIRTY?'':' disabled')+'>💾 Salvar orçamento</button>';
     var topo=head('Orçamento do projeto','Quadro de quantidades e preços da obra. Dá o peso financeiro de cada atividade para a AVA — não altera o cronograma.',acoes)+orcVersoesHTML()+orcVistaHTML();
-    if(!orcTem())
-      return topo+'<div class="card"><div class="eyebrow" style="margin-bottom:4px">Nenhum orçamento importado</div>'+
+    var abaAtiva=(ORC_TAB==='hist'||ORC_TAB==='rec'||ORC_TAB==='resumo')?ORC_TAB:'eap';
+    if(!orcTem()){
+      /* Sem EAP ainda dá pra ter o resumo: são planilhas diferentes. */
+      var abasV='<div class="subtabs" id="orcTabs" style="margin:0 0 12px">'+
+        '<button class="subtab'+(abaAtiva!=='resumo'?' active':'')+'" data-orctab="eap">EAP e pesos</button>'+
+        '<button class="subtab'+(abaAtiva==='resumo'?' active':'')+'" data-orctab="resumo">Resumo do orçamento</button></div>';
+      if(abaAtiva==='resumo')return topo+abasV+orsHTML();
+      return topo+abasV+'<div class="card"><div class="eyebrow" style="margin-bottom:4px">Nenhum orçamento importado</div>'+
         '<div class="note">Há duas importações:<br>'+
         '<b>↥ Importar estrutura (Compor)</b> — a Planilha de Preços do Compor (aba PLANILHA SALDOS, com Pr. Unitário e Pr. Total): '+
         'traz a EAP, as quantidades e os custos.<br>'+
@@ -27053,6 +27475,7 @@
         'curva prevista — COTA — da AVA). Sem orçamento na obra, ela cria um; com a estrutura do Compor já importada, entra por cima '+
         'dela e acrescenta só a distribuição, casando os itens pela seção e pelo código.<br><br>'+
         'A importação não cria nem altera serviços, lotes ou quantidades do Tempo-Caminho.</div></div>';
+    }
 
     var arv=orcArvore(), total=0;
     arv.raizes.forEach(function(r){ total+=r.peso; });
@@ -27101,10 +27524,12 @@
       '</tbody></table></div></div>';
     /* Duas abas: a EAP, que é o orçamento em si, e o histórico mensal que ele carrega. */
     var abas='<div class="subtabs" id="orcTabs" style="margin:0 0 12px">'+
-      '<button class="subtab'+(ORC_TAB==='hist'?'':' active')+'" data-orctab="eap">EAP e pesos</button>'+
+      '<button class="subtab'+(abaAtiva==='eap'?' active':'')+'" data-orctab="eap">EAP e pesos</button>'+
       '<button class="subtab'+(ORC_TAB==='hist'?' active':'')+'" data-orctab="hist">Histórico mensal</button>'+
       '<button class="subtab'+(ORC_TAB==='rec'?' active':'')+'" data-orctab="rec" title="Estrutura da receita (faturamento), quando ela é diferente da de custo">EAP de receita'+(orcRecTem()?'':' <span class="note" style="margin:0">(vazia)</span>')+'</button>'+
+      '<button class="subtab'+(abaAtiva==='resumo'?' active':'')+'" data-orctab="resumo" title="Painel do replanejamento: faturamento × custo × margem e curvas ABC, importado da planilha">Resumo do orçamento</button>'+
     '</div>';
+    if(ORC_TAB==='resumo')return topo+abas+orsHTML();
     if(ORC_TAB==='hist')return topo+abas+orcHistHTML();
     if(ORC_TAB==='rec')return topo+abas+orcRecHTML(tv);
     return topo+abas+kpis+tabela;
@@ -27179,6 +27604,7 @@
     });
     orcHistWire();
     orcRecWire();
+    orsWire();
     var b=document.getElementById('orcImp'); if(b)b.addEventListener('click',function(){ orcImportar('distribuicao'); });
     var bc=document.getElementById('orcImpCompor'); if(bc)bc.addEventListener('click',function(){ orcImportar('compor'); });
     var br=document.getElementById('orcImpRec'); if(br)br.addEventListener('click',orcRecImportar);
