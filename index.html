@@ -3526,21 +3526,62 @@
     if(!caps.length&&SERV.length)caps.push({nome:'SERVIÇOS DA OBRA',chave:'',sis:SERV.map(function(_,i){ return i; })});
     return caps.slice(0,8);
   }
-  async function pxTempoCaminho(sis){
-    var aE=TCL_EIXO, aP=TCL_POR, aO=TC_HIDDEN_SVC;
-    TCL_EIXO='espaco'; TCL_POR='servico';
-    var ocultos={}; SERV.forEach(function(_,si){ if(sis.indexOf(si)<0)ocultos[si]=true; });
-    TC_HIDDEN_SVC=ocultos;
-    var html='';
-    try{ html=tcLinhasSVG(); }catch(e){ html=''; }
-    TCL_EIXO=aE; TCL_POR=aP; TC_HIDDEN_SVC=aO;
-    if(!html||html.indexOf('<svg')<0)return null;
+  /** O tempo-caminho do slide: o quadro lotes × semanas (o mesmo do relatório do tempo-caminho),
+   *  só com os serviços `sis`, e a legenda das cores embaixo. Sai do mesmo cronograma que a tela
+   *  do Tempo-Caminho mostra. `proporcao` é largura ÷ altura da área do slide: com muitas
+   *  semanas a linha fica mais baixa, senão o quadro vira uma tira estreita no meio do slide. */
+  async function pxTempoCaminho(sis,largCm,altCm){
+    var quer={}; sis.forEach(function(si){ quer[si]=true; });
+    var segs=viewSegs(segsDaTelaTC()||[]).filter(function(g){ return quer[g.si]&&g.dur>0; });
+    var lotIdxs=viewLotIdxs();
+    var cell={}, wIni=0, wFim=0, usados={};
+    segs.forEach(function(sg){
+      if(!SERV[sg.si])return;
+      for(var i=0;i<sg.dur;i++){
+        var q=+((sg.wq||[])[i])||0; if(!(q>0))continue;
+        var w=sg.start+i;
+        if(!wIni||w<wIni)wIni=w; if(w>wFim)wFim=w;
+        var k=w+'::'+sg.li, arr=cell[k]||(cell[k]=[]); if(arr.indexOf(sg.si)<0)arr.push(sg.si);
+        usados[sg.si]=true;
+      }
+    });
+    if(!wIni||!lotIdxs.length)return null;
+    largCm=largCm||31.19; altCm=altCm||11.1;
+    var n=lotIdxs.length, nW=wFim-wIni+1;
+    // letra de ~7,5 pt no slide: converte cm do slide para unidade do desenho
+    var u=Math.max(TCR_BASE,56+n*TCR_CW)/largCm, fsT=0.265*u;
+    var labelW=Math.ceil(fsT*3.7+8), cw=Math.max(TCR_CW,(TCR_BASE-labelW)/n), MW0=labelW+n*cw;
+    var maxLot=0; lotIdxs.forEach(function(li){ maxLot=Math.max(maxLot,String(LOTS[li]||'').length); });
+    var fsL=Math.min(fsT,Math.max(cw*0.95,fsT*0.75));
+    var footH=cw<fsL*4.5?Math.min(140,10+maxLot*fsL*0.62):fsL+10;
+    var legH=(fsT+12)+(fsT+8)*1.2;
+    var ch=Math.max(3,Math.min(TCR_CH*1.6,(MW0*altCm/largCm-footH-legH)/nW));
+    var mat=tcrMatrizSVG(cell,lotIdxs,wIni,wFim,true,{ch:ch,labelW:labelW,fsW:fsT,fsL:fsL});
+    var vb=mat.match(/viewBox="0 0 ([\d.]+) ([\d.]+)"/); if(!vb)return null;
+    var MW=+vb[1], MH=+vb[2];
+    // legenda: quadradinho da cor e o nome do serviço, quebrando linha quando enche
+    var pT=Math.ceil(fsT*0.7), pR=Math.ceil(fsT);
+    var fs=fsT, lh=fs+8, x=labelW, y=pT+MH+fs+12, leg='';
+    SERV.forEach(function(sv,si){
+      if(!usados[si])return;
+      var t=String(sv.n||''), lw=fs*1.3+t.length*fs*0.56+fs*1.6;
+      if(x+lw>MW&&x>labelW){ x=labelW; y+=lh; }
+      leg+='<rect x="'+x.toFixed(1)+'" y="'+(y-fs*0.85).toFixed(1)+'" width="'+fs+'" height="'+fs+'" fill="'+svcColor(sv)+'"/>'+
+        '<text x="'+(x+fs*1.3).toFixed(1)+'" y="'+y.toFixed(1)+'" style="font-size:'+fs+'px" fill="#374151">'+escAttr(t)+'</text>';
+      x+=lw;
+    });
+    var TH=y+fs*0.6, TW=MW+pR;
+    var svg='<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 '+TW.toFixed(2)+' '+TH.toFixed(2)+'">'+
+      '<style>text{font-family:Arial,Helvetica,sans-serif}.axm{fill:#6b7280}</style>'+
+      '<rect x="0" y="0" width="'+TW.toFixed(2)+'" height="'+TH.toFixed(2)+'" fill="#ffffff"/>'+
+      mat.replace(/^<svg[^>]*>/,'<svg x="0" y="'+pT+'" width="'+MW.toFixed(2)+'" height="'+MH.toFixed(2)+'" viewBox="0 0 '+MW.toFixed(2)+' '+MH.toFixed(2)+'" overflow="visible">')+
+      leg+'</svg>';
     var d=document.createElement('div');
     d.style.cssText='position:fixed;left:-20000px;top:0;width:1400px';
-    d.innerHTML=html;
+    d.innerHTML=svg;
     document.body.appendChild(d);
     var png=null;
-    try{ png=await pxSvgParaPng(d.querySelector('svg'),1900); }catch(e){ png=null; }
+    try{ png=await pxSvgParaPng(d.querySelector('svg'),2600); }catch(e){ png=null; }
     d.remove();
     return png;
   }
@@ -3842,11 +3883,11 @@
   function pxSlideTempoCaminho(d,cap,png){
     var corpo=pxCabecalho('Tempo-caminho · '+cap.nome,
       'Tempo-caminho de '+cap.nome.toLowerCase(),
-      'Km da obra na horizontal e o tempo descendo; a régua tracejada é a semana de hoje');
+      'Lotes na horizontal e semanas na vertical, as mais recentes em cima; cada cor é um serviço');
     var id=10, rels=[];
     if(png){
       var ii=d.img(png); rels.push({tipo:'image',i:ii});
-      var w=pxCm(31.19), h=Math.round(w*png.h/png.w), maxH=pxCm(12.2);
+      var w=pxCm(31.19), h=Math.round(w*png.h/png.w), maxH=PX_H-pxCm(3.15)-PXG.corpoY;   // acima das três caixas
       if(h>maxH){ h=maxH; w=Math.round(h*png.w/png.h); }
       corpo+=pxImagem(id++,PXG.regX+Math.round((pxCm(31.19)-w)/2),PXG.corpoY,w,h,'rId2');
     } else {
@@ -4134,7 +4175,7 @@
     var H=pxHistDados();
     pxSlidesHist(d,H,pxNotaPrev(H));
     var pngGeral=null;
-    try{ pngGeral=await pxTempoCaminho(SERV.map(function(_,i){ return i; })); }catch(e){ pngGeral=null; }
+    try{ pngGeral=await pxTempoCaminho(SERV.map(function(_,i){ return i; }),15.52,11.5); }catch(e){ pngGeral=null; }
     pxSlideMarcos(d,pngGeral);
     var caps=pxCapitulos();
     for(var i=0;i<caps.length;i++){
@@ -34670,18 +34711,21 @@
    *  todos os lotes e todas as semanas rotulados. Os rótulos ficam presos na borda (semanas à
    *  esquerda, lotes embaixo) enquanto se rola. O tamanho em pixels é posto por tcrAjusta(). */
   var TCR_CW=18, TCR_CH=12, TCR_BASE=1000;
-  function tcrMatrizSVG(cell,lots,wIni,wFim,umSo){
+  function tcrMatrizSVG(cell,lots,wIni,wFim,umSo,opt){
     var n=Math.max(1,lots.length), nW=Math.max(1,wFim-wIni+1);
-    var labelW=56, cw=Math.max(TCR_CW,(TCR_BASE-labelW)/n), ch=TCR_CH;
+    opt=opt||{};
+    var labelW=opt.labelW||56, cw=Math.max(TCR_CW,(TCR_BASE-labelW)/n), ch=opt.ch||TCR_CH;
     var gW=n*cw, gH=nW*ch;
-    var lfs=Math.min(11,Math.max(5,Math.min(cw-1.5,ch+2))), rot=cw<lfs*4.5;
+    var lfs=opt.fsL||Math.min(11,Math.max(5,Math.min(cw-1.5,ch+2))), rot=cw<lfs*4.5;
+    var lpasso=opt.fsL?Math.max(1,Math.ceil(lfs*1.15/cw)):1;   // lote estreito: rótulo intercalado
     var maxLot=0; lots.forEach(function(li){ maxLot=Math.max(maxLot,String(LOTS[li]||'').length); });
     var footH=rot?Math.min(140,10+maxLot*lfs*0.62):lfs+10;
-    var wkFs=Math.min(11,Math.max(5,ch-2));
+    var wkFs=opt.fsW||Math.min(11,Math.max(5,ch-2));
+    var passo=Math.max(1,Math.ceil((opt.fsW?wkFs*1.25:7)/ch));   // linha baixa: rótulo de semana intercalado
     var ys='', cells='<rect x="0" y="0" width="'+gW.toFixed(2)+'" height="'+gH+'" fill="var(--elev)"/>';
     for(var r=0;r<nW;r++){
       var w=wFim-r, y=r*ch, rotW=rotSem(mondayOf(w));
-      ys+='<text class="axm" x="'+(labelW-4)+'" y="'+(y+ch*0.5+wkFs*0.35).toFixed(2)+'" text-anchor="end" style="font-size:'+wkFs+'px">'+rotW+'</text>';
+      if(r%passo===0)ys+='<text class="axm" x="'+(labelW-4)+'" y="'+(y+ch*0.5+wkFs*0.35).toFixed(2)+'" text-anchor="end" style="font-size:'+wkFs+'px">'+rotW+'</text>';
       for(var c=0;c<n;c++){
         var li=lots[c], arr=cell[w+'::'+li], x=c*cw;
         if(!arr||!arr.length)continue;
@@ -34694,6 +34738,7 @@
     }
     var xs='';
     for(var c2=0;c2<n;c2++){
+      if(c2%lpasso)continue;
       var cx=c2*cw+cw/2, nome=escAttr(LOTS[lots[c2]]);
       xs+=rot?('<text class="axm" transform="translate('+(cx+lfs*0.35).toFixed(2)+',4) rotate(90)" text-anchor="start" style="font-size:'+lfs+'px">'+nome+'</text>')
              :('<text class="axm" x="'+cx.toFixed(2)+'" y="'+(lfs+4)+'" text-anchor="middle" style="font-size:'+lfs+'px">'+nome+'</text>');
