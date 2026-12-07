@@ -14,13 +14,16 @@
 
 -- ------------------------------------------------------------
 -- A1 — gravações de cenários de uma obra num dia (só leitura)
---     Troque o nome da obra e o dia.
+--     Roda do jeito que está: mostra as de HOJE, de todas as obras.
+--     Para uma obra só, ponha parte do nome entre os % (ex.: '%Maring%').
+--     Para outro dia, troque a linha da data por: = date '2026-12-05'
 -- ------------------------------------------------------------
 select
   a.id                                            as auditoria_id,
   a.em at time zone 'America/Sao_Paulo'           as quando_brasilia,
   a.email                                         as quem,
   a.registro_id                                   as cenario_id,
+  o.nome                                          as obra,
   coalesce(a.depois->>'nome', a.antes->>'nome')   as cenario,
   a.antes->'ajustes_manuais'->>'salvoEm'          as antes_salvo_em,
   a.depois->'ajustes_manuais'->>'salvoEm'         as depois_salvo_em,
@@ -29,8 +32,8 @@ select
 from public.auditoria a
 join public.obras o on o.id = a.obra_id
 where a.tabela = 'cenarios'
-  and o.nome ilike '%NOME DA OBRA%'
-  and (a.em at time zone 'America/Sao_Paulo')::date = date 'AAAA-MM-DD'
+  and o.nome ilike '%%'
+  and (a.em at time zone 'America/Sao_Paulo')::date = (now() at time zone 'America/Sao_Paulo')::date
 order by a.em;
 
 
