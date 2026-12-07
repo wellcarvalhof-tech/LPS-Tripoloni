@@ -27402,8 +27402,8 @@
   function orsPct(p){ return (p==null||!isFinite(p))?'—':(fmtDec(100*p,1)+'%'); }
   function orsR(v){ return fmtBR(v); }
   /** Fluxo mensal: barras de faturamento e custo total, linha da margem acumulada. */
-  function orsGrafFluxo(F){
-    var n=F.meses.length, W=780, H=300, L=58, R=10, T=12, B=30;
+  function orsGrafFluxo(F,fmtEixo){
+    var n=F.meses.length, W=780, H=300, L=fmtEixo?72:58, R=10, T=12, B=30;
     var fat=F.fat.m, cus=F.tot.m, mac=F.margAc.m;
     var todos=fat.concat(cus,mac,[0]);
     var mx=Math.max.apply(null,todos), mn=Math.min.apply(null,todos);
@@ -27414,7 +27414,7 @@
     var g='';
     for(var v=mn;v<=mx+passo/2;v+=passo){
       g+='<line x1="'+L+'" x2="'+(W-R)+'" y1="'+y(v).toFixed(1)+'" y2="'+y(v).toFixed(1)+'" stroke="var(--line)" stroke-width="'+(Math.abs(v)<passo/2?1.4:0.7)+'"/>'+
-         '<text x="'+(L-6)+'" y="'+(y(v)+3.5).toFixed(1)+'" text-anchor="end" font-size="10.5" fill="var(--muted)">'+orsEixo(v,mi)+'</text>';
+         '<text x="'+(L-6)+'" y="'+(y(v)+3.5).toFixed(1)+'" text-anchor="end" font-size="10.5" fill="var(--muted)">'+(fmtEixo?fmtEixo(v):orsEixo(v,mi))+'</text>';
     }
     var barra=function(x,val,cor,rot){
       var y0=y(0), y1=y(val), top=Math.min(y0,y1), h=Math.max(0.5,Math.abs(y1-y0));
@@ -27444,15 +27444,15 @@
     var tot=l.reduce(function(a,x){ return a+x[1]; },0);
     return {linhas:l,tot:tot};
   }
-  function orsGrafComp(F){
-    var cp=orsComp(F), W=380, rh=40, T=6, Lb=96, Rv=118, H=T+cp.linhas.length*rh;
+  function orsGrafComp(F,inteiro){
+    var cp=orsComp(F), W=inteiro?420:380, rh=40, T=6, Lb=96, Rv=inteiro?160:118, H=T+cp.linhas.length*rh;
     var mx=Math.max.apply(null,cp.linhas.map(function(x){ return x[1]; }).concat([1]));
     var g='';
     cp.linhas.forEach(function(x,i){
       var yy=T+i*rh, w=(W-Lb-Rv)*x[1]/mx;
       g+='<text x="'+(Lb-8)+'" y="'+(yy+rh/2+4)+'" text-anchor="end" font-size="11.5" fill="var(--ink-2)">'+x[0]+'</text>'+
         '<rect x="'+Lb+'" y="'+(yy+9)+'" width="'+Math.max(0.5,w).toFixed(1)+'" height="'+(rh-18)+'" fill="'+ORS_COR.fat+'" rx="2"><title>'+x[0]+': R$ '+orsR(x[1])+'</title></rect>'+
-        '<text x="'+(Lb+w+6).toFixed(1)+'" y="'+(yy+rh/2+4)+'" font-size="11" fill="var(--ink)">'+fmtMoedaCurta(x[1])+' · '+orsPct(cp.tot?x[1]/cp.tot:0)+'</text>';
+        '<text x="'+(Lb+w+6).toFixed(1)+'" y="'+(yy+rh/2+4)+'" font-size="11" fill="var(--ink)">'+(inteiro?(gerMoeda(x[1])+' · '+(cp.tot?fmtDec(100*x[1]/cp.tot,0):'0')+'%'):(fmtMoedaCurta(x[1])+' · '+orsPct(cp.tot?x[1]/cp.tot:0)))+'</text>';
     });
     return '<svg viewBox="0 0 '+W+' '+H+'" style="width:100%;height:auto;display:block;font-family:inherit">'+g+'</svg>';
   }
@@ -37786,7 +37786,10 @@
     ['Informações',[['i.rs','Valores em R$ (valor das obras, físico-financeiro em R$)',0],
              ['i.regua','Frota da empresa (régua) e tabela pico × frota',1],['i.ppc','PPC e restrições nos indicadores',1],
              ['i.cenario','Nome do cenário ou linha de base usado em cada obra',1],['i.excel','Exportar o histograma para Excel',0],
-             ['i.legendas','Botão de legendas',1]]]];
+             ['i.legendas','Botão de legendas',1]]],
+    ['Previsão de faturamento',[['orc.kpis','Cards de indicadores',1],['orc.obras','Resumo por obra',1],['orc.curva','Curva custo × receita',1],
+             ['orc.tabela','Tabela de faturamento, custos e margem',1],['orc.fluxo','Fluxo mensal (faturamento × custo × margem)',1],
+             ['orc.comp','Composição do custo por insumo',1],['orc.top','Top 10 por custo (curvas ABC)',1]]]];
   var PAINEL_OPC_DEF={}; PAINEL_OPC.forEach(function(g){ g[1].forEach(function(o){ PAINEL_OPC_DEF[o[0]]=!!o[2]; }); });
   /** Lê a configuração do painel e se o usuário tem o painel liberado. Sem a migração 49, fica tudo como antes. */
   async function painelCarrega(){
@@ -38157,7 +38160,7 @@
       try{
         var Ra=orsAtivo();
         r.ors=(Ra&&Ra.fat)?{F:JSON.parse(JSON.stringify(Ra.fat)),pts:orsPontosReal(),arquivo:Ra.arquivo||'',em:Ra.importadoEm||'',
-          titulo:Ra.titulo||'',sub:Ra.subtitulo||''}:null;
+          titulo:Ra.titulo||'',sub:Ra.subtitulo||'',abc:JSON.parse(JSON.stringify(Ra.abc||[]))}:null;
       }catch(e){ r.ors=null; }
       return r;
     } finally {
@@ -40984,6 +40987,8 @@
         soma(y,{ac:x.s,m:x.m,tot:x.tot},F.meses);
       });
     });
+    S.comp={equip:0,mo:0,mat:0,serv:0,transp:0};
+    com.forEach(function(r){ var c=r.ors.F.comp||{}; Object.keys(S.comp).forEach(function(k4){ S.comp[k4]+=+c[k4]||0; }); });
     S.margAc=(function(){ var t=S.marg.ac, m=S.marg.m.map(function(v){ t+=v; return t; }); return {ac:S.marg.ac,m:m,tot:t}; })();
     var acL=Object.keys(acs).sort();
     if(acL.length)S.rotAcum='ACUMULADO ATÉ '+orcMesLabel(acL[0]).toUpperCase();
@@ -41046,7 +41051,53 @@
     return '<div class="card" style="margin-bottom:12px"><div class="eyebrow" style="margin:0">Custo × receita — previsto e realizado</div>'+
       '<div class="note" style="margin:2px 0 6px">Barra = o mês (eixo da direita); linha = acumulado (eixo da esquerda). Previsto = a revisão aberta em Resumo do orçamento; '+
       (np?('realizado = o acumulado das revisões importadas ('+pts.map(function(p){ return orcMesLabel(p.k); }).join(', ')+').'):'sem acumulado realizado nas revisões.')+(extra||'')+'</div>'+
-      '<svg class="chart" data-gerorssvg="'+i+'" style="width:100%;height:auto"></svg></div>';
+      '<svg class="chart" data-gerorssvg="'+i+'" style="width:100%;height:auto"></svg>'+gerOrsChips()+'</div>';
+  }
+  /** As séries da curva (iguais em todas as curvas da aba; ficam guardadas no navegador). */
+  function gerOrsChips(){
+    if(!gerOpc('f.fifiSeries'))return '';
+    var vis=orsCurvaVis();
+    return '<div class="tc-svctoggle" style="margin:8px 0 0">'+FIFI_SERIES.map(function(c){
+      var on=!!vis[c.id];
+      return '<label class="lotchip'+(on?' on':' other')+'" title="'+(c.tipo==='barra'?'Barra do mês':'Linha acumulada')+'">'+
+        '<input type="checkbox" data-gerorsvis="'+c.id+'"'+(on?' checked':'')+'>'+
+        '<span class="swatch" style="background:var('+c.cor+')'+(c.tipo==='barra'?';opacity:.6':'')+'"></span>'+c.rot+'</label>';
+    }).join('')+'</div>';
+  }
+  /** Fluxo mensal e composição do custo, lado a lado. */
+  function gerOrsGraficos(F){
+    var g=[];
+    if(gerOpc('orc.fluxo'))g.push('<div class="card" style="flex:2 1 520px;min-width:0"><div class="eyebrow">Fluxo mensal — faturamento × custo × margem acumulada</div>'+orsGrafFluxo(F,gerMoedaEixo)+'</div>');
+    if(gerOpc('orc.comp')&&F.comp)g.push('<div class="card" style="flex:1 1 320px;min-width:0"><div class="eyebrow">Composição do custo por insumo (CD + CI)</div>'+orsGrafComp(F,true)+'</div>');
+    return g.length?('<div style="display:flex;flex-wrap:wrap;gap:12px;margin-bottom:12px">'+g.join('')+'</div>'):'';
+  }
+  /** Top 10 por custo de uma curva ABC. Por obra: as curvas da obra. Tudo junto: os itens do
+   *  mesmo grupo (serviços, materiais…) de todas as obras, com a obra ao lado; % sobre o grupo somado. */
+  function gerOrsTop(chave,listas){
+    if(!gerOpc('orc.top'))return '';
+    var grupos={}, ordem=[];
+    listas.forEach(function(L){ (L.abc||[]).forEach(function(g){
+      var k=chaveNomeServ(g.grupo||g.aba); if(!grupos[k]){ grupos[k]={grupo:g.grupo||g.aba,itens:[],total:0}; ordem.push(k); }
+      grupos[k].total+=+g.total||0;
+      (g.itens||[]).forEach(function(i){ grupos[k].itens.push({i:i,obra:L.obra}); });
+    }); });
+    if(!ordem.length)return '';
+    GER.orsTop=GER.orsTop||{};
+    var k=ordem.indexOf(GER.orsTop[chave])>=0?GER.orsTop[chave]:ordem[0], G=grupos[k], varias=listas.length>1;
+    var itens=G.itens.slice().sort(function(a,b){ return (b.i.v||0)-(a.i.v||0); }).slice(0,10), ac=0;
+    var opts=ordem.map(function(x){ return '<option value="'+escAttr(x)+'"'+(x===k?' selected':'')+'>'+escAttr(grupos[x].grupo)+'</option>'; }).join('');
+    return '<div class="card" style="margin-bottom:12px"><div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:6px">'+
+      '<div class="eyebrow" style="margin:0">Top 10 por custo — curva ABC de '+escAttr(String(G.grupo).toLowerCase())+(varias?' (obras somadas)':'')+'</div>'+
+      (ordem.length>1?'<select class="esel" data-gerorstop="'+escAttr(chave)+'" style="max-width:280px">'+opts+'</select>':'')+'</div>'+
+      '<div class="tbl-wrap"><table class="edtbl" style="font-size:12px"><thead><tr>'+(varias?'<th>Obra</th>':'')+'<th>Código</th><th>Descrição</th><th>Unid.</th><th class="r">Quantidade</th>'+
+      '<th class="r">Custo total (R$)</th><th class="r">% do custo</th><th class="r">% acumulado</th><th>Faixa</th></tr></thead><tbody>'+
+      itens.map(function(x){
+        var i=x.i, p=G.total?100*(i.v||0)/G.total:0; ac+=p;
+        return '<tr>'+(varias?'<td style="white-space:nowrap">'+escAttr(x.obra)+'</td>':'')+'<td class="mono">'+escAttr(i.c)+'</td><td>'+escAttr(i.d)+'</td><td>'+escAttr(i.u)+'</td>'+
+          '<td class="r mono">'+(i.q?fmtBR(Math.round(i.q)):'—')+'</td><td class="r mono">'+fmtBR(i.v)+'</td><td class="r mono">'+fmtDec(p,0)+'%</td>'+
+          '<td class="r mono">'+fmtDec(ac,0)+'%</td><td>'+escAttr(i.fx)+'</td></tr>';
+      }).join('')+'</tbody></table></div>'+
+      (varias?'<div class="note" style="margin-top:4px">A faixa (A, B, C) é a da curva da própria obra.</div>':'')+'</div>';
   }
   function gerOrsHTML(rs){
     GER_ORS_DESENHO=[];
@@ -41054,34 +41105,33 @@
     var avisoSem=sem.length?('<div class="note" style="margin:0 0 10px;color:var(--warn)">Sem resumo do orçamento importado: '+sem.map(function(r){ return '<b>'+escAttr(r.nome)+'</b>'; }).join(', ')+
       ' (importe a planilha REPLAN em Resumo do orçamento, dentro da obra).</div>'):'';
     if(!com.length)return '<div class="card"><div class="note">Nenhuma das obras selecionadas tem resumo do orçamento importado. Dentro da obra, use <b>Resumo do orçamento → ↥ Importar planilha de resumo</b>.</div></div>';
-    var vis=orsCurvaVis();
-    var chips=gerOpc('f.fifiSeries')?('<div class="tc-svctoggle" style="margin:8px 0 0">'+FIFI_SERIES.map(function(c){
-      var on=!!vis[c.id];
-      return '<label class="lotchip'+(on?' on':' other')+'" title="'+(c.tipo==='barra'?'Barra do mês':'Linha acumulada')+'">'+
-        '<input type="checkbox" data-gerorsvis="'+c.id+'"'+(on?' checked':'')+'>'+
-        '<span class="swatch" style="background:var('+c.cor+')'+(c.tipo==='barra'?';opacity:.6':'')+'"></span>'+c.rot+'</label>';
-    }).join('')+'</div>'):'';
     var ctl='<div class="card" style="margin-bottom:12px"><div class="eyebrow" style="margin:0">Previsão de faturamento e margem operacional</div>'+
       '<div class="note" style="margin:4px 0 0">O Resumo do orçamento de cada obra (planilha de replanejamento): em cima os números, depois a curva custo × receita e a tabela de faturamento, custos e margem. '+
       (GER.modo==='junto'?'<b>Tudo junto</b>: as obras somadas mês a mês.':'<b>Por obra</b>: os cards de todas as obras e, abaixo, a curva e a tabela de cada uma.')+
-      ' Na tabela, clique em custo direto, indireto ou impostos para abrir o detalhamento.</div>'+chips+'</div>';
+      ' Na tabela, clique em custo direto, indireto ou impostos para abrir o detalhamento.</div></div>';
     var h=ctl+avisoSem;
     if(GER.modo==='junto'){
       var S=gerOrsSoma(com), F=S.F;
-      h+='<div class="eyebrow" style="margin:0 0 6px">'+(com.length>1?('Consolidado de '+com.length+' obras'):escAttr(com[0].nome))+'</div>'+gerOrsKpis(F);
-      if(com.length>1)h+=gerOrsTabObras(com);
+      if(gerOpc('orc.kpis'))h+='<div class="eyebrow" style="margin:0 0 6px">'+(com.length>1?('Consolidado de '+com.length+' obras'):escAttr(com[0].nome))+'</div>'+gerOrsKpis(F);
+      if(com.length>1&&gerOpc('orc.obras'))h+=gerOrsTabObras(com);
       var nota=(S.acMeses.length>1?(' Os acumulados das obras vão até meses diferentes ('+S.acMeses.map(orcMesLabel).join(', ')+'): a curva parte do mais antigo.'):'')+
         (S.faltaReal?' Há obra sem acumulado realizado: o realizado somado fica sem ela.':'');
-      h+=gerOrsCurva(F,S.pts,nota);
-      h+=orsTabelaFat(F,{pre:'ger-junto-',dec:0,rotAc:S.acMeses.length>1?'Acumulado (até a revisão de cada obra)':null});
-      if(com.length>1&&com.some(function(r){ return !(r.ors.F.linhas&&r.ors.F.linhas.length); }))
-        h+='<div class="note" style="margin:-6px 0 12px">Há obra com resumo importado antes da tabela aberta: o detalhamento dela não entra nas linhas de dentro dos grupos (os totais entram).</div>';
+      if(gerOpc('orc.curva'))h+=gerOrsCurva(F,S.pts,nota);
+      if(gerOpc('orc.tabela')){
+        h+=orsTabelaFat(F,{pre:'ger-junto-',dec:0,rotAc:S.acMeses.length>1?'Acumulado (até a revisão de cada obra)':null});
+        if(com.length>1&&com.some(function(r){ return !(r.ors.F.linhas&&r.ors.F.linhas.length); }))
+          h+='<div class="note" style="margin:-6px 0 12px">Há obra com resumo importado antes da tabela aberta: o detalhamento dela não entra nas linhas de dentro dos grupos (os totais entram).</div>';
+      }
+      h+=gerOrsGraficos(F);
+      h+=gerOrsTop('junto',com.map(function(r){ return {obra:r.nome,abc:r.ors.abc}; }));
       return h;
     }
-    com.forEach(function(r){ h+='<div style="margin-bottom:4px">'+gerCardTit(r,'<span class="note" style="margin:0 0 0 6px">'+escAttr(r.ors.arquivo||'')+'</span>')+gerOrsKpis(r.ors.F)+'</div>'; });
-    if(com.length>1)h+=gerOrsTabObras(com);
+    if(gerOpc('orc.kpis'))com.forEach(function(r){ h+='<div style="margin-bottom:4px">'+gerCardTit(r,'<span class="note" style="margin:0 0 0 6px">'+escAttr(r.ors.arquivo||'')+'</span>')+gerOrsKpis(r.ors.F)+'</div>'; });
+    if(com.length>1&&gerOpc('orc.obras'))h+=gerOrsTabObras(com);
     com.forEach(function(r){
-      h+='<div style="margin:16px 0 0">'+gerCardTit(r)+gerOrsCurva(r.ors.F,r.ors.pts||[])+orsTabelaFat(r.ors.F,{pre:'ger-'+r.id+'-',dec:0})+'</div>';
+      var b=(gerOpc('orc.curva')?gerOrsCurva(r.ors.F,r.ors.pts||[]):'')+(gerOpc('orc.tabela')?orsTabelaFat(r.ors.F,{pre:'ger-'+r.id+'-',dec:0}):'')+
+        gerOrsGraficos(r.ors.F)+gerOrsTop(r.id,[{obra:r.nome,abc:r.ors.abc}]);
+      if(b)h+='<div style="margin:16px 0 0">'+gerCardTit(r)+b+'</div>';
     });
     return h;
   }
@@ -41104,10 +41154,15 @@
     orsFatLiga(el);
     el.querySelectorAll('[data-gerorsvis]').forEach(function(cb){
       cb.addEventListener('change',function(){
-        var v=orsCurvaVis(); v[cb.getAttribute('data-gerorsvis')]=cb.checked; orsLSGrava('lps.orsCurvaVis',v);
-        var lb=cb.closest('label'); if(lb){ lb.classList.toggle('on',cb.checked); lb.classList.toggle('other',!cb.checked); }
+        var id=cb.getAttribute('data-gerorsvis'), v=orsCurvaVis(); v[id]=cb.checked; orsLSGrava('lps.orsCurvaVis',v);
+        el.querySelectorAll('[data-gerorsvis="'+id+'"]').forEach(function(o){
+          o.checked=cb.checked; var lb=o.closest('label'); if(lb){ lb.classList.toggle('on',cb.checked); lb.classList.toggle('other',!cb.checked); }
+        });
         gerOrsDesenha(el);
       });
+    });
+    el.querySelectorAll('[data-gerorstop]').forEach(function(se){
+      se.addEventListener('change',function(){ GER.orsTop=GER.orsTop||{}; GER.orsTop[se.getAttribute('data-gerorstop')]=se.value; gerRender(); });
     });
   }
 
