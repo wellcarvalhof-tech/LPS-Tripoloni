@@ -22691,6 +22691,40 @@
       peakByResource:peakByResource,grandTotal:grandTotal+grandTotalIndireto,grandTotalDireto:grandTotal,grandTotalIndireto:grandTotalIndireto,tw:tw,
       porConsumidor:porCons};
   }
+  /** Previsto e realizado por consumidor (serviço, macro-grupo, apoio somado e "sem serviço
+   *  previsto"), semana a semana, de um tipo de recurso ('funcao'|'equipamento'|'todos'). Sai da
+   *  mesma conta do gráfico (hist.porConsumidor). O realizado apontado de cada recurso é rateado
+   *  entre os consumidores que o previam na semana, pelo previsto de cada um. */
+  function histSeriesPorConsumidor(hist,tipo){
+    var tw=hist.tw||0, PC=hist.porConsumidor||{}, out={}, ordem=[];
+    var z=function(){ var a=[]; for(var i=0;i<tw;i++)a.push(0); return a; };
+    var ok=function(rid){ var r=recursoPorId(rid); return !!r&&(tipo==='todos'||r.tipo===tipo); };
+    var linha=function(k,n,t){ if(!out[k]){ out[k]={k:k,n:n,tipo:t,prev:z(),real:z()}; ordem.push(k); } return out[k]; };
+    var chaveDe=function(k){ return PC[k].tipo==='apoio'?'apoio':k; };
+    SERV.forEach(function(s){ if(PC['s:'+s.id])linha('s:'+s.id,s.n,'servico'); });
+    Object.keys(PC).forEach(function(k){ if(PC[k].tipo==='servico')linha(k,PC[k].n,'servico'); });
+    Object.keys(PC).forEach(function(k){ if(PC[k].tipo==='macro')linha(k,PC[k].n+' (macro-grupo)','macro'); });
+    Object.keys(PC).forEach(function(k){ if(PC[k].tipo==='apoio')linha('apoio','Apoio Administrativo (indireto)','apoio'); });
+    var usa={};
+    Object.keys(PC).forEach(function(k){ Object.keys(PC[k].rec).forEach(function(rid){
+      if(!ok(rid))return;
+      (usa[rid]=usa[rid]||[]).push(k);
+      var t=PC[k].rec[rid].t, L=out[chaveDe(k)];
+      for(var i=0;i<tw;i++)L.prev[i]+=t[i]||0;
+    }); });
+    var datas=[]; for(var w=1;w<=tw;w++)datas.push(calWeekDate(w).toISOString().slice(0,10));
+    RECURSOS.forEach(function(r){
+      if(!ok(r.id))return;
+      var ks=usa[r.id]||[];
+      for(var i=0;i<tw;i++){
+        var rv=realRec(r.id,datas[i],'todos'); if(!(rv>0))continue;
+        var tot=0; ks.forEach(function(k){ tot+=PC[k].rec[r.id].t[i]||0; });
+        if(tot<=0){ linha('semprev','Sem serviço previsto (mobilizado fora do previsto)','semprev').real[i]+=rv; continue; }
+        ks.forEach(function(k){ var p=PC[k].rec[r.id].t[i]||0; if(p>0)out[chaveDe(k)].real[i]+=rv*p/tot; });
+      }
+    });
+    return ordem.map(function(k){ return out[k]; });
+  }
   function histApoioNome(a){ return 'Apoio: '+([a.n1,a.n2,a.n3].filter(function(x){ return x&&String(x).trim(); }).join(' › ')||'(sem nome)'); }
   function saveRecursoField(ri,inp){
     var r=RECURSOS[ri]; if(!r)return;
@@ -31634,38 +31668,61 @@
     });
 
     /* ---- Previsto × realizado por serviço ---- */
-    var spr=computeServicePR(computeHistogram(),'todos','todas','todos');
+    /* Mão de obra e equipamento em linhas separadas: somar operador com escavadeira não diz
+     * nada a ninguém. Cada tipo tem o seu rateio do realizado (o apontamento de um equipamento
+     * só se divide entre os serviços que previam aquele equipamento). */
+    var histV=D.hist||computeHistogram();
+    var spr=computeServicePR(computeHistogram(),'todos','todas','todos');   // total: usado nos gráficos por serviço
+    /* Mão de obra e equipamento em linhas separadas: somar operador com escavadeira não diz
+     * nada a ninguém. A base é a mesma conta do gráfico (porConsumidor): serviço sob macro-grupo
+     * aparece no grupo, como no histograma, e o TOTAL DA OBRA bate com as barras. */
+    var tiposV=[{t:'funcao',rot:'mão de obra'},{t:'equipamento',rot:'equipamento'}];
+    var ordV=histSeriesPorConsumidor(histV,'todos').map(function(L){ return {k:L.k,n:L.n,tipo:L.tipo}; });
+    var porTipoV={};
+    tiposV.forEach(function(T){ var m={}; histSeriesPorConsumidor(histV,T.t).forEach(function(L){ m[L.k]=L; }); porTipoV[T.t]=m; });
     var wsV=wb.addWorksheet('Serviços · prev x real',{views:[{state:'frozen',xSplit:2,ySplit:1}]});
     var cabV=['Serviço','Medida'];
     D.pers.forEach(function(pe){ cabV.push(pe.lab); });
     cabV.push(histXlsTotalLabel(D));
-    relCabecalho(wsV,cabV,[34,12].concat((function(){var a=[];for(var i=0;i<nP;i++)a.push(9);a.push(20);return a;})()));
-    function parServico(rotulo,chave,cor){
-      // spr vem indexado pela obra inteira; aqui só a janela entra na planilha
-      var paT=spr.previsto[chave]||[], raT=spr.realizado[chave]||[];
-      var paJ=D.semanas.map(function(w){ return paT[w-1]||0; });
-      var raJ=D.semanas.map(function(w){ return raT[w-1]||0; });
-      var temP=0,temR=0;
-      for(var i=0;i<D.tw;i++){ temP+=paJ[i]||0; temR+=raJ[i]||0; }
-      if(temP<=0&&temR<=0)return;
-      var pa=D.porPeriodo(paJ), ra=D.porPeriodo(raJ);
-      // o total é a soma DAS COLUNAS — no mês, dos picos mensais; na semana, recurso-semana
-      var somaCol=function(a){ var t=0; for(var i=0;i<nP;i++)t+=(a[i]||0); return t; };
-      [['Previsto',pa,somaCol(pa)],['Realizado',ra,somaCol(ra)]].forEach(function(par){
-        var lin=[rotulo,par[0]];
-        for(var i=0;i<nP;i++)lin.push(Math.round((par[1][i]||0)*100)/100);
-        lin.push(Math.round(par[2]*100)/100);
-        var r=wsV.addRow(lin); r.font={size:10,bold:par[0]==='Realizado'};
-        for(var c=3;c<=3+nP;c++)r.getCell(c).numFmt='#,##0.0';
-        if(cor)r.getCell(1).font={size:10,color:{argb:cor}};
+    relCabecalho(wsV,cabV,[34,24].concat((function(){var a=[];for(var i=0;i<nP;i++)a.push(9);a.push(20);return a;})()));
+    // o total é a soma DAS COLUNAS — no mês, dos picos (ou médias) mensais; na semana, recurso-semana
+    var somaCol=function(a){ var t=0; for(var i=0;i<nP;i++)t+=(a[i]||0); return t; };
+    var janela=function(arr){ return D.semanas.map(function(w){ return (arr||[])[w-1]||0; }); };
+    var temAlgo=function(a){ for(var i=0;i<a.length;i++)if(a[i]>0.0001)return true; return false; };
+    var linhaV=function(rotulo,medida,vals,estilo){
+      var lin=[rotulo,medida];
+      for(var i=0;i<nP;i++)lin.push(Math.round((vals[i]||0)*100)/100);
+      lin.push(Math.round(somaCol(vals)*100)/100);
+      var r=wsV.addRow(lin); r.font={size:10,bold:!!estilo.bold};
+      for(var c=3;c<=3+nP;c++)r.getCell(c).numFmt='#,##0.0';
+      if(estilo.cor)r.getCell(1).font={size:10,bold:!!estilo.bold,color:{argb:estilo.cor}};
+      if(estilo.fundo)for(var c2=1;c2<=3+nP;c2++)r.getCell(c2).fill={type:'pattern',pattern:'solid',fgColor:{argb:estilo.fundo}};
+    };
+    ordV.forEach(function(o){
+      var cor=o.tipo==='semprev'?'FFB03030':null;
+      tiposV.forEach(function(T){
+        var L=porTipoV[T.t][o.k]; if(!L)return;
+        var paJ=janela(L.prev), raJ=janela(L.real);
+        if(!temAlgo(paJ)&&!temAlgo(raJ))return;
+        if(o.tipo!=='semprev')linhaV(o.n,'Previsto · '+T.rot,D.porPeriodo(paJ),{cor:cor});
+        linhaV(o.n,'Realizado · '+T.rot,D.porPeriodo(raJ),{cor:cor,bold:true});
+      });
+    });
+    if(wsV.rowCount===1)wsV.addRow(['(nenhum serviço com recurso previsto ou apontado)']);
+    else{
+      /* Total da obra por tipo: soma semana a semana de todas as linhas e só depois o pico (ou a
+       * média) do período — a soma dos picos de cada serviço daria um número que nunca existiu. */
+      wsV.addRow([]);
+      tiposV.forEach(function(T){
+        var tp=D.semanas.map(function(){ return 0; }), tr=tp.slice(), m=porTipoV[T.t];
+        Object.keys(m).forEach(function(k){ janela(m[k].prev).forEach(function(v,i){ tp[i]+=v; }); janela(m[k].real).forEach(function(v,i){ tr[i]+=v; }); });
+        if(!temAlgo(tp)&&!temAlgo(tr))return;
+        linhaV('TOTAL DA OBRA','Previsto · '+T.rot,D.porPeriodo(tp),{bold:true,fundo:'FFEFF3F8'});
+        linhaV('TOTAL DA OBRA','Realizado · '+T.rot,D.porPeriodo(tr),{bold:true,fundo:'FFEFF3F8'});
       });
     }
-    SERV.forEach(function(s,si){ parServico(s.n,'s'+si,null); });
-    parServico('Apoio Administrativo (indireto)','apoio',null);
-    parServico('Sem serviço previsto (mobilizado fora do previsto)','semprev','FFB03030');
-    if(wsV.rowCount===1)wsV.addRow(['(nenhum serviço com recurso previsto ou apontado)']);
     wsV.addRow([]);
-    var notaV=wsV.addRow(['O previsto por serviço vem da equipe típica × equipes ativas na semana. O realizado é apontado por recurso e semana, sem serviço: aqui ele é rateado entre os serviços que previam aquele recurso na semana, proporcional ao previsto de cada um. O que foi apontado sem nenhum serviço prevendo aparece em "Sem serviço previsto".'+
+    var notaV=wsV.addRow(['Mão de obra e equipamento em linhas separadas. O previsto é o mesmo do gráfico do histograma: equipe típica × equipes ativas na semana; serviço que está num macro-grupo aparece na linha do grupo. O realizado é apontado por recurso e semana, sem serviço: aqui ele é rateado entre os serviços que previam aquele recurso na semana, proporcional ao previsto de cada um. O que foi apontado sem nenhum serviço prevendo aparece em "Sem serviço previsto". O TOTAL DA OBRA soma os serviços semana a semana e só depois tira o valor do período.'+
       (D.periodo==='mes'?(D.media?' Por mês, cada coluna é a média das semanas do mês e o total soma os meses.':' Por mês, cada coluna é o pico do mês e o total soma os meses — é a leitura das abas HISTOGRAMA da planilha da obra, não recurso-semana.'):'')]);
     notaV.font={size:9,italic:true};
 
