@@ -1,7 +1,8 @@
 -- 52 — Equipamentos "diurnos" passam a ter o nome padrão, em TODAS as obras
 --
--- "Diurno/diurna" só servia para sinalizar o turno (os "noturnos" o painel gerencial já deixa
--- de fora desde a lps-v302). Aqui o recurso do histograma perde o termo:
+-- "Diurno/diurna" só servia para sinalizar o turno. (Os "noturnos" ficam com o nome: são a
+-- máquina do 2º turno e contam — desde a lps-v304 o sistema os mostra com o nome convencional
+-- e a marca "2º turno", e o painel soma com o de mesmo nome.) Aqui o recurso perde o termo:
 --   "ESCAVADEIRA HIDRÁULICA DIURNA"  ->  "ESCAVADEIRA HIDRÁULICA"
 --   "CB - CAMINHÃO BASCULANTE (DIURNO)"  ->  "CB - CAMINHÃO BASCULANTE"
 -- Só equipamentos; funções (mão de obra) não são tocadas.
