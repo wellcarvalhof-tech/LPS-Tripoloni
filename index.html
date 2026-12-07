@@ -2366,7 +2366,7 @@
    * mesmo nome no painel gerencial. */
   function recEhNoturno(n){ return /\bNOTURN[AO]\b/i.test(String(n||'')); }
   function recNomeConv(n){
-    var t=String(n==null?'':n).replace(/[\s\-–(]*\b(no|di)turn[ao]\b\)?/gi,'').replace(/\s+/g,' ').replace(/[\s\-–]+$/,'').trim();
+    var t=String(n==null?'':n).replace(/[\s\-–(]*\b(?:noturn|diurn)[ao]\b\)?/gi,'').replace(/\s+/g,' ').replace(/[\s\-–]+$/,'').trim();
     return t||String(n==null?'':n).trim();
   }
   function recNoturnoR(r){ return !!r&&r.tipo==='equipamento'&&recEhNoturno(r.n); }
@@ -39791,6 +39791,16 @@
        if(c&&c!=='CB'&&c!=='CBM')return false;
        if(!/BASCULANTE/.test(n)||/ROLL|PASSAGEIRO/.test(n))return false;
        return /MINERIO/.test(n)||/^CAMINHAO BASCULANTE$/.test(sn)||/^BASCULANTE$/.test(sn);
+     }},
+    /* Rolo compactador vibratório: liso, pé de carneiro (PDCA) e o genérico são o mesmo
+     * equipamento no painel (família RV do inventário). Tandem, pneus, tamping, mini rolo e
+     * Hyster são outros. */
+    {k:'__junta_rolovib',n:'RV - ROLO COMPACTADOR VIBRATORIO (todos)',cat:'MAQUINA PESADA',fams:['RV'],
+     casa:function(nome){
+       var p=ginvSepara(nome), c=ginvN(p.cod), n=ginvN(nome);
+       if(c==='RV')return true;
+       if(c)return false;
+       return /ROLO (COMPACTADOR )?VIBRATORIO/.test(n)&&!/TANDEM|PNEU|TAMPING|MINI|HYSTER|CHAPA/.test(n);
      }}
   ];
   function gerJuntaPorK(k){ var a=null; GER_JUNTA.forEach(function(j){ if(j.k===k)a=j; }); return a; }
@@ -39803,7 +39813,7 @@
   function gerJuntaRecs(recs){
     var out=[], por={};
     (recs||[]).forEach(function(x){
-      if(x.tipo==='equipamento'&&/(no|di)turn[ao]/i.test(String(x.n||''))){
+      if(x.tipo==='equipamento'&&/(noturn|diurn)[ao]/i.test(String(x.n||''))){
         var nc=recNomeConv(x.n); x=Object.assign({},x,{n:nc,k:chaveNomeServ(nc)});
       }
       var j=gerJuntaDe(x), chave=j?j.k:(x.tipo+'|'+x.k);
@@ -40416,6 +40426,13 @@
     if(gerMedia()){ var t=0; per.idx.forEach(function(i){ t+=serie[i]||0; }); return per.idx.length?Math.round(t/per.idx.length):0; }
     var m=0; per.idx.forEach(function(i){ m=Math.max(m,serie[i]||0); }); return m;
   }
+  /** Os equipamentos principais de terraplenagem e pavimentação, na ordem em que aparecem no
+   *  topo do filtro "Equipamento". Pelo código da família (ES, CB...). -1 = não é principal. */
+  var GER_EQ_PRINC=['ES','CB','MN','RV','RP','TE','PC','CP','TP','RTD','VA','REC','RES','FRS','CE'];
+  function gerEqPrincipal(k,nome){
+    var j=gerJuntaPorK(k), c=j?(j.fams[0]||''):ginvN(ginvSepara(nome).cod);
+    return GER_EQ_PRINC.indexOf(c);
+  }
   /** Opções dos filtros, juntando o que existe nas obras selecionadas. */
   function gerHfOpcoes(rs){
     var fun={}, grp={}, eqp={};
@@ -40428,14 +40445,17 @@
       }
     }); });
     var ord=function(m){ return Object.keys(m).sort(function(a,b){ return String(m[a]).localeCompare(String(m[b]),'pt-BR'); }); };
-    return {fun:fun,funK:ord(fun),grp:grp,grpK:ord(grp),eqp:eqp,eqpK:ord(eqp)};
+    var eqpK=ord(eqp), pri=function(k){ return gerEqPrincipal(k,eqp[k]); };
+    var prin=eqpK.filter(function(k){ return pri(k)>=0; }).sort(function(a,b){ return pri(a)-pri(b)||String(eqp[a]).localeCompare(String(eqp[b]),'pt-BR'); });
+    var resto=eqpK.filter(function(k){ return pri(k)<0; });
+    return {fun:fun,funK:ord(fun),grp:grp,grpK:ord(grp),eqp:eqp,eqpK:prin.concat(resto),eqpNPrin:prin.length};
   }
   function gerHistSel(rs){
     if(gerDir()&&!gerOpc('f.hist')&&!gerOpc('i.excel'))return '';
     var hf=GER.hf, O=gerHfOpcoes(rs||gerProntas()), soBotoes=gerDir()&&!gerOpc('f.hist');
     var sel=function(k,rot,ops,val){
       return '<label style="font-size:12px;display:flex;align-items:center;gap:5px">'+rot+' <select class="esel" data-gerhf="'+k+'" style="max-width:220px">'+
-        ops.map(function(o){ return '<option value="'+escAttr(o[0])+'"'+(o[0]===val?' selected':'')+'>'+escAttr(o[1])+'</option>'; }).join('')+'</select></label>';
+        ops.map(function(o){ if(o[2]==='sep')return '<option disabled>──────────</option>'; return '<option value="'+escAttr(o[0])+'"'+(o[0]===val?' selected':'')+'>'+escAttr(o[1])+'</option>'; }).join('')+'</select></label>';
     };
     var h='';
     h+=sel('hist','Recursos',[['mo','Mão de obra'],['eq','Equipamentos'],['todos','Tudo']],GER.hist);
@@ -40445,7 +40465,9 @@
     }
     if(GER.hist!=='mo'){
       h+=sel('grupo','Grupo de equip.',[['','Todos']].concat(O.grpK.map(function(k){ return [k,O.grp[k]]; })),hf.grupo);
-      h+=sel('equip','Equipamento',[['','Todos']].concat(O.eqpK.map(function(k){ return [k,O.eqp[k]]; })),hf.equip);
+      var eqOps=O.eqpK.map(function(k){ return [k,O.eqp[k]]; });
+      if(O.eqpNPrin&&O.eqpNPrin<eqOps.length)eqOps.splice(O.eqpNPrin,0,['','','sep']);
+      h+=sel('equip','Equipamento',[['','Todos']].concat(eqOps),hf.equip);
     }
     h+=sel('parte','Realizado',[['todos','Próprio + terceiro'],['proprio','Só próprio'],['terceiro','Só terceiro']],hf.parte);
     h+=sel('per','Período',[['semana','Semanal'],['mes','Mensal (pico)'],['mesmedia','Mensal (média)']],hf.per);
