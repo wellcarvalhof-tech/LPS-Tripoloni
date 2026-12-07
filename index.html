@@ -848,6 +848,7 @@
       <div class="top-right">
         <button class="btn primary" id="topSaveBtn" style="display:none" title="Salvar todas as alterações pendentes nesta obra">💾 Salvar alterações</button>
         <button class="icon-btn" id="topReloadBtn" title="Recarregar os dados desta obra do servidor" aria-label="atualizar" style="display:none">⟳</button>
+        <button class="icon-btn" id="topBackupBtn" title="Backup de segurança: baixar um arquivo com todos os dados da obra, ou um dos backups automáticos (03h, 09h, 15h e 21h)" aria-label="backup" style="display:none;width:auto;padding:0 10px;gap:6px">🛡 Backup</button>
         <button class="icon-btn" id="presBtn" title="Quem está no app agora" style="display:none;width:auto;padding:0 10px;gap:6px">👥 <b id="presCount">0</b></button>
         <span class="pill warn" id="roleBadge" style="display:none;align-items:center"></span>
         <div class="obra-sel" id="lotViewBtn" title="Filtrar quais lotes aparecem na matriz, no histograma e nas curvas (o cronograma continua calculado com todos)" style="display:none"><span class="k">Lotes</span><b id="lotViewName">Todos</b><span style="opacity:.5">▾</span></div>
@@ -2245,8 +2246,123 @@
   function refreshTopSaveBtn(){
     var rb=document.getElementById('topReloadBtn');
     if(rb)rb.style.display=(selectedObra&&!OFFLINE_MODE)?'grid':'none';
+    var bk=document.getElementById('topBackupBtn');
+    if(bk)bk.style.display=(SB&&!OFFLINE_MODE&&(selectedObra||(window._OBRAS||[]).length))?'inline-flex':'none';
     var b=document.getElementById('topSaveBtn'); if(!b)return;
     b.style.display=(selectedObra&&hasAnyDirty())?'inline-flex':'none';
+  }
+  /* ---------- Backup de segurança (migração 53) ----------
+   * O banco gera sozinho, às 03h, 09h, 15h e 21h, um retrato de cada obra (a linha da obra e
+   * todas as tabelas dela) na tabela `backups` — só quando a obra mudou. O botão da faixa
+   * superior baixa um arquivo .json com o retrato de agora (e o grava no banco como "manual")
+   * ou um dos guardados. Restaurar: sql/RESTAURAR_cenario_ou_obra.sql. */
+  function bkpNomeArq(nome,quando){
+    var d=quando?new Date(quando):new Date(), p=function(n){ return String(n).padStart(2,'0'); };
+    var q=d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate())+'_'+p(d.getHours())+'h'+p(d.getMinutes());
+    return 'LPS_backup_'+(String(nome||'obra').replace(/[\\/:*?"<>|]+/g,'_').replace(/\s+/g,'_').trim()||'obra')+'_'+q+'.json';
+  }
+  function bkpBaixa(obj,nomeArq){
+    var blob=new Blob([JSON.stringify(obj)],{type:'application/json'});
+    var url=URL.createObjectURL(blob), a=document.createElement('a');
+    a.href=url; a.download=nomeArq;
+    document.body.appendChild(a); a.click(); document.body.removeChild(a);
+    setTimeout(function(){ URL.revokeObjectURL(url); },4000);
+    return blob.size;
+  }
+  function bkpTam(n){ n=+n||0; return n>=1048576?(fmtDec(n/1048576,1)+' MB'):(Math.max(1,Math.round(n/1024))+' KB'); }
+  function bkpQuando(iso){ try{ return new Date(iso).toLocaleString('pt-BR',{day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit'}); }catch(e){ return String(iso); } }
+  function bkpErro(e){
+    var m=(e&&e.message)||String(e||'');
+    if(/backup_exportar|backups|does not exist|schema cache|function/i.test(m))
+      return 'O backup ainda não está ligado no banco. Rode a migração sql/53_backups_automaticos.sql no SQL Editor do Supabase.';
+    return m;
+  }
+  async function bkpExporta(obraId){
+    var r=await SB.rpc('backup_exportar',{_obra:obraId});
+    if(r.error)throw r.error;
+    return r.data;
+  }
+  async function bkpDialogo(){
+    if(!SB){ toast('Entre no sistema antes.'); return; }
+    var ob=selectedObra, todas=(window._OBRAS||[]).filter(function(o){ return o&&o.id; });
+    var back=document.createElement('div'); back.className='segmenu-backdrop';
+    back.innerHTML='<div class="segmenu-panel card" style="max-width:640px;width:100%">'+
+      '<div class="eyebrow" style="margin-bottom:4px">Backup de segurança</div>'+
+      '<div class="note" style="margin:0 0 10px">O banco guarda sozinho um backup de todas as obras às <b>03h, 09h, 15h e 21h</b> (só quando a obra mudou). '+
+        'Aqui você baixa um arquivo com tudo da obra — cronograma, cenários, quantidades, recursos, apontamentos, produção, apoio — para guardar onde quiser.</div>'+
+      '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">'+
+        (ob?'<button class="btn primary" id="bkpObra">⬇ Baixar backup de "'+escAttr(ob.nome)+'" agora</button>':'')+
+        (todas.length>1?'<button class="btn" id="bkpTodas">⬇ Todas as minhas obras ('+todas.length+')</button>':'')+
+      '</div>'+
+      '<div id="bkpMsg" class="note" style="margin:0 0 8px"></div>'+
+      (ob?('<div style="font-size:12.5px;font-weight:600;margin:4px 0">Backups guardados no banco — '+escAttr(ob.nome)+'</div>'+
+        '<div class="tbl-wrap" id="bkpLista" style="max-height:40vh;overflow:auto;border:1px solid var(--line);border-radius:8px"><div class="note" style="padding:8px">Carregando…</div></div>'):'')+
+      '<div style="display:flex;justify-content:flex-end;margin-top:12px"><button class="btn" id="bkpFecha">Fechar</button></div></div>';
+    document.body.appendChild(back);
+    var fecha=function(){ back.remove(); };
+    var msg=function(t,erro){ var m=back.querySelector('#bkpMsg'); if(m){ m.innerHTML=t; m.style.color=erro?'var(--crit)':''; } };
+    back.addEventListener('pointerdown',function(e){ if(e.target===back)fecha(); });
+    back.querySelector('#bkpFecha').addEventListener('click',fecha);
+    var trava=function(on){ back.querySelectorAll('#bkpObra,#bkpTodas,[data-bkpbaixa]').forEach(function(b){ b.disabled=on; }); };
+    var lista=async function(){
+      var el=back.querySelector('#bkpLista'); if(!el||!ob)return;
+      try{
+        await sbRequireSession();
+        var r=await SB.from('backups').select('id,em,tipo,email,tamanho').eq('obra_id',ob.id).order('em',{ascending:false}).limit(60);
+        if(r.error)throw r.error;
+        var L=r.data||[];
+        el.innerHTML=L.length?('<table class="edtbl" style="font-size:12px"><thead><tr><th></th><th>Quando</th><th>Tipo</th><th class="r">Tamanho</th><th>Quem</th></tr></thead><tbody>'+
+          L.map(function(b){
+            return '<tr><td><button class="btn" data-bkpbaixa="'+b.id+'" data-bkpem="'+escAttr(b.em)+'" style="padding:2px 9px;font-size:11.5px">⬇ baixar</button></td>'+
+              '<td style="white-space:nowrap">'+escAttr(bkpQuando(b.em))+'</td><td>'+(b.tipo==='auto'?'automático':'manual')+'</td>'+
+              '<td class="r mono">'+bkpTam(b.tamanho)+'</td><td>'+escAttr(b.email||'—')+'</td></tr>';
+          }).join('')+'</tbody></table>'):'<div class="note" style="padding:8px">Nenhum backup guardado ainda — o primeiro automático sai no próximo horário (03h, 09h, 15h ou 21h).</div>';
+        el.querySelectorAll('[data-bkpbaixa]').forEach(function(b){ b.addEventListener('click',async function(){
+          trava(true); msg('Baixando o backup de '+escAttr(bkpQuando(b.getAttribute('data-bkpem')))+'…');
+          try{
+            var r2=await SB.from('backups').select('dados').eq('id',+b.getAttribute('data-bkpbaixa')).single();
+            if(r2.error)throw r2.error;
+            var t=bkpBaixa(r2.data.dados,bkpNomeArq(ob.nome,b.getAttribute('data-bkpem')));
+            msg('Arquivo baixado ('+bkpTam(t)+').');
+          }catch(e){ msg(escAttr(bkpErro(e)),true); }
+          trava(false);
+        }); });
+      }catch(e){ el.innerHTML='<div class="note" style="padding:8px;color:var(--crit)">'+escAttr(bkpErro(e))+'</div>'; }
+    };
+    var bo=back.querySelector('#bkpObra');
+    if(bo)bo.addEventListener('click',async function(){
+      trava(true); msg('Gerando o backup de "'+escAttr(ob.nome)+'"…');
+      try{
+        await sbRequireSession();
+        var d=await bkpExporta(ob.id);
+        var t=bkpBaixa(d,bkpNomeArq(ob.nome));
+        msg('Backup gerado e baixado ('+bkpTam(t)+'). Também ficou guardado no banco.');
+        lista();
+      }catch(e){ msg(escAttr(bkpErro(e)),true); }
+      trava(false);
+    });
+    var bt=back.querySelector('#bkpTodas');
+    if(bt)bt.addEventListener('click',async function(){
+      trava(true);
+      var out={formato:'lps-backup-varias',versao:1,gerado_em:new Date().toISOString(),obras:[],falhas:[]};
+      try{
+        await sbRequireSession();
+        for(var i=0;i<todas.length;i++){
+          msg('Gerando backup '+(i+1)+' de '+todas.length+': '+escAttr(todas[i].nome)+'…');
+          try{ out.obras.push(await bkpExporta(todas[i].id)); }
+          catch(e){
+            var m=bkpErro(e); if(/migração sql\/53/.test(m))throw e;
+            out.falhas.push({obra:todas[i].nome,erro:m});
+          }
+        }
+        var t=bkpBaixa(out,bkpNomeArq('todas_as_obras'));
+        msg('Backup de '+out.obras.length+' obra'+(out.obras.length===1?'':'s')+' baixado ('+bkpTam(t)+').'+
+          (out.falhas.length?(' Sem acesso a: '+escAttr(out.falhas.map(function(f){ return f.obra; }).join(', '))+'.'):''));
+        lista();
+      }catch(e){ msg(escAttr(bkpErro(e)),true); }
+      trava(false);
+    });
+    lista();
   }
   /** Rele a obra do servidor. Serve pra quem trabalha junto: o outro salvou e esta tela
    *  continua mostrando o de antes, porque o app nao fica escutando mudanca no banco.
@@ -42203,6 +42319,7 @@
     if(gp&&gp.classList.contains('show'))gerRender();   // as cores dos gráficos saem do tema
   }
   document.getElementById('topReloadBtn').addEventListener('click',recarregarObra);
+  document.getElementById('topBackupBtn').addEventListener('click',bkpDialogo);
   document.getElementById('themeBtn').addEventListener('click',toggleTheme);
   document.getElementById('themeBtn2').addEventListener('click',toggleTheme);
   document.getElementById('themeBtn3').addEventListener('click',toggleTheme);
