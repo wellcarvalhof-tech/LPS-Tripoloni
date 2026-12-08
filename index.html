@@ -28218,7 +28218,7 @@
       var yy=T+i*rh, w=(W-Lb-Rv)*x[1]/mx;
       g+='<text x="'+(Lb-8)+'" y="'+(yy+rh/2+4)+'" text-anchor="end" font-size="11.5" fill="var(--ink-2)">'+x[0]+'</text>'+
         '<rect x="'+Lb+'" y="'+(yy+9)+'" width="'+Math.max(0.5,w).toFixed(1)+'" height="'+(rh-18)+'" fill="'+ORS_COR.fat+'" rx="2"><title>'+x[0]+': R$ '+orsR(x[1])+'</title></rect>'+
-        '<text x="'+(Lb+w+6).toFixed(1)+'" y="'+(yy+rh/2+4)+'" font-size="11" fill="var(--ink)">'+(inteiro?(gerMoeda(x[1])+' · '+(cp.tot?fmtDec(100*x[1]/cp.tot,0):'0')+'%'):(fmtMoedaCurta(x[1])+' · '+orsPct(cp.tot?x[1]/cp.tot:0)))+'</text>';
+        '<text x="'+(Lb+w+6).toFixed(1)+'" y="'+(yy+rh/2+4)+'" font-size="11" fill="var(--ink)">'+(inteiro?(gerMoeda(x[1])+' · '+(cp.tot?fmtDec(100*x[1]/cp.tot,1):'0')+'%'):(fmtMoedaCurta(x[1])+' · '+orsPct(cp.tot?x[1]/cp.tot:0)))+'</text>';
     });
     return '<svg viewBox="0 0 '+W+' '+H+'" style="width:100%;height:auto;display:block;font-family:inherit">'+g+'</svg>';
   }
@@ -38862,6 +38862,525 @@
   /* Valores do painel sempre arredondados: R$ inteiro; no eixo, em mil. */
   function gerMoeda(v){ return 'R$ '+fmtBR(orcNum(v)); }
   function gerMoedaEixo(v){ var n=orcNum(v); return Math.abs(n)>=1e3?(fmtBR(n/1e3)+' mil'):fmtBR(n); }
+  /* ================= Exportar o painel (Excel, PDF, PowerPoint) =================
+   * O que sai é o que a tela desenha: para cada aba marcada o painel é redesenhado (com as
+   * obras escolhidas, em "Tudo junto") e os blocos — cada cartão e cada grupo de cards de
+   * indicadores — são lidos da tela. Os filtros da tela (anos, período, recursos…) valem.
+   * PDF = a janela de impressão com os blocos como estão na tela ("Salvar como PDF").
+   * PowerPoint = um slide por gráfico, por grupo de cards e por tabela (tabela nativa, editável).
+   * Excel = uma aba por indicador do painel, com as tabelas em números e os gráficos em imagem. */
+  var GER_EXP_K='lps-tripoloni-ger-export';
+  var GER_EXP_ABAS=[['ind','Indicadores','Indicadores'],['curva','Curva S','Curva S'],['hist','Histograma','Histograma'],
+    ['tc','Tempo-Caminho','Tempo-Caminho'],['prod','Produção','Produção'],['psem','Produtividade','Produtividade'],
+    ['fifi','Físico-Financeiro','Físico-Financeiro'],['orc','Previsão de Faturamento e Margem Operacional','Faturamento']];
+  function gerExpAbas(){ return GER_EXP_ABAS.filter(function(a){ return !gerDir()||gerOpc('aba.'+a[0]); }); }
+  function gerExpLe(){ try{ var o=JSON.parse(safeStore.getItem(GER_EXP_K)||'{}'); return (o&&typeof o==='object')?o:{}; }catch(e){ return {}; } }
+  function gerExpTxt(e){
+    if(!e)return '';
+    var c=e.cloneNode(true);
+    c.querySelectorAll('button,input,select,svg,.iconbtn,.dot').forEach(function(x){ x.remove(); });
+    c.querySelectorAll('br').forEach(function(x){ x.replaceWith(' '); });
+    return String(c.textContent||'').replace(/\s+/g,' ').trim();
+  }
+  function gerExpHex(cor){
+    var m=String(cor||'').match(/[\d.]+/g);
+    if(!m||m.length<3||(m.length>3&&+m[3]===0))return '';
+    return m.slice(0,3).map(function(v){ var h=Math.round(+v).toString(16); return h.length<2?'0'+h:h; }).join('').toUpperCase();
+  }
+  function gerExpTitulo(b){
+    if(!b.matches('.card'))return 'Cards de indicadores';
+    var e=b.querySelector('.eyebrow'), t=e?gerExpTxt(e):'';
+    if(!t){ var sm=b.querySelector('summary'); if(sm)t=gerExpTxt(sm); }
+    if(!t){
+      /* sem cabeçalho: o primeiro texto que não é de botão, caixa ou seletor */
+      var c=b.cloneNode(true);
+      c.querySelectorAll('button,input,select,label,svg,table,.legend,.subtab').forEach(function(x){ x.remove(); });
+      var tw=document.createTreeWalker(c,NodeFilter.SHOW_TEXT), n;
+      while((n=tw.nextNode())){ var v=String(n.nodeValue||'').replace(/\s+/g,' ').trim(); if(v.length>1){ t=v; break; } }
+    }
+    return String(t).replace(/\s+/g,' ').trim().slice(0,140)||'Bloco';
+  }
+  /** Os blocos de uma aba já desenhada: cada .card e cada grupo de .kpi soltos. A chave tira
+   *  ano, período e nome de obra do título — assim a escolha vale para qualquer recorte. */
+  function gerExpBlocos(w,aba){
+    var res=[], vistos={};
+    var nomes=gerObras().map(function(o){ return o.nome||''; }).filter(Boolean).sort(function(a,b){ return b.length-a.length; });
+    (function anda(p){
+      Array.prototype.forEach.call(p.children,function(c){
+        if(c.matches('.card')||c.querySelector(':scope > .kpi')){ res.push(c); return; }
+        anda(c);
+      });
+    })(w);
+    /* cartão só de controles ou só de aviso não é indicador */
+    res=res.filter(function(el){ return !!el.querySelector('svg.chart, svg[viewBox], table, .kpi'); });
+    return res.map(function(el){
+      var t=gerExpTitulo(el), k=t;
+      nomes.forEach(function(n){ k=k.split(n).join('#'); });
+      k=aba+'|'+normName(k.split(' — ')[0].split('·')[0].split(',')[0].split('(')[0]).replace(/\d+/g,'').replace(/\s+/g,' ').trim();
+      if(vistos[k]){ vistos[k]++; k+='#'+vistos[k]; } else vistos[k]=1;
+      return {el:el,k:k,t:t};
+    });
+  }
+  /** Lista os blocos de cada aba, desenhando o painel aba por aba (síncrono: a tela não pisca). */
+  function gerExpDescobre(){
+    var el=document.getElementById('gerBody'), S={aba:GER.aba,modo:GER.modo}, out=[];
+    try{
+      gerExpAbas().forEach(function(a){
+        GER.aba=a[0]; GER.modo='junto'; gerRender();
+        var w=el&&el.querySelector('[data-gerexp]'); if(!w)return;
+        var bl=gerExpBlocos(w,a[0]); if(!bl.length)return;
+        out.push({aba:a[0],nome:a[1],blocos:bl.map(function(b){ return {k:b.k,t:b.t.split(' — ')[0].split('·')[0].replace(/\s+$/,'')}; })});
+      });
+    } finally { GER.aba=S.aba; GER.modo=S.modo; gerRender(); }
+    return out;
+  }
+  function gerExpDialogo(){
+    if(GER.carregando){ alert('Espere as obras terminarem de carregar.'); return; }
+    if(!gerProntas().length){ alert('Selecione e carregue pelo menos uma obra antes de exportar.'); return; }
+    var L=gerExpDescobre();
+    if(!L.length){ alert('Nada para exportar com as obras selecionadas.'); return; }
+    var mem=gerExpLe(), fora={}; (mem.fora||[]).forEach(function(k){ fora[k]=1; });
+    var fmt=mem.fmt||'xlsx', cada=!!mem.cada, sel=gerSelLe().slice();
+    var obras=gerObras();
+    var back=document.createElement('div'); back.className='segmenu-backdrop';
+    var lista=L.map(function(a){
+      return '<div style="margin-bottom:8px"><label style="display:flex;gap:6px;align-items:center;font-weight:700;font-size:12.5px"><input type="checkbox" data-gxaba="'+a.aba+'"> '+escAttr(a.nome)+'</label>'+
+        '<div style="display:flex;flex-wrap:wrap;gap:2px 14px;margin:3px 0 0 22px">'+a.blocos.map(function(b){
+          return '<label style="display:flex;gap:5px;align-items:center;font-size:12px"><input type="checkbox" data-gxk="'+escAttr(b.k)+'" data-gxda="'+a.aba+'"'+(fora[b.k]?'':' checked')+'> '+escAttr(b.t)+'</label>';
+        }).join('')+'</div></div>';
+    }).join('');
+    back.innerHTML='<div class="segmenu-panel card" style="max-width:760px;max-height:90vh;overflow:auto">'+
+      '<div class="eyebrow" style="margin-bottom:2px">Exportar o painel</div>'+
+      '<div class="note" style="margin-bottom:12px">Escolha o formato, as obras e os indicadores. Os filtros que estão na tela (anos, período, recursos…) valem para a exportação.</div>'+
+      '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:12px"><span class="eyebrow" style="margin:0">Formato</span>'+
+        [['xlsx','📗 Excel'],['pdf','📄 PDF'],['pptx','📊 PowerPoint']].map(function(f){ return '<button class="subtab'+(fmt===f[0]?' active':'')+'" data-gxfmt="'+f[0]+'">'+f[1]+'</button>'; }).join('')+'</div>'+
+      '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:6px"><span class="eyebrow" style="margin:0">Obras</span>'+
+        '<button class="btn" data-gxtodas="1" style="padding:3px 9px;font-size:11.5px">Todas</button><button class="btn" data-gxtodas="0" style="padding:3px 9px;font-size:11.5px">Nenhuma</button></div>'+
+      '<div class="ger-obras" style="margin-bottom:8px">'+obras.map(function(o){
+        var on=sel.indexOf(o.id)>=0;
+        return '<label class="ger-chip'+(on?' on':'')+'"><input type="checkbox" data-gxobra="'+escAttr(o.id)+'"'+(on?' checked':'')+' style="display:none"><span class="dot" style="background:'+gerCor(o.id)+'"></span>'+escAttr(o.nome||'(sem nome)')+'</label>';
+      }).join('')+'</div>'+
+      '<div style="display:flex;gap:16px;flex-wrap:wrap;font-size:12.5px;margin-bottom:12px">'+
+        '<label style="display:flex;gap:6px;align-items:center"><input type="radio" name="gxcada" value="0"'+(cada?'':' checked')+'> Todas juntas (consolidado)</label>'+
+        '<label style="display:flex;gap:6px;align-items:center"><input type="radio" name="gxcada" value="1"'+(cada?' checked':'')+'> Cada obra separada</label></div>'+
+      '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:6px"><span class="eyebrow" style="margin:0">Indicadores</span>'+
+        '<button class="btn" data-gxmarca="1" style="padding:3px 9px;font-size:11.5px">Marcar todos</button><button class="btn" data-gxmarca="0" style="padding:3px 9px;font-size:11.5px">Desmarcar todos</button></div>'+
+      '<div style="border:1px solid var(--line);border-radius:8px;padding:10px 12px;max-height:38vh;overflow:auto">'+lista+'</div>'+
+      '<div class="note" id="gxInfo" style="margin-top:8px"></div>'+
+      '<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:12px"><button class="btn" id="gxCancel">Cancelar</button><button class="btn primary" id="gxOk">⤓ Exportar</button></div></div>';
+    document.body.appendChild(back);
+    var q=function(s){ return back.querySelector(s); }, qa=function(s){ return back.querySelectorAll(s); };
+    function abaSinc(){
+      qa('[data-gxaba]').forEach(function(cb){
+        var a=cb.getAttribute('data-gxaba'), ks=back.querySelectorAll('[data-gxda="'+a+'"]'), n=0;
+        ks.forEach(function(k){ if(k.checked)n++; });
+        cb.checked=n===ks.length; cb.indeterminate=n>0&&n<ks.length;
+      });
+      var nb=qa('[data-gxk]:checked').length, no=qa('[data-gxobra]:checked').length;
+      var c=q('input[name="gxcada"]:checked').value==='1';
+      q('#gxInfo').innerHTML='<b>'+nb+'</b> indicador(es) · <b>'+no+'</b> obra(s)'+(c&&no>1?(' · uma seção por obra'):'')+
+        (fmt==='pdf'?' · abre a janela de impressão: escolha <b>Salvar como PDF</b>.':'');
+      q('#gxOk').disabled=!nb||!no;
+    }
+    qa('[data-gxfmt]').forEach(function(b){ b.addEventListener('click',function(){ fmt=b.getAttribute('data-gxfmt'); qa('[data-gxfmt]').forEach(function(x){ x.classList.toggle('active',x===b); }); abaSinc(); }); });
+    qa('[data-gxobra]').forEach(function(cb){ cb.addEventListener('change',function(){ cb.parentElement.classList.toggle('on',cb.checked); abaSinc(); }); });
+    qa('[data-gxtodas]').forEach(function(b){ b.addEventListener('click',function(){ var on=b.getAttribute('data-gxtodas')==='1'; qa('[data-gxobra]').forEach(function(cb){ cb.checked=on; cb.parentElement.classList.toggle('on',on); }); abaSinc(); }); });
+    qa('[data-gxmarca]').forEach(function(b){ b.addEventListener('click',function(){ var on=b.getAttribute('data-gxmarca')==='1'; qa('[data-gxk]').forEach(function(cb){ cb.checked=on; }); abaSinc(); }); });
+    qa('[data-gxaba]').forEach(function(cb){ cb.addEventListener('change',function(){ var a=cb.getAttribute('data-gxaba'); back.querySelectorAll('[data-gxda="'+a+'"]').forEach(function(k){ k.checked=cb.checked; }); abaSinc(); }); });
+    qa('[data-gxk]').forEach(function(cb){ cb.addEventListener('change',abaSinc); });
+    qa('input[name="gxcada"]').forEach(function(r){ r.addEventListener('change',abaSinc); });
+    abaSinc();
+    function fecha(){ back.remove(); }
+    back.addEventListener('pointerdown',function(e){ if(e.target===back)fecha(); });
+    q('#gxCancel').addEventListener('click',fecha);
+    q('#gxOk').addEventListener('click',function(){
+      var keys={}, foraN=[];
+      qa('[data-gxk]').forEach(function(cb){ if(cb.checked)keys[cb.getAttribute('data-gxk')]=1; else foraN.push(cb.getAttribute('data-gxk')); });
+      var ids=[]; qa('[data-gxobra]:checked').forEach(function(cb){ ids.push(cb.getAttribute('data-gxobra')); });
+      ids=obras.map(function(o){ return o.id; }).filter(function(id){ return ids.indexOf(id)>=0; });   // na ordem do painel
+      var cfg={fmt:fmt,cada:q('input[name="gxcada"]:checked').value==='1',obras:ids,keys:keys};
+      /* o que ficou desmarcado é lembrado (o que aparecer de novo vem marcado) */
+      var antigo={}; (mem.fora||[]).forEach(function(k){ antigo[k]=1; });
+      qa('[data-gxk]').forEach(function(cb){ delete antigo[cb.getAttribute('data-gxk')]; });
+      try{ safeStore.setItem(GER_EXP_K,JSON.stringify({fmt:fmt,cada:cfg.cada,fora:foraN.concat(Object.keys(antigo))})); }catch(e){}
+      fecha();
+      gerExpRoda(cfg);
+    });
+  }
+  function gerExpAviso(txt){
+    var a=document.getElementById('gerExpAviso');
+    if(!txt){ if(a)a.remove(); return; }
+    if(!a){ a=document.createElement('div'); a.id='gerExpAviso'; a.className='segmenu-backdrop'; document.body.appendChild(a); }
+    a.innerHTML='<div class="segmenu-panel card" style="max-width:420px;text-align:center"><div class="eyebrow">Exportando o painel</div><div class="note" style="margin:8px 0 0">'+escAttr(txt)+'</div></div>';
+  }
+  async function gerExpRoda(cfg){
+    if(cfg.fmt==='xlsx'&&typeof ExcelJS==='undefined'){ alert('Biblioteca de planilha (ExcelJS) não carregou. Verifique a internet e recarregue a página.'); return; }
+    if(cfg.fmt==='pptx'&&typeof JSZip==='undefined'){ alert('A biblioteca de compactação (JSZip) não carregou — recarregue a página.'); return; }
+    var R;
+    try{
+      gerExpAviso('Lendo os indicadores…');
+      R=await gerExpColeta(cfg);
+      if(!R.secoes.length){ gerExpAviso(''); alert('Nenhum dos indicadores marcados tem conteúdo para as obras escolhidas.'); return; }
+      gerExpAviso('Montando o arquivo…');
+      if(cfg.fmt==='pdf')gerExpPdf(R,cfg);
+      else if(cfg.fmt==='pptx')await gerExpPpt(R,cfg);
+      else await gerExpXlsx(R,cfg);
+      gerExpAviso('');
+      if(R.falhou.length)setTimeout(function(){ alert('Ficaram de fora (não carregaram): '+R.falhou.join(', ')); },300);
+    }catch(e){
+      gerExpAviso('');
+      alert('Não consegui exportar: '+((e&&e.message)||e));
+    }
+  }
+  function gerExpNomeObra(id){ var o=gerObras().filter(function(x){ return x.id===id; })[0]; return (o&&o.nome)||(GER.cache[id]&&GER.cache[id].nome)||'Obra'; }
+  async function gerExpColeta(cfg){
+    var S={sel:(GER.sel||[]).slice(),aba:GER.aba,modo:GER.modo};
+    var raiz=document.documentElement, tema=raiz.getAttribute('data-theme');
+    var secoes=[], falhou=[], el=document.getElementById('gerBody');
+    try{
+      GER.sel=cfg.obras.slice();
+      await gerCarrega(false);
+      var ok=cfg.obras.filter(function(id){ if(GER.cache[id])return true; falhou.push(gerExpNomeObra(id)); return false; });
+      raiz.setAttribute('data-theme','light');   // o arquivo sai sempre no tema claro
+      var grupos=cfg.cada
+        ? ok.map(function(id){ return {titulo:gerExpNomeObra(id),sel:[id]}; })
+        : (ok.length?[{titulo:ok.length===1?gerExpNomeObra(ok[0]):('Consolidado de '+ok.length+' obras'),sel:ok,obras:ok.map(gerExpNomeObra)}]:[]);
+      for(var gi=0;gi<grupos.length;gi++){
+        var g=grupos[gi], sec={titulo:g.titulo,obras:g.obras||[g.titulo],abas:[]};
+        var abas=gerExpAbas();
+        for(var ai=0;ai<abas.length;ai++){
+          var a=abas[ai];
+          if(!Object.keys(cfg.keys).some(function(k){ return k.indexOf(a[0]+'|')===0; }))continue;
+          GER.sel=g.sel.slice(); GER.aba=a[0]; GER.modo='junto'; gerRender();
+          var w=el.querySelector('[data-gerexp]'); if(!w)continue;
+          var bl=gerExpBlocos(w,a[0]).filter(function(b){ return cfg.keys[b.k]; });
+          if(!bl.length)continue;
+          gerExpAviso('Lendo '+a[2]+(grupos.length>1?(' — '+g.titulo):'')+'…');
+          var ab={aba:a[0],nome:a[1],curto:a[2],anos:GER_ABAS_ANO.indexOf(a[0])>=0?gerAnosTxt():'',blocos:[]};
+          for(var bi=0;bi<bl.length;bi++)ab.blocos.push(await gerExpExtrai(bl[bi],cfg.fmt));
+          sec.abas.push(ab);
+        }
+        if(sec.abas.length)secoes.push(sec);
+      }
+    } finally {
+      if(tema==null)raiz.removeAttribute('data-theme'); else raiz.setAttribute('data-theme',tema);
+      GER.sel=S.sel; GER.aba=S.aba; GER.modo=S.modo; gerRender();
+    }
+    return {secoes:secoes,falhou:falhou};
+  }
+  /** O SVG com os estilos calculados gravados em cada elemento — a imagem não enxerga a folha
+   *  de estilos da página (classes, variáveis). */
+  function gerExpSvgPlano(svg){
+    var c=svg.cloneNode(true), A=[svg].concat(Array.prototype.slice.call(svg.querySelectorAll('*'))),
+        B=[c].concat(Array.prototype.slice.call(c.querySelectorAll('*')));
+    var P=['fill','stroke','stroke-width','stroke-dasharray','opacity','fill-opacity','stroke-opacity','font-size','font-weight','font-family','font-style','text-anchor','dominant-baseline','display','visibility'];
+    for(var i=0;i<A.length&&i<B.length;i++){
+      var tg=A[i].tagName.toLowerCase(); if(tg==='style'||tg==='title'||tg==='defs')continue;
+      var cs=getComputedStyle(A[i]);
+      P.forEach(function(p){ var v=cs.getPropertyValue(p); if(v)B[i].style.setProperty(p,v); });
+    }
+    return c;
+  }
+  function gerExpTabela(t){
+    var grid=[], meta=[];
+    Array.prototype.forEach.call(t.rows,function(tr,ri){
+      grid[ri]=grid[ri]||[];
+      var sec=tr.parentElement&&tr.parentElement.tagName, ci=0;
+      meta[ri]={cab:sec==='THEAD'};
+      Array.prototype.forEach.call(tr.cells,function(td){
+        while(grid[ri][ci]!==undefined)ci++;
+        var cs=Math.max(1,td.colSpan||1), rs=Math.max(1,td.rowSpan||1), st=getComputedStyle(td);
+        var m=gerExpHex(st.color), r=parseInt(m.slice(0,2),16)||0, gg=parseInt(m.slice(2,4),16)||0, bb=parseInt(m.slice(4,6),16)||0;
+        var v={t:gerExpTxt(td),neg:r>150&&gg<100&&bb<100,b:(+st.fontWeight||400)>=650,th:td.tagName==='TH'};
+        for(var a=0;a<rs;a++)for(var b=0;b<cs;b++){ grid[ri+a]=grid[ri+a]||[]; grid[ri+a][ci+b]=(a===0&&b===0)?v:{t:'',cont:true}; }
+        ci+=cs;
+      });
+    });
+    var nC=0; grid.forEach(function(l){ nC=Math.max(nC,l.length); });
+    grid.forEach(function(l){ for(var c=0;c<nC;c++)if(!l[c])l[c]={t:''}; });
+    var cabRows=[], corpo=[];
+    grid.forEach(function(l,i){ if(meta[i]&&meta[i].cab)cabRows.push(l); else corpo.push({l:l}); });
+    if(!cabRows.length&&corpo.length&&corpo[0].l.every(function(c){ return c.th||!c.t; })){ cabRows.push(corpo.shift().l); }
+    var usa=[]; for(var c=0;c<nC;c++){
+      var tem=cabRows.some(function(l){ return l[c].t; })||corpo.some(function(x){ return x.l[c].t; });
+      if(tem)usa.push(c);
+    }
+    if(!usa.length)return {cab:[],linhas:[]};
+    /* cabeçalho em duas linhas vira uma: o texto próprio de cada coluna; o do grupo (célula que
+     * abrange várias colunas, como "Receita" sobre os meses) só quando a coluna não tem outro */
+    var cab=usa.map(function(c){
+      var p=[];
+      cabRows.forEach(function(l){ var t=l[c].t; if(t&&p.indexOf(t)<0)p.push(t); });
+      if(!p.length)cabRows.forEach(function(l){ if(!l[c].cont)return; for(var k=c-1;k>=0;k--){ if(!l[k].cont){ if(l[k].t&&p.indexOf(l[k].t)<0)p.push(l[k].t); break; } } });
+      return p.join(' ');
+    });
+    var linhas=corpo.filter(function(x){ return usa.some(function(c){ return x.l[c].t; }); }).map(function(x){
+      var cv=usa.length>1?x.l[usa[1]]:x.l[usa[0]];   // o negrito do valor, não do rótulo (rótulo em negrito é comum)
+      var b=(cv.t&&cv.b)||/^total/i.test(x.l[usa[0]].t);
+      return {b:!!b,c:usa.map(function(c){ return {t:x.l[c].t,neg:x.l[c].neg}; })};
+    });
+    return {cab:cab,linhas:linhas};
+  }
+  async function gerExpExtrai(b,fmt){
+    var el=b.el, o={t:b.t,k:b.k,html:'',kpis:[],graf:[],tabs:[],leg:[],nota:''};
+    if(fmt==='pdf'){ o.html=el.outerHTML; return o; }
+    el.querySelectorAll('.kpi').forEach(function(k){
+      var sp=k.querySelector('.stripe');
+      o.kpis.push({lab:gerExpTxt(k.querySelector('.lab')),val:gerExpTxt(k.querySelector('.val')),foot:gerExpTxt(k.querySelector('.foot')),
+        cor:(sp&&gerExpHex(getComputedStyle(sp).backgroundColor))||'002674'});
+    });
+    var svgs=Array.prototype.filter.call(el.querySelectorAll('svg'),function(sv){
+      if(sv.closest('table')||(sv.parentElement&&sv.parentElement.closest('svg')))return false;
+      var vb=sv.viewBox&&sv.viewBox.baseVal, r=sv.getBoundingClientRect();
+      return !!(vb&&vb.width>=250&&r.width>120&&r.height>40);
+    });
+    for(var i=0;i<svgs.length;i++){
+      try{ o.graf.push(await pxSvgParaPng(gerExpSvgPlano(svgs[i]),2400)); }catch(e){}
+    }
+    el.querySelectorAll('table').forEach(function(t){
+      if(t.closest('svg'))return;
+      var r=t.getBoundingClientRect(); if(!r.width)return;
+      var T=gerExpTabela(t); if(T.linhas.length&&T.cab.length)o.tabs.push(T);
+    });
+    var vistos={};
+    el.querySelectorAll('.swatch').forEach(function(sw){
+      if(sw.closest('svg')||sw.closest('table'))return;
+      var nome=gerExpTxt(sw.parentElement); if(!nome||vistos[nome])return; vistos[nome]=1;
+      var cor=gerExpHex(getComputedStyle(sw).backgroundColor)||gerExpHex(getComputedStyle(sw).borderTopColor)||'888888';
+      o.leg.push({cor:cor,nome:nome});
+    });
+    var ns=[]; el.querySelectorAll('.note').forEach(function(n){
+      if(n.closest('table')||n.closest('.kpi'))return;
+      var t=gerExpTxt(n); if(t&&ns.indexOf(t)<0)ns.push(t);
+    });
+    o.nota=ns.join(' ').slice(0,700);
+    return o;
+  }
+  /** Texto da tela -> número do Excel. "R$ 1.234" -> 1234 (moeda); "10,5%" -> 0,105; "3.000" -> 3000. */
+  function gerExpNum(t){
+    var s=String(t==null?'':t).trim();
+    if(!s||s==='—'||s==='-')return null;
+    var m;
+    if((m=/^(-?)R\$\s*(-?)([\d.]+(?:,\d+)?)$/.exec(s)))return {v:(m[1]||m[2]?-1:1)*Number(m[3].replace(/\./g,'').replace(',','.')),f:'"R$" #,##0;[Red]-"R$" #,##0'};
+    if((m=/^([+-]?[\d.]*\d(?:,\d+)?)\s*%$/.exec(s)))return {v:Number(m[1].replace(/\./g,'').replace(',','.'))/100,f:'0.0%;[Red]-0.0%'};
+    if((m=/^([+-]?[\d.]*\d(?:,\d+)?)\s*pp$/.exec(s)))return {v:Number(m[1].replace(/\./g,'').replace(',','.')),f:'+0.0"pp";[Red]-0.0"pp";0.0"pp"'};
+    if(/^[+-]?\d{1,3}(\.\d{3})*(,\d+)?$/.test(s)||/^[+-]?\d+(,\d+)?$/.test(s)){
+      var n=Number(s.replace(/\./g,'').replace(',','.')); if(!isFinite(n))return null;
+      var f=s.indexOf(',')>=0?'#,##0.0':'#,##0';
+      return {v:n,f:f+';[Red]-'+f};
+    }
+    return null;
+  }
+  function gerExpCabTxt(R){
+    var anos={}; R.secoes.forEach(function(s){ s.abas.forEach(function(a){ if(a.anos)anos[a.anos]=1; }); });
+    var an=Object.keys(anos);
+    return 'Gerado em '+fmtDate(new Date())+(an.length?(' · anos: '+an.join(' / ')):'');
+  }
+  function gerExpArquivo(ext){ return 'painel_gerencial_'+new Date().toISOString().slice(0,10)+'.'+ext; }
+  function gerExpBaixa(blob,nome){
+    var url=URL.createObjectURL(blob), a=document.createElement('a'); a.href=url; a.download=nome;
+    document.body.appendChild(a); a.click(); document.body.removeChild(a);
+    setTimeout(function(){ URL.revokeObjectURL(url); },3000);
+  }
+  /* ---------- PDF: a janela de impressão com os blocos como estão na tela ---------- */
+  function gerExpPdf(R,cfg){
+    var css=Array.prototype.map.call(document.querySelectorAll('head style'),function(s){ return s.textContent; }).join('\n');
+    var links=Array.prototype.map.call(document.querySelectorAll('link[rel="stylesheet"]'),function(l){ return '<link rel="stylesheet" href="'+escAttr(l.href)+'">'; }).join('');
+    var extra='@page{size:A4 landscape;margin:9mm}'+
+      'html,body{background:#fff!important}body{margin:0;padding:0}'+
+      '.gx{font-size:12px}.gx-capa h1{font-family:"Archivo",sans-serif;font-size:22px;margin:0 0 4px}.gx-capa{margin-bottom:10px;border-bottom:2px solid #333;padding-bottom:6px}'+
+      '.gx-sec{break-before:page;page-break-before:always}.gx-sec.primeira{break-before:auto;page-break-before:auto}'+
+      '.gx-sec>h2{font-family:"Archivo",sans-serif;font-size:17px;margin:0 0 6px}.gx-aba>h3{font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:#555;margin:10px 0 6px}'+
+      '.gx .card,.gx .kpi{box-shadow:none!important}.gx .card{border:1px solid #ccc;margin:0 0 10px!important;break-inside:avoid;page-break-inside:avoid}'+
+      '.gx button,.gx select,.gx input,.gx .iconbtn{display:none!important}'+
+      '.gx .legend{display:flex!important}.gx .banner{display:block!important}'+
+      '.gx .tbl-wrap{overflow:visible!important;max-height:none!important}.gx table{font-size:9px!important}.gx svg{max-height:none!important}'+
+      '.gx .grid{break-inside:avoid;margin-bottom:10px}'+
+      '*{-webkit-print-color-adjust:exact!important;print-color-adjust:exact!important}';
+    var corpo='<div class="gx"><div class="gx-capa"><h1>Painel gerencial</h1><div class="note" style="margin:0">'+escAttr(gerExpCabTxt(R))+'</div></div>'+
+      R.secoes.map(function(s,i){
+        return '<div class="gx-sec'+(i?'':' primeira')+'"><h2>'+escAttr(s.titulo)+'</h2>'+(s.obras.length>1?('<div class="note" style="margin:-2px 0 8px">'+escAttr(s.obras.join(' · '))+'</div>'):'')+
+          s.abas.map(function(a){ return '<div class="gx-aba"><h3>'+escAttr(a.nome)+(a.anos?(' · '+escAttr(a.anos)):'')+'</h3>'+a.blocos.map(function(b){ return b.html; }).join('')+'</div>'; }).join('')+'</div>';
+      }).join('')+'</div>';
+    var h='<!DOCTYPE html><html data-theme="light"><head><meta charset="utf-8"><title>Painel gerencial</title>'+links+'<style>'+css+'</style><style>'+extra+'</style></head><body>'+corpo+'</body></html>';
+    var fr=document.createElement('iframe');
+    fr.setAttribute('aria-hidden','true');
+    fr.style.cssText='position:fixed;right:0;bottom:0;width:1120px;height:10px;border:0;visibility:hidden';
+    document.body.appendChild(fr);
+    var d=fr.contentWindow.document; d.open(); d.write(h); d.close();
+    var tira=function(){ setTimeout(function(){ if(fr.parentNode)fr.parentNode.removeChild(fr); },800); };
+    fr.contentWindow.onafterprint=tira;
+    setTimeout(function(){
+      try{ fr.contentWindow.focus(); fr.contentWindow.print(); }
+      catch(err){ alert('Não deu pra abrir a impressão: '+(err&&err.message)); tira(); }
+    },600);
+  }
+  /* ---------- PowerPoint ---------- */
+  function gerExpPptCab(olho,titulo){
+    titulo=String(titulo||'');
+    return pxTexto(2,PXG.olhoX,PXG.olhoY,pxCm(30),PXG.olhoH,String(olho||'').toUpperCase(),{sz:1200,b:true,cor:PXC.branco,spc:180,anchor:'ctr'})+
+      pxTexto(3,PXG.titX,PXG.titY,pxCm(31),PXG.titH,titulo,{sz:(titulo.length>78?1500:(titulo.length>62?1800:2200)),b:true,cor:PXC.branco,anchor:'ctr'});
+  }
+  var GXP={x:pxCm(0.8),y:pxCm(3.0),fim:PX_H-pxCm(0.7)};
+  GXP.w=PX_W-2*GXP.x;
+  function gerExpPptKpis(d,olho,tit,kpis){
+    for(var ini=0;ini<kpis.length;ini+=12){
+      var pg=kpis.slice(ini,ini+12), por=Math.min(4,pg.length), gap=pxCm(0.4), w=Math.floor((GXP.w-gap*(por-1))/por), h=pxCm(3.5);
+      var corpo=gerExpPptCab(olho,tit+(ini?' (cont.)':'')), id=10;
+      pg.forEach(function(k,i){
+        var x=GXP.x+(i%por)*(w+gap), y=GXP.y+pxCm(0.5)+Math.floor(i/por)*(h+gap);
+        corpo+=pxRet(id++,x,y,w,h,PXC.branco,{raio:4000,borda:PXC.linha})+pxRet(id++,x,y,pxCm(0.2),h,k.cor||PXC.azul)+
+          pxTexto(id++,x+pxCm(0.45),y+pxCm(0.2),w-pxCm(0.7),pxCm(0.95),k.lab.toUpperCase(),{sz:850,b:true,cor:'6B7280',anchor:'t',pad:0})+
+          pxTexto(id++,x+pxCm(0.45),y+pxCm(1.15),w-pxCm(0.7),pxCm(1.1),k.val,{sz:(k.val.length>16?1600:2000),b:true,cor:PXC.tinta,anchor:'ctr',pad:0})+
+          pxTexto(id++,x+pxCm(0.45),y+pxCm(2.3),w-pxCm(0.7),pxCm(1.1),k.foot,{sz:850,cor:PXC.fraca,anchor:'t',pad:0});
+      });
+      d.add(corpo,[]);
+    }
+  }
+  function gerExpPptGraf(d,olho,tit,png,leg,nota){
+    var hLeg=leg.length?pxCm(leg.length>8?1.6:1.0):0, hNota=nota?pxCm(1.0):0;
+    var maxH=GXP.fim-GXP.y-pxCm(0.3)-hLeg-hNota;
+    var w=GXP.w, h=Math.round(w*png.h/png.w);
+    if(h>maxH){ h=maxH; w=Math.round(h*png.w/png.h); }
+    var x=GXP.x+Math.round((GXP.w-w)/2), y=GXP.y+pxCm(0.2);
+    var corpo=gerExpPptCab(olho,tit)+pxImagem(10,x,y,w,h,'rId2');
+    if(leg.length)corpo+=gerPptLegenda(11,GXP.x,y+h+pxCm(0.15),GXP.w,hLeg,leg.slice(0,30));
+    if(nota)corpo+=pxTexto(12,GXP.x,GXP.fim-hNota,GXP.w,hNota,nota.length>420?nota.slice(0,417)+'…':nota,{sz:800,cor:PXC.fraca,anchor:'t',pad:0});
+    d.add(corpo,[{tipo:'image',i:d.img(png)}]);
+  }
+  function gerExpPptTab(d,olho,tit,T){
+    var nC=T.cab.length, sz=nC>16?700:(nC>12?780:(nC>8?880:1000)), szCab=Math.max(650,sz-150);
+    var cpc=sz/100*0.021;   // cm por caractere (Arial, média)
+    var larg=T.cab.map(function(c,i){
+      var n=String(c).length*0.9;
+      T.linhas.forEach(function(l){ n=Math.max(n,String(l.c[i].t).length); });
+      var cm=Math.max(i?1.3:3.0,(n+1.2)*cpc); if(i===0)cm=Math.min(cm,9); else cm=Math.min(cm,6);
+      return cm;
+    });
+    var num=T.cab.map(function(_,i){ if(!i)return false; var a=0,b=0; T.linhas.forEach(function(l){ var t=l.c[i].t; if(!t||t==='—'||t==='-')return; b++; if(gerExpNum(t))a++; }); return b===0||a>=b/2; });
+    /* colunas em blocos que cabem na largura, repetindo a primeira */
+    var Wcm=GXP.w/360000, blocos=[], atual=[0], soma=larg[0];
+    for(var c=1;c<nC;c++){
+      if(soma+larg[c]>Wcm&&atual.length>1){ blocos.push(atual); atual=[0]; soma=larg[0]; }
+      atual.push(c); soma+=larg[c];
+    }
+    blocos.push(atual);
+    var alt=pxCm(sz>=1000?0.72:(sz>=880?0.64:0.58));
+    var maxL=Math.max(3,Math.floor((GXP.fim-GXP.y-pxCm(0.4))/alt)-1);
+    var pag=0;
+    blocos.forEach(function(cols){
+      var tot=cols.reduce(function(a,c){ return a+larg[c]; },0), k=Math.min(1.6,Wcm/tot);
+      var ws=cols.map(function(c){ return pxCm(larg[c]*k); });
+      for(var ini=0;ini<T.linhas.length;ini+=maxL){
+        var cab=cols.map(function(c){ return {t:String(T.cab[c]).toUpperCase(),al:num[c]?'r':'l'}; });
+        var lin=T.linhas.slice(ini,ini+maxL).map(function(l){
+          return cols.map(function(c){ var x=l.c[c]; return {t:x.t,al:num[c]?'r':'l',b:l.b,cor:x.neg?PXC.vermelho:'',fundo:l.b?PXC.cabec:''}; });
+        });
+        var corpo=gerExpPptCab(olho,tit+(pag?' (cont.)':''))+pxTabela(10,GXP.x,GXP.y+pxCm(0.2),ws,[cab].concat(lin),{alt:alt,sz:sz,szCab:szCab,marV:18288,marH:45720});
+        d.add(corpo,[]); pag++;
+      }
+    });
+  }
+  async function gerExpPpt(R,cfg){
+    var d=pxDeck(), lb=pxLogoB64();
+    if(lb)d.logo={b64:lb,w:304,h:90};
+    var nObras=cfg.obras.length;
+    var capa=pxRet(2,0,0,PX_W,PX_H,PXC.escuro,{grad:PXC.azul})+
+      pxTexto(3,pxCm(2.2),pxCm(6.4),pxCm(26),pxCm(0.8),'PAINEL GERENCIAL',{sz:1300,b:true,cor:PXC.cinza,spc:220,anchor:'ctr'})+
+      pxTexto(4,pxCm(2.2),pxCm(7.4),pxCm(29),pxCm(2.2),'Indicadores das obras',{sz:3600,b:true,cor:PXC.branco,anchor:'ctr'})+
+      pxTexto(5,pxCm(2.2),pxCm(10.1),pxCm(29),pxCm(0.9),nObras+' obra'+(nObras===1?'':'s')+(cfg.cada?' · cada obra separada':' · consolidado'),{sz:1400,cor:PXC.branco,anchor:'ctr'})+
+      pxTexto(6,pxCm(2.2),pxCm(11.2),pxCm(29),pxCm(1.6),R.secoes.map(function(s){ return s.obras.join(' · '); }).join(' · '),{sz:1000,cor:PXC.cinza,anchor:'t'})+
+      pxTexto(7,pxCm(2.2),pxCm(13.0),pxCm(29),pxCm(0.8),gerExpCabTxt(R)+' pelo painel gerencial do LPS',{sz:1000,cor:PXC.cinza,anchor:'ctr'})+
+      pxLogoNoSlide(8,d);
+    d.add(capa,[],PXC.escuro,d.logo?[{tipo:'logo'}]:[]);
+    R.secoes.forEach(function(s){
+      if(R.secoes.length>1)pxSlideCapitulo(d,s.titulo);
+      s.abas.forEach(function(a){
+        var olho=a.curto+(a.anos?(' · '+a.anos):'')+((R.secoes.length>1||s.obras.length===1)?(' · '+s.titulo):'');
+        a.blocos.forEach(function(b){
+          var tit=b.t;
+          if(b.kpis.length)gerExpPptKpis(d,olho,tit,b.kpis);
+          b.graf.forEach(function(png,i){ gerExpPptGraf(d,olho,tit+(b.graf.length>1?(' ('+(i+1)+')'):''),png,i===b.graf.length-1?b.leg:[],b.tabs.length?'':b.nota); });
+          b.tabs.forEach(function(T){ gerExpPptTab(d,olho,tit,T); });
+        });
+      });
+    });
+    if(d.slides.length<2)throw new Error('os indicadores marcados não têm gráfico, card nem tabela para exportar.');
+    gerExpBaixa(await pxZip(d,'Painel gerencial'),gerExpArquivo('pptx'));
+    toast('Apresentação gerada: '+d.slides.length+' slides.');
+  }
+  /* ---------- Excel ---------- */
+  async function gerExpXlsx(R,cfg){
+    var wb=new ExcelJS.Workbook(); wb.creator='LPS Tripoloni'; wb.created=new Date();
+    var usados={};
+    var nomeAba=function(t){
+      var n=String(t).replace(/[\[\]:*?\/\\]/g,' ').replace(/\s+/g,' ').trim().slice(0,31)||'Aba', base=n, i=2;
+      while(usados[n.toLowerCase()]){ var suf=' ('+(i++)+')'; n=base.slice(0,31-suf.length)+suf; }
+      usados[n.toLowerCase()]=1; return n;
+    };
+    var AZUL='FF1F3A4D', CINZA='FF6B7680', FUNDO='FFEEF1F6';
+    R.secoes.forEach(function(s){
+      s.abas.forEach(function(a){
+        var ws=wb.addWorksheet(nomeAba(a.curto+(R.secoes.length>1?(' - '+s.titulo):'')),{views:[{showGridLines:false}]});
+        var maxC=6;
+        a.blocos.forEach(function(b){ b.tabs.forEach(function(T){ maxC=Math.max(maxC,T.cab.length); }); });
+        var cols=[{width:34}]; for(var ci=1;ci<maxC;ci++)cols.push({width:15});
+        ws.columns=cols;
+        var r=1;
+        ws.getCell(r,1).value='Painel gerencial — '+a.nome; ws.getCell(r,1).font={bold:true,size:14}; r++;
+        ws.getCell(r,1).value=s.titulo+(s.obras.length>1?(': '+s.obras.join(' · ')):'')+(a.anos?(' · anos: '+a.anos):'')+' · gerado em '+fmtDate(new Date());
+        ws.getCell(r,1).font={size:10,color:{argb:CINZA}}; r+=2;
+        a.blocos.forEach(function(b){
+          var lt=ws.getRow(r);
+          for(var c=1;c<=maxC;c++){ lt.getCell(c).fill={type:'pattern',pattern:'solid',fgColor:{argb:AZUL}}; }
+          lt.getCell(1).value=b.t; lt.getCell(1).font={bold:true,size:11,color:{argb:'FFFFFFFF'}}; lt.height=20; r+=2;
+          if(b.kpis.length){
+            ['Indicador','Valor','Detalhe'].forEach(function(t,i){ var x=ws.getCell(r,i+1); x.value=t; x.font={bold:true,size:10,color:{argb:CINZA}}; x.border={bottom:{style:'thin',color:{argb:'FFB0B7C2'}}}; });
+            r++;
+            b.kpis.forEach(function(k){
+              ws.getCell(r,1).value=k.lab; var n=gerExpNum(k.val), x=ws.getCell(r,2);
+              if(n){ x.value=n.v; x.numFmt=n.f; } else x.value=k.val;
+              x.font={bold:true}; x.alignment={horizontal:'right'};
+              ws.getCell(r,3).value=k.foot; ws.getCell(r,3).font={size:9,color:{argb:CINZA}};
+              r++;
+            });
+            r++;
+          }
+          b.graf.forEach(function(png,i){
+            var id=wb.addImage({base64:png.b64,extension:'png'});
+            var w=Math.min(980,png.w), h=Math.round(w*png.h/png.w);
+            ws.addImage(id,{tl:{col:0,row:r-1},ext:{width:w,height:h}});
+            r+=Math.ceil(h/20)+1;
+            if(i===b.graf.length-1&&b.leg.length){ ws.getCell(r,1).value='Legenda: '+b.leg.map(function(l){ return l.nome; }).join(' · '); ws.getCell(r,1).font={size:9,color:{argb:CINZA}}; r+=2; }
+          });
+          b.tabs.forEach(function(T){
+            T.cab.forEach(function(t,i){ var x=ws.getCell(r,i+1); x.value=t; x.font={bold:true,size:9,color:{argb:CINZA}};
+              x.fill={type:'pattern',pattern:'solid',fgColor:{argb:FUNDO}}; x.alignment={wrapText:true,vertical:'middle',horizontal:i?'right':'left'}; });
+            ws.getRow(r).height=28; r++;
+            T.linhas.forEach(function(l){
+              l.c.forEach(function(cel,i){
+                var x=ws.getCell(r,i+1), n=i?gerExpNum(cel.t):null;
+                if(n){ x.value=n.v; x.numFmt=n.f; } else x.value=(cel.t===''||cel.t==='—')?(i?null:cel.t):cel.t;
+                var f={size:10,bold:!!l.b}; if(cel.neg)f.color={argb:'FFB42318'};
+                x.font=f;
+                if(l.b)x.fill={type:'pattern',pattern:'solid',fgColor:{argb:FUNDO}};
+                x.border={bottom:{style:'hair',color:{argb:'FFD5DBE0'}}};
+                if(i&&!n)x.alignment={horizontal:'right'};
+              });
+              r++;
+            });
+            r++;
+          });
+          if(b.nota){ ws.mergeCells(r,1,r,maxC); var x=ws.getCell(r,1); x.value=b.nota; x.font={italic:true,size:9,color:{argb:CINZA}}; x.alignment={wrapText:true,vertical:'top'};
+            ws.getRow(r).height=Math.min(120,14*Math.ceil(b.nota.length/(maxC*14))); r++; }
+          r+=2;
+        });
+      });
+    });
+    var buf=await wb.xlsx.writeBuffer();
+    gerExpBaixa(new Blob([buf],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}),gerExpArquivo('xlsx'));
+    toast('Planilha do painel gerada.');
+  }
   function gerObras(){
     var l=(window._OBRAS||[]).slice();
     if(gerDir()){ var c=gerCfg(); if(!c.todasObras){ var ids=Array.isArray(c.obras)?c.obras:[]; l=l.filter(function(o){ return ids.indexOf(o.id)>=0; }); } }
@@ -39266,7 +39785,7 @@
       var por={};
       (q.data||[]).forEach(function(c){ var g=por[c.plano_id]||(por[c.plano_id]={t:0,ok:0}); g.t++; if(c.status==='concluido')g.ok++; });
       r.ppc=planos.map(function(pl){ var g=por[pl.id]||{t:0,ok:0};
-        return {sem:pl.semana_iso||'',ini:pl.data_inicio||'',t:g.t,ok:g.ok,pct:g.t?Math.round(100*g.ok/g.t):null}; })
+        return {sem:pl.semana_iso||'',ini:pl.data_inicio||'',t:g.t,ok:g.ok,pct:g.t?Math.round(1000*g.ok/g.t)/10:null}; })
         .filter(function(x){ return x.t>0; }).sort(function(a,b){ return a.ini<b.ini?-1:(a.ini>b.ini?1:0); });
     }catch(e){ r.ppc=null; }
   }
@@ -39298,6 +39817,7 @@
           (gerOpc('f.modo')?('<button class="subtab'+(GER.modo==='obra'?' active':'')+'" data-germodo="obra">Por obra</button>'+
           '<button class="subtab'+(GER.modo==='junto'?' active':'')+'" data-germodo="junto">Tudo junto</button>'):'')+
           (!gerOpc('i.legendas')?'':'<button class="subtab'+(GER.semLeg?'':' active')+'" id="gerLegendas" title="Mostra ou esconde as legendas de cores de todos os gráficos do painel — escondidas, sobra mais espaço para os gráficos. Passar o mouse num bloco continua dizendo o que ele é.">'+(GER.semLeg?'☐ Legendas':'☑ Legendas')+'</button>')+
+          (GER.aba==='sug'?'':'<button class="btn" id="gerExportar" title="Exportar indicadores do painel para Excel, PDF ou PowerPoint — você escolhe o formato, as obras e os indicadores"'+(GER.carregando?' disabled':'')+'>⤓ Exportar</button>')+
           '<button class="btn" id="gerAtualiza" title="Recarrega do banco as obras selecionadas"'+(GER.carregando?' disabled':'')+'>⟳ Atualizar</button>'+
         '</div></div>'+
       (!gerOpc('f.obras')?'<div style="height:14px"></div>':('<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:14px">'+
@@ -39324,7 +39844,7 @@
     else{
       var falta=sel.length-prontas.length;
       corpo=(falta&&!GER.carregando?('<div class="note" style="margin-bottom:8px;color:var(--warn)">'+falta+' obra(s) selecionada(s) não carregaram — passe o mouse no nome pra ver o motivo, ou clique em Atualizar.</div>'):'')+
-        (GER_ABAS_ANO.indexOf(GER.aba)>=0?gerAnosCtlHTML(prontas):(GER._anosEf=[],''))+gerAbaHTML(GER.aba,prontas);
+        (GER_ABAS_ANO.indexOf(GER.aba)>=0?gerAnosCtlHTML(prontas):(GER._anosEf=[],''))+'<div data-gerexp="1">'+gerAbaHTML(GER.aba,prontas)+'</div>';
     }
     el.innerHTML=topo+corpo;
     gerLiga(el);
@@ -39607,7 +40127,7 @@
     return '<div class="card" style="padding:10px 14px"><div class="eyebrow" style="margin-bottom:6px">'+rotulo+'</div>'+
       '<div class="tbl-wrap"><table class="edtbl" style="font-size:12px"><thead><tr><th>'+rotulo+'</th><th class="r">Total</th><th class="r">Abertas</th><th class="r">Em impl.</th><th class="r">Feitas</th><th class="r">Recusadas</th><th class="r">% feita</th></tr></thead><tbody>'+
       rows.map(function(r){
-        var tx=(r.ft+r.ab)?Math.round(100*r.ft/(r.ft+r.ab))+'%':'—';
+        var tx=(r.ft+r.ab)?fmtDec(100*r.ft/(r.ft+r.ab),1)+'%':'—';
         return '<tr><td>'+escAttr(r.k)+'</td><td class="r mono">'+r.t+'</td><td class="r mono">'+r.ab+'</td><td class="r mono">'+r.fz+'</td><td class="r mono">'+r.ft+'</td><td class="r mono">'+r.rc+'</td><td class="r mono">'+tx+'</td></tr>';
       }).join('')+'</tbody></table></div></div>';
   }
@@ -39639,7 +40159,7 @@
       kpi('Recebidas',I.total,I.rec30+' nos últimos 30 dias')+
       kpi('Abertas',I.abertas,(I.st.nova||0)+' nova(s) · '+(I.st.analisando||0)+' em análise · '+(I.st.fazendo||0)+' em implementação',I.abertas?'--warn':'')+
       kpi('Feitas',I.feitas,I.feitas30+' nos últimos 30 dias','--good')+
-      kpi('Taxa de implementação',I.taxa==null?'—':Math.round(I.taxa*100)+'%','feitas ÷ (feitas + abertas) · '+I.recusadas+' recusada(s) fora da conta')+
+      kpi('Taxa de implementação',I.taxa==null?'—':fmtDec(I.taxa*100,1)+'%','feitas ÷ (feitas + abertas) · '+I.recusadas+' recusada(s) fora da conta')+
       kpi('Tempo até implementar',dd(I.tFeita),I.nFeita?('média de '+I.nFeita+' · mediana '+dd(I.tFeitaMed)):'sem data de entrega ainda')+
       kpi('1ª resposta',dd(I.tResp),I.nResp?('média de '+I.nResp+' sugestão(ões)'):'sem data de resposta ainda')+
       kpi('Idade da fila',dd(I.idade),I.idadeMax!=null?('a mais antiga aberta tem '+dd(I.idadeMax)):'nada aberto')+
@@ -39931,6 +40451,8 @@
     });
     var at=document.getElementById('gerAtualiza');
     if(at)at.addEventListener('click',function(){ gerCarrega(true); });
+    var gx=document.getElementById('gerExportar');
+    if(gx)gx.addEventListener('click',gerExpDialogo);
     el.querySelectorAll('[data-gercenabre]').forEach(function(b){ b.addEventListener('click',function(){ GER.cenAberto=!GER.cenAberto; gerRender(); }); });
     el.querySelectorAll('[data-gerhimpimp]').forEach(function(b){ b.addEventListener('click',function(){ gerHimpImporta(b.getAttribute('data-gerhimpimp')); }); });
     el.querySelectorAll('[data-gerhimprem]').forEach(function(b){ b.addEventListener('click',function(){ gerHimpRemove(b.getAttribute('data-gerhimprem')); }); });
@@ -40056,11 +40578,11 @@
       if(r.restr){ rAb+=r.restr.abertas; rVe+=r.restr.vencidas; }
       picoMo+=r.picoMo||0;
     });
-    var real=sp?ar/sp:0, prev=sp?ap/sp:0, dif=real-prev, ppc=ppcT?Math.round(100*ppcOk/ppcT):null;
+    var real=sp?ar/sp:0, prev=sp?ap/sp:0, dif=real-prev, ppc=ppcT?100*ppcOk/ppcT:null;
     var cards='<div class="grid g4" style="margin-bottom:14px">'+
-      kpi(dif<-5?'crit':(dif<0?'warn':'good'),'Avanço realizado (consolidado)',fmtDec(real,0)+'%','previsto pra hoje '+fmtDec(prev,0)+'% · '+(dif>=0?'+':'')+fmtDec(dif,0)+'pp')+
+      kpi(dif<-5?'crit':(dif<0?'warn':'good'),'Avanço realizado (consolidado)',fmtDec(real,1)+'%','previsto pra hoje '+fmtDec(prev,1)+'% · '+(dif>=0?'+':'')+fmtDec(dif,1)+'pp')+
       kpi(atras?'crit':'good','Obras atrasadas',String(atras),'mais de 5pp abaixo do previsto, de '+comCurva+' com curva')+
-      (gerOpc('i.ppc')?(kpi(ppc==null?'info':atendClasse(ppc,PPC_VERDE,PPC_AMARELO),'PPC da última semana',ppc==null?'—':(ppc+'%'),ppcT?(ppcOk+' de '+ppcT+' compromissos, somando as obras'):'nenhuma semana programada')+
+      (gerOpc('i.ppc')?(kpi(ppc==null?'info':atendClasse(ppc,PPC_VERDE,PPC_AMARELO),'PPC da última semana',ppc==null?'—':(fmtDec(ppc,1)+'%'),ppcT?(ppcOk+' de '+ppcT+' compromissos, somando as obras'):'nenhuma semana programada')+
       kpi(rVe?'crit':'accent','Restrições em aberto',String(rAb),rVe+' com prazo vencido')):'')+
     '</div>';
     var linhas=rs.map(function(r){
@@ -40073,12 +40595,12 @@
         '<td class="r mono">'+gerDataBR(r.iniPlano||r.inicio)+'</td>'+
         '<td class="r mono">'+gerDataBR(r.fimPlano)+'</td>'+
         '<td class="r mono">'+(r.base?(escAttr(r.base)+(r.desvioSem?(' <span style="color:var('+(r.desvioSem>0?'--crit':'--good')+')">('+(r.desvioSem>0?'+':'')+r.desvioSem+' sem)</span>'):'')):'—')+'</td>'+
-        '<td class="r mono">'+(r.temCurva?fmtDec(r.avReal,0)+'%':'—')+'</td>'+
-        '<td class="r mono">'+(r.temCurva?fmtDec(r.avPrev,0)+'%':'—')+'</td>'+
-        '<td class="r mono"'+cor(d)+'>'+(d==null?'—':((d>=0?'+':'')+fmtDec(d,0)+'pp'))+'</td>'+
-        (!gerOpc('i.ppc')?'':('<td class="r mono"'+(u?(' style="color:var('+atendVar(u.pct,PPC_VERDE,PPC_AMARELO)+')"'):'')+'>'+(u?(u.pct+'% <span class="note" style="margin:0">'+escAttr(String(u.sem).slice(-3))+'</span>'):'—')+'</td>'+
+        '<td class="r mono">'+(r.temCurva?fmtDec(r.avReal,1)+'%':'—')+'</td>'+
+        '<td class="r mono">'+(r.temCurva?fmtDec(r.avPrev,1)+'%':'—')+'</td>'+
+        '<td class="r mono"'+cor(d)+'>'+(d==null?'—':((d>=0?'+':'')+fmtDec(d,1)+'pp'))+'</td>'+
+        (!gerOpc('i.ppc')?'':('<td class="r mono"'+(u?(' style="color:var('+atendVar(u.pct,PPC_VERDE,PPC_AMARELO)+')"'):'')+'>'+(u?(fmtDec(u.pct,1)+'% <span class="note" style="margin:0">'+escAttr(String(u.sem).slice(-3))+'</span>'):'—')+'</td>'+
         '<td class="r mono">'+(r.restr?(r.restr.abertas+(r.restr.vencidas?(' <span style="color:var(--crit)">('+r.restr.vencidas+' venc.)</span>'):'')):'—')+'</td>'+
-        '<td class="r mono">'+(r.restr&&r.restr.irr!=null?(r.restr.irr+'%'):'—')+'</td>'))+
+        '<td class="r mono">'+(r.restr&&r.restr.irr!=null?(fmtDec(r.restr.irr,1)+'%'):'—')+'</td>'))+
         '<td class="r mono">'+(r.picoMo?fmtBR(r.picoMo):'—')+'</td>'+
         (gerOpc('i.rs')?('<td class="r mono">'+(r.valor>0?gerMoeda(r.valor):'—')+'</td>'):'')+
       '</tr>';
@@ -40106,7 +40628,7 @@
         '<div class="note" style="margin-top:6px">'+gerPesoNota(gerPesos(rs))+' Linhas finas: cada obra (realizado). Antes de uma obra começar ela conta 0%; depois do fim, o que atingiu.</div></div>';
     }
     return '<div class="ger-grid">'+rs.map(function(r){
-      return '<div class="card">'+gerCardTit(r,r.temCurva?('<span class="note" style="margin:0 0 0 6px">real '+fmtDec(r.avReal,0)+'% · prev. '+fmtDec(r.avPrev,0)+'%</span>'):'')+
+      return '<div class="card">'+gerCardTit(r,r.temCurva?('<span class="note" style="margin:0 0 0 6px">real '+fmtDec(r.avReal,1)+'% · prev. '+fmtDec(r.avPrev,1)+'%</span>'):'')+
         (r.curva?('<svg class="chart" data-gercurva="'+escAttr(r.id)+'" viewBox="0 0 900 280"></svg><div class="legend" data-gercurvaleg="'+escAttr(r.id)+'" style="margin-top:2px"></div>')
                 :'<div class="note">Sem curva S'+(r.curvaErro?(': '+escAttr(r.curvaErro)):' (sem cronograma).')+'</div>')+'</div>';
     }).join('')+'</div>';
@@ -41857,7 +42379,7 @@
       s+='<rect x="0" y="'+(y-2)+'" width="'+W+'" height="'+(rh+4)+'" fill="'+gerCor(r.id)+'" opacity=".08"/>';
       s+='<text x="6" y="'+(y+rh-3)+'" font-size="11.5" font-weight="700" fill="var(--ink)">'+escAttr(r.nome.slice(0,30))+'</text>';
       var xa=xx(ini), xb=xx(fim)+iw*7*864e5/(t1-t0);
-      s+='<rect x="'+xa.toFixed(1)+'" y="'+(y+1)+'" width="'+Math.max(2,xb-xa).toFixed(1)+'" height="'+(rh-2)+'" rx="3" fill="'+gerCor(r.id)+'" opacity=".9"><title>'+escAttr(r.nome)+': '+gerDataBR(ini)+' → '+gerDataBR(fim)+(r.temCurva?(' · real '+fmtDec(r.avReal,0)+'% / prev. '+fmtDec(r.avPrev,0)+'%'):'')+'</title></rect>';
+      s+='<rect x="'+xa.toFixed(1)+'" y="'+(y+1)+'" width="'+Math.max(2,xb-xa).toFixed(1)+'" height="'+(rh-2)+'" rx="3" fill="'+gerCor(r.id)+'" opacity=".9"><title>'+escAttr(r.nome)+': '+gerDataBR(ini)+' → '+gerDataBR(fim)+(r.temCurva?(' · real '+fmtDec(r.avReal,1)+'% / prev. '+fmtDec(r.avPrev,1)+'%'):'')+'</title></rect>';
       if(r.temCurva&&r.avReal>0)s+='<rect x="'+xa.toFixed(1)+'" y="'+(y+rh-4)+'" width="'+Math.max(1,(xb-xa)*Math.min(100,r.avReal)/100).toFixed(1)+'" height="3" fill="var(--good)"/>';
       y+=rh+4;
       r.svc.forEach(function(x){
@@ -42245,14 +42767,14 @@
     var N=gerFifiNum(F), dif=(N.margemReal!=null&&N.margem!=null)?(N.margemReal-N.margem):null;
     var cor=dif==null?'var(--ink-2)':(dif< -0.05?'var(--crit)':'var(--good)');
     if(!gerOpc('i.rs'))return '<div style="display:flex;gap:16px;flex-wrap:wrap;font-size:12px;margin:2px 0 6px">'+
-      '<span>Receita realizada <b>'+(N.pctReal==null?'—':(fmtDec(N.pctReal,0)+'%'))+'</b> da prevista</span>'+
-      '<span>Margem prevista <b>'+(N.margem==null?'—':(fmtDec(N.margem,0)+'%'))+'</b></span>'+
-      '<span>Margem realizada <b style="color:'+cor+'">'+(N.margemReal==null?'—':(fmtDec(N.margemReal,0)+'%'))+'</b></span></div>';
+      '<span>Receita realizada <b>'+(N.pctReal==null?'—':(fmtDec(N.pctReal,1)+'%'))+'</b> da prevista</span>'+
+      '<span>Margem prevista <b>'+(N.margem==null?'—':(fmtDec(N.margem,1)+'%'))+'</b></span>'+
+      '<span>Margem realizada <b style="color:'+cor+'">'+(N.margemReal==null?'—':(fmtDec(N.margemReal,1)+'%'))+'</b></span></div>';
     return '<div style="display:flex;gap:16px;flex-wrap:wrap;font-size:12px;margin:2px 0 6px">'+
       '<span>Custo previsto <b>'+gerMoeda(F.totCusto)+'</b></span>'+
-      '<span>Receita prevista <b>'+gerMoeda(F.totVenda)+'</b>'+(N.margem!=null?(' · margem '+fmtDec(N.margem,0)+'%'):'')+'</span>'+
-      '<span>Receita realizada <b>'+gerMoeda(N.realR)+'</b>'+(N.pctReal!=null?(' ('+fmtDec(N.pctReal,0)+'%)'):'')+'</span>'+
-      '<span>Margem realizada <b style="color:'+cor+'">'+(N.margemReal==null?'—':(fmtDec(N.margemReal,0)+'%'))+'</b></span>'+
+      '<span>Receita prevista <b>'+gerMoeda(F.totVenda)+'</b>'+(N.margem!=null?(' · margem '+fmtDec(N.margem,1)+'%'):'')+'</span>'+
+      '<span>Receita realizada <b>'+gerMoeda(N.realR)+'</b>'+(N.pctReal!=null?(' ('+fmtDec(N.pctReal,1)+'%)'):'')+'</span>'+
+      '<span>Margem realizada <b style="color:'+cor+'">'+(N.margemReal==null?'—':(fmtDec(N.margemReal,1)+'%'))+'</b></span>'+
       ((F.semCusto>0.5||F.semVenda>0.5)?('<span style="color:var(--warn)" title="Itens do orçamento sem vínculo com serviço não entram na distribuição">⚠ sem vínculo: '+gerMoeda(F.semCusto)+' de custo, '+gerMoeda(F.semVenda)+' de receita</span>'):'')+
       '</div>';
   }
@@ -42287,10 +42809,10 @@
         var ff=gerFifiAno(r.fifi), N=gerFifiNum(ff);
         return '<tr><td><span class="dot" style="display:inline-block;width:9px;height:9px;border-radius:50%;background:'+gerCor(r.id)+';margin-right:6px"></span>'+escAttr(r.nome)+'</td>'+
           (rsOk?('<td class="r mono">'+gerMoeda(ff.totCusto)+'</td><td class="r mono">'+gerMoeda(ff.totVenda)+'</td>'):'')+
-          '<td class="r mono">'+(N.margem==null?'—':fmtDec(N.margem,0)+'%')+'</td>'+
+          '<td class="r mono">'+(N.margem==null?'—':fmtDec(N.margem,1)+'%')+'</td>'+
           (rsOk?('<td class="r mono">'+gerMoeda(N.realC)+'</td><td class="r mono">'+gerMoeda(N.realR)+'</td>'):'')+
-          '<td class="r mono">'+(N.pctReal==null?'—':fmtDec(N.pctReal,0)+'%')+'</td>'+
-          '<td class="r mono">'+(N.margemReal==null?'—':fmtDec(N.margemReal,0)+'%')+'</td></tr>';
+          '<td class="r mono">'+(N.pctReal==null?'—':fmtDec(N.pctReal,1)+'%')+'</td>'+
+          '<td class="r mono">'+(N.margemReal==null?'—':fmtDec(N.margemReal,1)+'%')+'</td></tr>';
       }).join('');
       return ctl+nota+'<div class="card" style="margin-bottom:12px"><div class="eyebrow" style="margin-bottom:4px">Consolidado — '+F.obras+' obra'+(F.obras>1?'s':'')+'</div>'+
         gerFifiResumo(F)+'<svg class="chart" data-gerfifijunto="1" style="width:100%;height:auto"></svg></div>'+
@@ -42436,7 +42958,7 @@
   function gerOrsKpis(F){
     if(F.recorte){
       var iP=0; F.fat.m.forEach(function(v,i){ if(v>F.fat.m[iP])iP=i; });
-      var pc2=function(a,b){ return b?(fmtDec(100*a/b,0)+'%'):'—'; }, per=gerAnosTxt(), fimL=orcMesLabel(F.meses[F.meses.length-1]);
+      var pc2=function(a,b){ return b?(fmtDec(100*a/b,1)+'%'):'—'; }, per=gerAnosTxt(), fimL=orcMesLabel(F.meses[F.meses.length-1]);
       if(F.recAcum)return '<div class="kpis" style="margin:0 0 12px">'+
         kpi('info','Faturamento acumulado até '+fimL,gerMoeda(F.fat.tot),pc2(F.fat.tot,F.fatObra)+' do contrato')+
         kpi('warn','Custo acumulado até '+fimL,gerMoeda(F.tot.tot),'desde o início da obra')+
@@ -42455,7 +42977,7 @@
     }
     var iPico=0, ultFat=-1;
     F.fat.m.forEach(function(v,i){ if(v>F.fat.m[iPico])iPico=i; if(v>0)ultFat=i; });
-    var pc=function(a,b){ return b?(fmtDec(100*a/b,0)+'%'):'—'; }, saldo=F.fat.tot-F.fat.ac;
+    var pc=function(a,b){ return b?(fmtDec(100*a/b,1)+'%'):'—'; }, saldo=F.fat.tot-F.fat.ac;
     return '<div class="kpis" style="margin:0 0 12px">'+
       kpi('info','Faturamento total previsto',gerMoeda(F.fat.tot),'contrato completo'+(ultFat>=0?(', até '+orcMesLabel(F.meses[ultFat])):''))+
       kpi('warn','Custo total previsto',gerMoeda(F.tot.tot),'direto + indireto + impostos + custo anterior')+
@@ -42467,7 +42989,7 @@
   }
   /** Uma linha por obra, para comparar: faturamento, custo, margem, faturado e saldo. */
   function gerOrsTabObras(com){
-    var pc=function(a,b){ return b?(fmtDec(100*a/b,0)+'%'):'—'; }, T={f:0,c:0,m:0,a:0,ma:0,o:0}, rec=com.some(function(r){ return r.ors.F.recorte; });
+    var pc=function(a,b){ return b?(fmtDec(100*a/b,1)+'%'):'—'; }, T={f:0,c:0,m:0,a:0,ma:0,o:0}, rec=com.some(function(r){ return r.ors.F.recorte; });
     var acu=com.some(function(r){ return r.ors.F.recAcum; });
     if(acu){
       var fimA=''; com.forEach(function(r){ var k=r.ors.F.meses[r.ors.F.meses.length-1]; if(k>fimA)fimA=k; });
@@ -42521,7 +43043,7 @@
     var ks=Object.keys(set).sort(), meses=[];
     if(ks.length)for(var k=ks[0];k&&k<=ks[ks.length-1]&&meses.length<240;k=orcMesProx(k))meses.push(k);
     var mil=function(v){ return fmtBR(orcNum(v)/1000); };
-    var pc=function(a,b){ return b?(fmtDec(100*a/b,0)+'%'):'—'; };
+    var pc=function(a,b){ return b?(fmtDec(100*a/b,1)+'%'):'—'; };
     var T={r:0,c:0,m:meses.map(function(){ return 0; })};
     var fixa='position:sticky;left:0;z-index:1;background:var(--surface);';
     var linhas=lst.map(function(r){
@@ -42612,8 +43134,8 @@
       itens.map(function(x){
         var i=x.i, p=G.total?100*(i.v||0)/G.total:0; ac+=p;
         return '<tr>'+(varias?'<td style="white-space:nowrap">'+escAttr(x.obra)+'</td>':'')+'<td class="mono">'+escAttr(i.c)+'</td><td>'+escAttr(i.d)+'</td><td>'+escAttr(i.u)+'</td>'+
-          '<td class="r mono">'+(i.q?fmtBR(Math.round(i.q)):'—')+'</td><td class="r mono">'+fmtBR(i.v)+'</td><td class="r mono">'+fmtDec(p,0)+'%</td>'+
-          '<td class="r mono">'+fmtDec(ac,0)+'%</td><td>'+escAttr(i.fx)+'</td></tr>';
+          '<td class="r mono">'+(i.q?fmtBR(Math.round(i.q)):'—')+'</td><td class="r mono">'+fmtBR(i.v)+'</td><td class="r mono">'+fmtDec(p,1)+'%</td>'+
+          '<td class="r mono">'+fmtDec(ac,1)+'%</td><td>'+escAttr(i.fx)+'</td></tr>';
       }).join('')+'</tbody></table></div>'+
       (varias?'<div class="note" style="margin-top:4px">A faixa (A, B, C) é a da curva de origem.</div>':'')+'</div>';
   }
@@ -42667,7 +43189,7 @@
         (S.faltaReal?' Há obra sem acumulado realizado: o realizado somado fica sem ela.':'');
       if(gerOpc('orc.curva'))h+=gerOrsCurva(F,S.pts,nota);
       if(gerOpc('orc.tabela')){
-        h+=orsTabelaFat(F,{pre:'ger-junto-',dec:0,rotTot:anosOn?(F.recAcum?('Acumulado até '+orcMesLabel(F.meses[F.meses.length-1])):('Total '+gerAnosTxt())):null,rotAc:anosOn?('Antes de '+orcMesLabel(F.meses[0])+' (acum.)'):(S.acMeses.length>1?'Acumulado (até a revisão de cada obra)':null)});
+        h+=orsTabelaFat(F,{pre:'ger-junto-',dec:1,rotTot:anosOn?(F.recAcum?('Acumulado até '+orcMesLabel(F.meses[F.meses.length-1])):('Total '+gerAnosTxt())):null,rotAc:anosOn?('Antes de '+orcMesLabel(F.meses[0])+' (acum.)'):(S.acMeses.length>1?'Acumulado (até a revisão de cada obra)':null)});
         if(com.length>1&&com.some(function(r){ return !(r.ors.F.linhas&&r.ors.F.linhas.length); }))
           h+='<div class="note" style="margin:-6px 0 12px">Há obra com resumo importado antes da tabela aberta: o detalhamento dela não entra nas linhas de dentro dos grupos (os totais entram).</div>';
       }
@@ -42682,7 +43204,7 @@
     if(gerOpc('orc.matriz'))h+=gerOrsMatriz(comA);
     comA.forEach(function(r){
       var b=(gerOpc('orc.curva')?gerOrsCurva(r.ors.F,r.ors.pts||[],anosOn?'':notaAc(r)):'')+
-        (gerOpc('orc.tabela')?orsTabelaFat(r.ors.F,{pre:'ger-'+r._k+'-',dec:0,rotTot:anosOn?(r.ors.F.recAcum?('Acumulado até '+orcMesLabel(r.ors.F.meses[r.ors.F.meses.length-1])):('Total '+gerAnosTxt())):null,rotAc:anosOn?('Antes de '+orcMesLabel(r.ors.F.meses[0])+' (acum.)'):(notaAc(r)?'Acumulado (até a revisão de cada orçamento)':null)}):'')+
+        (gerOpc('orc.tabela')?orsTabelaFat(r.ors.F,{pre:'ger-'+r._k+'-',dec:1,rotTot:anosOn?(r.ors.F.recAcum?('Acumulado até '+orcMesLabel(r.ors.F.meses[r.ors.F.meses.length-1])):('Total '+gerAnosTxt())):null,rotAc:anosOn?('Antes de '+orcMesLabel(r.ors.F.meses[0])+' (acum.)'):(notaAc(r)?'Acumulado (até a revisão de cada orçamento)':null)}):'')+
         gerOrsGraficos(r.ors.F)+gerOrsTop(r._k,abcDe(r,false),r._partes.length>1?'Orçamento':'Obra');
       if(b)h+='<div style="margin:16px 0 0">'+gerCardTit(r)+b+'</div>';
     });
