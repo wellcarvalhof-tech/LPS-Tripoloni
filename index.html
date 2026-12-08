@@ -28056,8 +28056,9 @@
     var nul=function(){ return meses.map(function(){ return null; }); };
     var D={meses:meses,pontos:pts,mesAcum:b,
       bCustoP:nul(),bRecP:nul(),lCustoP:nul(),lRecP:nul(),bCustoR:nul(),bRecR:nul(),lCustoR:nul(),lRecR:nul()};
-    if(F.rotAcum&&idx[b]!=null){ D.lRecP[idx[b]]=F.fat.ac; D.lCustoP[idx[b]]=F.tot.ac; }
-    var ar=F.fat.ac, ac=F.tot.ac;
+    var doAno=F.recorte&&!F.recAcum;   // painel gerencial, "Do ano": o acumulado conta só o período
+    var ar=doAno?0:F.fat.ac, ac=doAno?0:F.tot.ac;
+    if(F.rotAcum&&idx[b]!=null){ D.lRecP[idx[b]]=ar; D.lCustoP[idx[b]]=ac; }
     F.meses.forEach(function(k3,j){
       var i=idx[k3]; if(i==null)return;
       ar+=F.fat.m[j]; ac+=F.tot.m[j];
@@ -42010,6 +42011,8 @@
     ['fat','cd','ci','imp','tot','marg'].forEach(function(k){ q[k]=corta(F[k]); });
     var mA=F.margAc||{m:[]};
     q.margAc={ac:i0>0?(+mA.m[i0-1]||0):(+mA.ac||0),m:ix.map(function(i){ return +mA.m[i]||0; }),tot:+mA.m[ix[ix.length-1]]||0};
+    /* "Do ano": tudo dentro do período — a margem acumulada começa do zero no primeiro mês. */
+    if(!acum){ var sm=0; q.margAc.m=q.marg.m.map(function(v){ sm+=v; return sm; }); q.margAc.tot=sm; }
     q.meses=ix.map(function(i){ return F.meses[i]; });
     q.linhas=(F.linhas||[]).map(function(x){
       if(x.t==='margAc'||x.t==='pct')return x;
@@ -42026,7 +42029,14 @@
   function gerOrsAnoPts(F,pts){
     if(!F||!F.recorte)return pts||[];
     var b=orsMesAnt(F.meses[0]), fim=F.meses[F.meses.length-1];
-    return (pts||[]).filter(function(p){ return p.k>=b&&p.k<=fim; });
+    var r=(pts||[]).filter(function(p){ return p.k>=b&&p.k<=fim; });
+    if(F.recAcum)return r;
+    /* "Do ano": o acumulado realizado parte do zero — desconta o último ponto antes do período. */
+    var base=null; (pts||[]).forEach(function(p){ if(p.k<=b&&(!base||p.k>base.k))base=p; });
+    if(!base)return r;
+    var q=r.map(function(p){ var o={}; for(var c in p)o[c]=p[c]; o.rec=(+p.rec||0)-(+base.rec||0); o.cus=(+p.cus||0)-(+base.cus||0); return o; });
+    if(!q.length||q[0].k!==b)q.unshift({k:b,rec:0,cus:0});
+    return q;
   }
   function gerOrsKpis(F){
     if(F.recorte){
@@ -42044,7 +42054,7 @@
         kpi('info','Faturamento previsto em '+per,gerMoeda(F.fat.tot),orcMesLabel(F.meses[0])+' a '+orcMesLabel(F.meses[F.meses.length-1]))+
         kpi('warn','Custo previsto em '+per,gerMoeda(F.tot.tot),'direto + indireto + impostos + custo anterior')+
         kpi(F.marg.tot>=0?'good':'crit','Margem operacional em '+per,gerMoeda(F.marg.tot),pc2(F.marg.tot,F.fat.tot)+' do faturamento do período')+
-        kpi(F.margAc.tot>=0?'good':'crit','Margem acumulada ao fim de '+orcMesLabel(F.meses[F.meses.length-1]),gerMoeda(F.margAc.tot),'desde o início da obra')+
+        kpi('accent','Faturamento médio mensal em '+per,gerMoeda(F.meses.length?F.fat.tot/F.meses.length:0),pc2(F.fat.tot,F.fatObra)+' do contrato no período')+
         kpi('info','Pico mensal de faturamento',gerMoeda(F.fat.m[iP]),orcMesLabel(F.meses[iP]))+
       '</div>';
     }
@@ -42083,23 +42093,23 @@
         '<th class="r">% do contrato</th><th class="r">Saldo a faturar</th></tr></thead><tbody>'+lA+'</tbody></table></div></div>';
     }
     var linhas=com.map(function(r){
-      var F=r.ors.F; T.f+=F.fat.tot; T.c+=F.tot.tot; T.m+=F.marg.tot; T.a+=F.fat.ac; T.ma+=F.margAc.tot;
+      var F=r.ors.F; T.f+=F.fat.tot; T.c+=F.tot.tot; T.m+=F.marg.tot; T.a+=F.fat.ac; T.ma+=F.margAc.tot; T.o+=F.fatObra||0;
       return '<tr><td style="white-space:nowrap"><span class="dot" style="display:inline-block;width:9px;height:9px;border-radius:50%;background:'+gerCor(r.id)+';margin-right:6px"></span><b>'+escAttr(r.nome)+'</b></td>'+
         '<td class="note" style="white-space:nowrap" title="'+escAttr(r.ors.arquivo)+'">'+escAttr(r.ors.arquivo||'—')+(r.ors.em?(' · '+brDate(String(r.ors.em).slice(0,10))):'')+'</td>'+
         '<td class="r mono">'+gerMoeda(F.fat.tot)+'</td><td class="r mono">'+gerMoeda(F.tot.tot)+'</td>'+
         '<td class="r mono"'+(F.marg.tot<0?' style="color:var(--crit)"':'')+'>'+gerMoeda(F.marg.tot)+'</td>'+
         '<td class="r mono"'+(F.marg.tot<0?' style="color:var(--crit)"':'')+'>'+pc(F.marg.tot,F.fat.tot)+'</td>'+
-        (rec?('<td class="r mono"'+(F.margAc.tot<0?' style="color:var(--crit)"':'')+'>'+gerMoeda(F.margAc.tot)+'</td></tr>'):
+        (rec?('<td class="r mono">'+pc(F.fat.tot,F.fatObra)+'</td></tr>'):
         ('<td class="r mono">'+(F.fat.ac?(gerMoeda(F.fat.ac)+' <span class="note">até '+orcMesLabel(orsMesAcum(F))+'</span>'):'—')+'</td>'+
         '<td class="r mono">'+pc(F.fat.ac,F.fat.tot)+'</td><td class="r mono">'+gerMoeda(F.fat.tot-F.fat.ac)+'</td></tr>'));
     }).join('');
     if(com.length>1)linhas+='<tr style="font-weight:700;background:var(--elev)"><td>Total</td><td></td><td class="r mono">'+gerMoeda(T.f)+'</td><td class="r mono">'+gerMoeda(T.c)+'</td>'+
       '<td class="r mono"'+(T.m<0?' style="color:var(--crit)"':'')+'>'+gerMoeda(T.m)+'</td><td class="r mono">'+pc(T.m,T.f)+'</td>'+
-      (rec?('<td class="r mono"'+(T.ma<0?' style="color:var(--crit)"':'')+'>'+gerMoeda(T.ma)+'</td></tr>'):
+      (rec?('<td class="r mono">'+pc(T.f,T.o)+'</td></tr>'):
       ('<td class="r mono">'+gerMoeda(T.a)+'</td><td class="r mono">'+pc(T.a,T.f)+'</td><td class="r mono">'+gerMoeda(T.f-T.a)+'</td></tr>'));
     return '<div class="card" style="margin-bottom:12px"><div class="eyebrow">Resumo por obra'+(rec?(' — '+escAttr(gerAnosTxt())):'')+'</div><div class="tbl-wrap"><table class="edtbl" style="font-size:12px">'+
       '<thead><tr><th>Obra</th><th>Revisão</th><th class="r">Faturamento previsto</th><th class="r">Custo previsto</th><th class="r">Margem</th><th class="r">Margem %</th>'+
-      (rec?'<th class="r">Margem acumulada ao fim do período</th>':'<th class="r">Faturado</th><th class="r">% faturado</th><th class="r">Saldo a faturar</th>')+'</tr></thead><tbody>'+linhas+'</tbody></table></div></div>';
+      (rec?'<th class="r">% do contrato no período</th>':'<th class="r">Faturado</th><th class="r">% faturado</th><th class="r">Saldo a faturar</th>')+'</tr></thead><tbody>'+linhas+'</tbody></table></div></div>';
   }
   function gerOrsCurva(F,pts,extra){
     var i=GER_ORS_DESENHO.length; GER_ORS_DESENHO.push({F:F,pts:pts});
