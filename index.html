@@ -39574,6 +39574,8 @@
     });
     var xh=document.getElementById('gerHistXls');
     if(xh)xh.addEventListener('click',gerExportaHist);
+    var xp=document.getElementById('gerHistPpt');
+    if(xp)xp.addEventListener('click',gerPptDialogo);
     ginvLiga(el);
   }
   function gerAbreBtn(r){ if(gerDir())return ''; return '<button class="btn" data-gerabre="'+escAttr(r.id)+'" style="padding:2px 8px;font-size:11px" title="Abrir a obra">abrir ↗</button>'; }
@@ -40833,7 +40835,200 @@
     return '<div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">'+(soBotoes?'':h)+
       (gerDir()?'':'<button class="btn" id="gerOrdAbre" style="padding:4px 11px;font-size:12px;margin-left:auto" title="Escolher quais obras ficam em cima e quais embaixo nas barras">⇅ Ordem das obras</button>'+
         '<button class="btn" id="gerHimpAbre" style="padding:4px 11px;font-size:12px" title="Importar o histograma pronto de uma obra (feito em outra ferramenta)">↥ Histograma externo…</button>')+
-      (gerOpc('i.excel')?('<button class="btn" id="gerHistXls" style="padding:4px 11px;font-size:12px'+(gerDir()?';margin-left:auto':'')+'" title="Planilha com o consolidado, uma aba por obra e todos os dados por recurso">⤓ Exportar Excel</button>'):'')+'</div>';
+      (gerOpc('i.excel')?('<button class="btn" id="gerHistXls" style="padding:4px 11px;font-size:12px'+(gerDir()?';margin-left:auto':'')+'" title="Planilha com o consolidado, uma aba por obra e todos os dados por recurso">⤓ Exportar Excel</button>'+
+        '<button class="btn" id="gerHistPpt" style="padding:4px 11px;font-size:12px" title="Apresentação no modelo da construtora: um slide por equipamento ou função que você marcar">📊 Apresentação (.pptx)</button>'):'')+'</div>';
+  }
+  /* ---------- Apresentação (.pptx) do histograma consolidado ----------
+   * Um slide por equipamento ou função marcado, no desenho do modelo da construtora (o mesmo
+   * da apresentação da obra): faixa azul com antetítulo e título, gráfico NATIVO à esquerda
+   * (barras empilhadas por obra, total em cima, realizado somado e a frota da empresa como
+   * linha) e o cartão à direita com o pico de cada obra e a régua. Vale o que está escolhido
+   * no painel: obras e a ordem delas, anos, período e o realizado (próprio/terceiro). */
+  var GER_PPT_K='lps-tripoloni-ger-pptitens';
+  function gerPptItens(rs){
+    var fun={}, eqp={};
+    rs.forEach(function(r){ ((r.hist2&&r.hist2.recs)||[]).forEach(function(x){
+      if(x.tipo==='funcao'){ if(!fun[x.k])fun[x.k]={k:x.k,n:x.n,tipo:'funcao'}; }
+      else if(!eqp[x.k])eqp[x.k]={k:x.k,n:x.n,tipo:'equipamento',cat:x.cat||''};
+    }); });
+    var nm=function(a,b){ return String(a.n).localeCompare(String(b.n),'pt-BR'); };
+    var eq=Object.keys(eqp).map(function(k){ return eqp[k]; }).sort(function(a,b){
+      var pa=gerEqPrincipal(a.k,a.n), pb=gerEqPrincipal(b.k,b.n);
+      if(pa<0)pa=999; if(pb<0)pb=999;
+      return (pa-pb)||nm(a,b);
+    });
+    var fu=Object.keys(fun).map(function(k){ return fun[k]; }).sort(nm);
+    return {tot:[{k:'__totmo',n:'Toda a mão de obra (total)',tipo:'totmo'},{k:'__toteq',n:'Todos os equipamentos (total)',tipo:'toteq'}],eq:eq,fun:fu};
+  }
+  function gerPptDialogo(){
+    if(typeof JSZip==='undefined'){ alert('A biblioteca de compactação (JSZip) não carregou — recarregue a página.'); return; }
+    var rs=gerProntas().filter(function(r){ return r.hist2&&r.hist2.datas&&r.hist2.datas.length; });
+    if(!rs.length){ alert('Nenhuma obra selecionada tem histograma.'); return; }
+    var I=gerPptItens(rs), marc={};
+    try{ (JSON.parse(safeStore.getItem(GER_PPT_K)||'[]')||[]).forEach(function(k){ marc[k]=true; }); }catch(e){}
+    var back=document.createElement('div'); back.className='segmenu-backdrop';
+    var grupo=function(tit,lista,g){
+      return '<div data-pptgrupo="'+g+'" style="margin-bottom:8px"><div style="display:flex;align-items:center;gap:8px;margin:6px 0 4px">'+
+        '<b style="font-size:12.5px">'+tit+' <span class="note" style="margin:0">('+lista.length+')</span></b>'+
+        (lista.length>2?('<button class="btn" data-pptall="'+g+'" style="padding:1px 8px;font-size:11px">marcar todos</button>'+
+          '<button class="btn" data-pptnone="'+g+'" style="padding:1px 8px;font-size:11px">nenhum</button>'):'')+'</div>'+
+        '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:2px 12px">'+
+        lista.map(function(it){
+          return '<label data-pptnome="'+escAttr(String(it.n).toLowerCase())+'" style="display:flex;gap:6px;align-items:flex-start;font-size:12.5px;cursor:pointer;padding:2px 0">'+
+            '<input type="checkbox" data-pptit="'+escAttr(it.k)+'" data-pptg="'+g+'"'+(marc[it.k]?' checked':'')+' style="margin-top:2px">'+
+            '<span>'+escAttr(it.n)+'</span></label>';
+        }).join('')+'</div></div>';
+    };
+    var perTxt=GER.hf.per==='semana'?'Semanal':(gerMedia()?'Mensal (média)':'Mensal (pico)');
+    back.innerHTML='<div class="segmenu-panel card" style="max-width:860px;width:100%">'+
+      '<div class="eyebrow" style="margin-bottom:4px">Apresentação do histograma consolidado (.pptx)</div>'+
+      '<div class="note" style="margin:0 0 8px">Um slide por item marcado, no modelo da apresentação de planejamento, com capa. Vale o que está escolhido no painel: '+
+        '<b>'+rs.length+' obra'+(rs.length===1?'':'s')+'</b> (na ordem das barras), <b>'+escAttr(gerAnosEf().length?gerAnosTxt():'todos os anos')+'</b>, <b>'+perTxt+'</b> e o realizado <b>'+
+        (GER.hf.parte==='proprio'?'só próprio':(GER.hf.parte==='terceiro'?'só terceiro':'próprio + terceiro'))+'</b>.'+
+        (GER.hf.per==='semana'?' <span style="color:var(--warn)">No semanal as barras ficam finas; para apresentar, o mensal lê melhor.</span>':'')+'</div>'+
+      '<input class="einp" id="pptBusca" placeholder="Filtrar a lista (ex.: escavadeira, operador)" style="width:100%;margin-bottom:6px">'+
+      '<div style="max-height:52vh;overflow:auto;border:1px solid var(--line);border-radius:8px;padding:4px 10px">'+
+        grupo('Totais',I.tot,'tot')+grupo('Equipamentos',I.eq,'eq')+grupo('Mão de obra (funções)',I.fun,'fun')+'</div>'+
+      '<div id="pptMsg" class="note" style="margin:8px 0 0"></div>'+
+      '<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:10px">'+
+        '<button class="btn" id="pptCancel">Cancelar</button><button class="btn primary" id="pptOk">Gerar apresentação</button></div></div>';
+    document.body.appendChild(back);
+    var fecha=function(){ back.remove(); };
+    var marcados=function(){ return [].slice.call(back.querySelectorAll('[data-pptit]:checked')).map(function(c){ return c.getAttribute('data-pptit'); }); };
+    var conta=function(){
+      var n=marcados().length, b=back.querySelector('#pptOk');
+      b.disabled=!n; b.textContent=n?('Gerar apresentação ('+n+' slide'+(n===1?'':'s')+' + capa)'):'Gerar apresentação';
+    };
+    back.querySelectorAll('[data-pptit]').forEach(function(c){ c.addEventListener('change',conta); });
+    back.querySelectorAll('[data-pptall],[data-pptnone]').forEach(function(b){ b.addEventListener('click',function(){
+      var g=b.getAttribute('data-pptall')||b.getAttribute('data-pptnone'), on=b.hasAttribute('data-pptall');
+      back.querySelectorAll('[data-pptg="'+g+'"]').forEach(function(c){ if(c.closest('label').style.display!=='none')c.checked=on; });
+      conta();
+    }); });
+    back.querySelector('#pptBusca').addEventListener('input',function(){
+      var q=pxSemAcento(String(this.value||'').toLowerCase().trim());
+      back.querySelectorAll('[data-pptnome]').forEach(function(l){ l.style.display=(!q||pxSemAcento(l.getAttribute('data-pptnome')).indexOf(q)>=0)?'':'none'; });
+    });
+    back.addEventListener('pointerdown',function(e){ if(e.target===back)fecha(); });
+    back.querySelector('#pptCancel').addEventListener('click',fecha);
+    back.querySelector('#pptOk').addEventListener('click',async function(){
+      var ks=marcados(); if(!ks.length)return;
+      try{ safeStore.setItem(GER_PPT_K,JSON.stringify(ks)); }catch(e){}
+      var todos=I.tot.concat(I.eq,I.fun), itens=todos.filter(function(it){ return ks.indexOf(it.k)>=0; });
+      var b=this; b.disabled=true; b.textContent='Gerando…';
+      try{
+        var n=await gerPptGera(rs,itens);
+        fecha(); toast('Apresentação gerada: '+n+' slide'+(n===1?'':'s')+'.');
+      }catch(e){
+        back.querySelector('#pptMsg').innerHTML='<span style="color:var(--crit)">Falha ao gerar: '+escAttr((e&&e.message)||e)+'</span>';
+        b.disabled=false; conta();
+      }
+    });
+    conta();
+  }
+  /** O consolidado de um item: liga o filtro do item, calcula e devolve o filtro do painel. */
+  function gerPptCalcula(rs,it){
+    var sv={hist:GER.hist,hf:Object.assign({},GER.hf)};
+    try{
+      GER.hf.grupo=''; GER.hf.equip=''; GER.hf.funcao=''; GER.hf.classe='todas';
+      if(it.tipo==='totmo'||it.tipo==='funcao'){ GER.hist='mo'; if(it.tipo==='funcao')GER.hf.funcao=it.k; }
+      else { GER.hist='eq'; if(it.tipo==='equipamento')GER.hf.equip=it.k; }
+      var C=gerHistConsolidado(rs), cap=it.tipo==='equipamento'?ginvCapacidade(rs):null;
+      return {C:C,cap:(cap&&cap.F.famK.length)?cap:null};
+    } finally { GER.hist=sv.hist; GER.hf=sv.hf; }
+  }
+  function gerPptHex(c){ c=String(c||''); return /^#[0-9a-f]{6}$/i.test(c)?c.slice(1).toUpperCase():'8A94A6'; }
+  function gerPptCapa(d,rs,n){
+    var per=GER.hf.per==='semana'?'semana a semana':(gerMedia()?'média mensal':'pico mensal');
+    var corpo=pxRet(2,0,0,PX_W,PX_H,PXC.escuro,{grad:PXC.azul})+
+      pxTexto(3,pxCm(2.2),pxCm(6.4),pxCm(26),pxCm(0.8),'HISTOGRAMA CONSOLIDADO',{sz:1300,b:true,cor:PXC.cinza,spc:220,anchor:'ctr'})+
+      pxTexto(4,pxCm(2.2),pxCm(7.4),pxCm(29),pxCm(2.2),'Equipamentos e mão de obra das obras',{sz:3600,b:true,cor:PXC.branco,anchor:'ctr'})+
+      pxTexto(5,pxCm(2.2),pxCm(10.1),pxCm(29),pxCm(0.9),
+        rs.length+' obra'+(rs.length===1?'':'s')+' · '+(gerAnosEf().length?gerAnosTxt():'todos os anos')+' · '+per+' · '+n+' ite'+(n===1?'m':'ns'),
+        {sz:1400,cor:PXC.branco,anchor:'ctr'})+
+      pxTexto(6,pxCm(2.2),pxCm(11.2),pxCm(29),pxCm(1.6),
+        rs.map(function(r){ return r.nome; }).join(' · '),{sz:1000,cor:PXC.cinza,anchor:'t'})+
+      pxTexto(7,pxCm(2.2),pxCm(13.0),pxCm(29),pxCm(0.8),'Gerado em '+fmtDate(new Date())+' pelo painel gerencial do LPS',{sz:1000,cor:PXC.cinza,anchor:'ctr'})+
+      pxLogoNoSlide(8,d);
+    d.add(corpo,[],PXC.escuro,d.logo?[{tipo:'logo'}]:[]);
+  }
+  function gerPptSlide(d,rs,it){
+    var R0=gerPptCalcula(rs,it), C=R0.C, cap=R0.cap;
+    var N=C.datas.length; if(!N||!C.pilhas.length)return false;
+    var r0=function(v){ return Math.round(v||0); };
+    var pil=C.pilhas.map(function(p,i){ return {nome:p.nome,cor:gerPptHex(p.cor),v:p.v.map(r0),id:(C.series[i]&&C.series[i].r.id)}; });
+    var tot=C.datas.map(function(_,i){ var t=0; pil.forEach(function(p){ t+=p.v[i]||0; }); return t; });
+    if(!tot.some(function(v){ return v>0; }))return false;
+    var real=(C.real||[]).map(r0), temReal=real.some(function(v){ return v>0; }), uR=-1;
+    real.forEach(function(v,i){ if(v>0)uR=i; });
+    var iT=0; tot.forEach(function(v,i){ if(v>tot[iT])iT=i; });
+    var comV=[]; tot.forEach(function(v,i){ if(v>0)comV.push(i); });
+    var med=comV.length?Math.round(comV.reduce(function(a,i){ return a+tot[i]; },0)/comV.length):0;
+    var sem=GER.hf.per==='semana', un=sem?'semana':'mês', uns=sem?'semanas':'meses';
+    var nome=(it.tipo==='equipamento'||it.tipo==='funcao')?pxNomeRec({tipo:it.tipo,n:it.n}):(it.tipo==='totmo'?'Mão de obra total':'Equipamentos (todos)');
+    var Rv=cap?cap.v:0, acima=0, prim='';
+    if(cap)tot.forEach(function(v,i){ if(v>Rv){ acima++; if(!prim)prim=C.rots[i]; } });
+    var titulo=nome+': pico de '+fmtBR(tot[iT])+' em '+C.rots[iT]+', média de '+fmtBR(med)+
+      (cap?('; frota de '+fmtBR(Rv)+(tot[iT]>Rv?(', falta '+fmtBR(tot[iT]-Rv)+' no pico'):', atende o pico')):'');
+    var olho='Histograma consolidado · '+((it.tipo==='funcao'||it.tipo==='totmo')?'Mão de obra':'Equipamentos');
+    var sub=rs.length+' obras · '+(gerAnosEf().length?gerAnosTxt():'todos os anos')+' · '+(sem?'semana a semana':(gerMedia()?'média de cada mês':'pico de cada mês'))+
+      ' · realizado '+(GER.hf.parte==='proprio'?'só próprio':(GER.hf.parte==='terceiro'?'só terceiro':'próprio + terceiro'));
+    var corpo=pxCabecalho(olho,titulo,sub), id=10, rels=[];
+    // ---- gráfico à esquerda ----
+    corpo+=pxTituloBloco(id++,PXG.esqX,pxCm(4.94),PXG.esqW,nome,', '+(sem?'por semana':'por mês')+', empilhado por obra');
+    var rotIn=N<=14&&pil.length<=12, szIn=N<=8?900:700, szTot=N<=8?1200:(N<=14?1000:800), semRot=N>24;
+    var series=pil.map(function(p){ return {nome:p.nome,vals:p.v,cor:p.cor,rotulo:rotIn,corRotulo:PXC.branco,posRotulo:'ctr',szRotulo:szIn}; });
+    var iTot=series.length;
+    series.push({nome:'Total',vals:tot,tipo:'line',semLinha:true,rotulo:!semRot,corRotulo:PXC.tinta,posRotulo:'t',szRotulo:szTot});
+    if(temReal)series.push({nome:'Realizado (soma)',vals:real.map(function(v,i){ return i<=uR?v:null; }),tipo:'line',cor:PXC.tinta,solida:true,marcador:true});
+    if(cap)series.push({nome:'Frota da empresa ('+fmtBR(Rv)+')',vals:tot.map(function(){ return Rv; }),tipo:'line',cor:'D97706'});
+    series.forEach(function(se){ se.fmtRotulo='#,##0;-#,##0;;'; });
+    var cats=C.rots.map(function(x){ return String(x); });
+    rels.push({tipo:'chart',i:d.chart({cats:cats,empilhado:true,semEixoY:!semRot,semGrade:!semRot,legendaSem:[iTot],szLegenda:800,series:series})});
+    corpo+=pxGraficoFrame(id++,PXG.esqX,pxCm(5.71),PXG.esqW,pxCm(12.2),'rId2');
+    // ---- cartão à direita: pico de cada obra e régua ----
+    var cardH=pxCm(13.1);
+    corpo+=pxCard(id,PXG.dirX,PXG.corpoY,PXG.dirW,cardH,'PICO POR OBRA'+(cap?' × FROTA':''),PXH.tarja,PXC.escuro); id+=3;
+    var Rf=PXH.ref, perU=sem?'SEMANA':'MÊS';
+    var linhas=[[{t:'OBRA'},{t:'PICO'},{t:perU+'\nDO PICO'},{t:'NO PICO\nSOMADO ('+String(C.rots[iT]).toUpperCase()+')',fundo:Rf}]];
+    pil.slice().reverse().forEach(function(p){
+      var b=0; p.v.forEach(function(v,i){ if(v>p.v[b])b=i; });
+      if(!(p.v[b]>0))return;
+      linhas.push([{t:p.nome,al:'l'},{t:fmtBR(p.v[b])},{t:String(C.rots[b])},{t:(p.v[iT]?fmtBR(p.v[iT]):'–'),b:true,fundo:Rf}]);
+    });
+    linhas.push([{t:'CONSOLIDADO',al:'l',b:true,fundo:PXC.cabec},{t:fmtBR(tot[iT]),b:true,fundo:PXC.cabec},{t:String(C.rots[iT]),b:true,fundo:PXC.cabec},{t:fmtBR(tot[iT]),b:true,fundo:PXC.cabec}]);
+    linhas.push([{t:'Média da necessidade',al:'l'},{t:fmtBR(med)},{t:comV.length+' '+(comV.length===1?un:uns)},{t:''}]);
+    if(cap){
+      var dd=tot[iT]-Rv;
+      linhas.push([{t:'Frota da empresa',al:'l',cor:'B45309',b:true},{t:fmtBR(Rv),cor:'B45309',b:true},{t:''},{t:''}]);
+      linhas.push([{t:dd>0?'Falta no pico':'Sobra no pico',al:'l',b:true,cor:dd>0?PXC.vermelho:PXC.verde},{t:fmtBR(Math.abs(dd)),b:true,cor:dd>0?PXC.vermelho:PXC.verde},{t:''},{t:''}]);
+      linhas.push([{t:'Acima da frota',al:'l'},{t:acima?(acima+' '+(acima===1?un:uns)):'nenhum',b:!!acima,cor:acima?PXC.vermelho:PXC.verde},{t:acima?('a partir de '+prim):''},{t:''}]);
+    }
+    var nL=linhas.length-1, tabDY=nL>20?pxCm(1.3):PXG.tabDY, util=cardH-tabDY-pxCm(1.15);
+    var alt=Math.max(pxCm(0.3),Math.min(pxCm(0.62),Math.round(util/(nL+1.6))));
+    var oTab=nL>22?{alt:alt,sz:700,szCab:600,marV:0,marH:25400,spcCab:0}:(nL>15?{alt:alt,sz:800,szCab:650,marV:9144,marH:36000,spcCab:0}:{alt:alt,sz:950,szCab:700,marH:45720,spcCab:20});
+    var c0=Math.round(PXG.tabW*0.42), c1=Math.round(PXG.tabW*0.14), c2=Math.round(PXG.tabW*0.18), c3=PXG.tabW-c0-c1-c2;
+    corpo+=pxTabela(id++,PXG.dirX+PXG.tabDX,PXG.corpoY+tabDY,[c0,c1,c2,c3],linhas,oTab);
+    var nota=(gerMedia()?'Cada barra é a média das semanas do mês; o consolidado soma as médias das obras. ':(sem?'':'Cada barra é a semana de maior total no mês (o pico simultâneo das obras). '))+
+      'O pico de cada obra pode cair em meses diferentes: o pico somado não é a soma dos picos.'+(cap?' Frota = itens do inventário nas situações marcadas no painel.':'');
+    corpo+=pxTexto(id++,PXG.dirX+PXG.tabDX,PXG.corpoY+cardH-pxCm(0.9),PXG.tabW,pxCm(0.8),nota,{sz:750,cor:PXC.fraca,anchor:'ctr'});
+    d.add(corpo,rels);
+    return true;
+  }
+  async function gerPptGera(rs,itens){
+    var d=pxDeck(), lb=pxLogoB64();
+    if(lb)d.logo={b64:lb,w:304,h:90};
+    gerPptCapa(d,rs,itens.length);
+    var vazios=[];
+    itens.forEach(function(it){ if(!gerPptSlide(d,rs,it))vazios.push(it.n); });
+    if(d.slides.length<2)throw new Error('nenhum dos itens marcados tem previsto no período escolhido.');
+    var blob=await pxZip(d,'Histograma consolidado');
+    var url=URL.createObjectURL(blob), a=document.createElement('a');
+    a.href=url; a.download='histograma_consolidado_'+new Date().toISOString().slice(0,10)+'.pptx';
+    document.body.appendChild(a); a.click(); document.body.removeChild(a);
+    setTimeout(function(){ URL.revokeObjectURL(url); },3000);
+    if(vazios.length)setTimeout(function(){ alert('Ficaram de fora por não terem previsto no período escolhido:\n'+vazios.join('\n')); },300);
+    return d.slides.length;
   }
   function gerHistHTML(rs){
     var com=rs.filter(function(r){ return r.hist2&&r.hist2.datas.length; });
