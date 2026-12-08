@@ -40941,7 +40941,8 @@
     });
     conta();
   }
-  /** O consolidado de um item: liga o filtro do item, calcula e devolve o filtro do painel. */
+  /** O consolidado de um item: liga o filtro do item, calcula, desenha o gráfico da tela num
+   *  SVG fora da tela e devolve o filtro do painel. */
   function gerPptCalcula(rs,it){
     var sv={hist:GER.hist,hf:Object.assign({},GER.hf)};
     try{
@@ -40949,7 +40950,16 @@
       if(it.tipo==='totmo'||it.tipo==='funcao'){ GER.hist='mo'; if(it.tipo==='funcao')GER.hf.funcao=it.k; }
       else { GER.hist='eq'; if(it.tipo==='equipamento')GER.hf.equip=it.k; }
       var C=gerHistConsolidado(rs), cap=it.tipo==='equipamento'?ginvCapacidade(rs):null;
-      return {C:C,cap:(cap&&cap.F.famK.length)?cap:null};
+      if(cap&&!cap.F.famK.length)cap=null;
+      var box=document.createElement('div');
+      box.style.cssText='position:fixed;left:-20000px;top:0;width:1500px';
+      box.innerHTML='<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 320"></svg>';
+      document.body.appendChild(box);
+      var svg=box.querySelector('svg');
+      if(C.datas.length)gerBarrasSVG(svg,C.datas,C.pilhas,C.real,C.rots,cap?{v:cap.v,rot:'Frota: '+fmtBR(cap.v)+' ('+cap.F.rot+')'}:null);
+      /* Dentro de uma imagem as classes do CSS do app não valem: a fonte e a cor do eixo vão junto. */
+      svg.innerHTML='<style>text{font-family:Arial,Helvetica,sans-serif}.axm{fill:#6b7280;font-size:9px;font-family:"IBM Plex Mono",Consolas,"Courier New",monospace}</style>'+svg.innerHTML;
+      return {C:C,cap:cap,box:box,svg:svg};
     } finally { GER.hist=sv.hist; GER.hf=sv.hf; }
   }
   function gerPptHex(c){ c=String(c||''); return /^#[0-9a-f]{6}$/i.test(c)?c.slice(1).toUpperCase():'8A94A6'; }
@@ -40967,66 +40977,101 @@
       pxLogoNoSlide(8,d);
     d.add(corpo,[],PXC.escuro,d.logo?[{tipo:'logo'}]:[]);
   }
-  function gerPptSlide(d,rs,it){
-    var R0=gerPptCalcula(rs,it), C=R0.C, cap=R0.cap;
-    var N=C.datas.length; if(!N||!C.pilhas.length)return false;
-    var r0=function(v){ return Math.round(v||0); };
-    var pil=C.pilhas.map(function(p,i){ return {nome:p.nome,cor:gerPptHex(p.cor),v:p.v.map(r0),id:(C.series[i]&&C.series[i].r.id)}; });
-    var tot=C.datas.map(function(_,i){ var t=0; pil.forEach(function(p){ t+=p.v[i]||0; }); return t; });
-    if(!tot.some(function(v){ return v>0; }))return false;
-    var real=(C.real||[]).map(r0), temReal=real.some(function(v){ return v>0; }), uR=-1;
-    real.forEach(function(v,i){ if(v>0)uR=i; });
+  /** Os blocos do cartão "Resumo" da tela, na mesma ordem e com as mesmas cores. */
+  function gerPptResumo(C,cap){
+    var tot=C.datas.map(function(_,i){ var t=0; C.pilhas.forEach(function(p){ t+=p.v[i]||0; }); return t; });
     var iT=0; tot.forEach(function(v,i){ if(v>tot[iT])iT=i; });
-    var comV=[]; tot.forEach(function(v,i){ if(v>0)comV.push(i); });
-    var med=comV.length?Math.round(comV.reduce(function(a,i){ return a+tot[i]; },0)/comV.length):0;
     var sem=GER.hf.per==='semana', un=sem?'semana':'mês', uns=sem?'semanas':'meses';
-    var nome=(it.tipo==='equipamento'||it.tipo==='funcao')?pxNomeRec({tipo:it.tipo,n:it.n}):(it.tipo==='totmo'?'Mão de obra total':'Equipamentos (todos)');
-    var Rv=cap?cap.v:0, acima=0, prim='';
-    if(cap)tot.forEach(function(v,i){ if(v>Rv){ acima++; if(!prim)prim=C.rots[i]; } });
-    var titulo=nome+': pico de '+fmtBR(tot[iT])+' em '+C.rots[iT]+', média de '+fmtBR(med)+
-      (cap?('; frota de '+fmtBR(Rv)+(tot[iT]>Rv?(', falta '+fmtBR(tot[iT]-Rv)+' no pico'):', atende o pico')):'');
-    var olho='Histograma consolidado · '+((it.tipo==='funcao'||it.tipo==='totmo')?'Mão de obra':'Equipamentos');
-    var sub=rs.length+' obras · '+(gerAnosEf().length?gerAnosTxt():'todos os anos')+' · '+(sem?'semana a semana':(gerMedia()?'média de cada mês':'pico de cada mês'))+
-      ' · realizado '+(GER.hf.parte==='proprio'?'só próprio':(GER.hf.parte==='terceiro'?'só terceiro':'próprio + terceiro'));
-    var corpo=pxCabecalho(olho,titulo,sub), id=10, rels=[];
-    // ---- gráfico à esquerda ----
-    corpo+=pxTituloBloco(id++,PXG.esqX,pxCm(4.94),PXG.esqW,nome,', '+(sem?'por semana':'por mês')+', empilhado por obra');
-    var rotIn=N<=14&&pil.length<=12, szIn=N<=8?900:700, szTot=N<=8?1200:(N<=14?1000:800), semRot=N>24;
-    var series=pil.map(function(p){ return {nome:p.nome,vals:p.v,cor:p.cor,rotulo:rotIn,corRotulo:PXC.branco,posRotulo:'ctr',szRotulo:szIn}; });
-    var iTot=series.length;
-    series.push({nome:'Total',vals:tot,tipo:'line',semLinha:true,rotulo:!semRot,corRotulo:PXC.tinta,posRotulo:'t',szRotulo:szTot});
-    if(temReal)series.push({nome:'Realizado (soma)',vals:real.map(function(v,i){ return i<=uR?v:null; }),tipo:'line',cor:PXC.tinta,solida:true,marcador:true});
-    if(cap)series.push({nome:'Frota da empresa ('+fmtBR(Rv)+')',vals:tot.map(function(){ return Rv; }),tipo:'line',cor:'D97706'});
-    series.forEach(function(se){ se.fmtRotulo='#,##0;-#,##0;;'; });
-    var cats=C.rots.map(function(x){ return String(x); });
-    rels.push({tipo:'chart',i:d.chart({cats:cats,empilhado:true,semEixoY:!semRot,semGrade:!semRot,legendaSem:[iTot],szLegenda:800,series:series})});
-    corpo+=pxGraficoFrame(id++,PXG.esqX,pxCm(5.71),PXG.esqW,pxCm(12.2),'rId2');
-    // ---- cartão à direita: pico de cada obra e régua ----
-    var cardH=pxCm(13.1);
-    corpo+=pxCard(id,PXG.dirX,PXG.corpoY,PXG.dirW,cardH,'PICO POR OBRA'+(cap?' × FROTA':''),PXH.tarja,PXC.escuro); id+=3;
-    var Rf=PXH.ref, perU=sem?'SEMANA':'MÊS';
-    var linhas=[[{t:'OBRA'},{t:'PICO'},{t:perU+'\nDO PICO'},{t:'NO PICO\nSOMADO ('+String(C.rots[iT]).toUpperCase()+')',fundo:Rf}]];
-    pil.slice().reverse().forEach(function(p){
-      var b=0; p.v.forEach(function(v,i){ if(v>p.v[b])b=i; });
-      if(!(p.v[b]>0))return;
-      linhas.push([{t:p.nome,al:'l'},{t:fmtBR(p.v[b])},{t:String(C.rots[b])},{t:(p.v[iT]?fmtBR(p.v[iT]):'–'),b:true,fundo:Rf}]);
-    });
-    linhas.push([{t:'CONSOLIDADO',al:'l',b:true,fundo:PXC.cabec},{t:fmtBR(tot[iT]),b:true,fundo:PXC.cabec},{t:String(C.rots[iT]),b:true,fundo:PXC.cabec},{t:fmtBR(tot[iT]),b:true,fundo:PXC.cabec}]);
-    linhas.push([{t:'Média da necessidade',al:'l'},{t:fmtBR(med)},{t:comV.length+' '+(comV.length===1?un:uns)},{t:''}]);
-    if(cap){
-      var dd=tot[iT]-Rv;
-      linhas.push([{t:'Frota da empresa',al:'l',cor:'B45309',b:true},{t:fmtBR(Rv),cor:'B45309',b:true},{t:''},{t:''}]);
-      linhas.push([{t:dd>0?'Falta no pico':'Sobra no pico',al:'l',b:true,cor:dd>0?PXC.vermelho:PXC.verde},{t:fmtBR(Math.abs(dd)),b:true,cor:dd>0?PXC.vermelho:PXC.verde},{t:''},{t:''}]);
-      linhas.push([{t:'Acima da frota',al:'l'},{t:acima?(acima+' '+(acima===1?un:uns)):'nenhum',b:!!acima,cor:acima?PXC.vermelho:PXC.verde},{t:acima?('a partir de '+prim):''},{t:''}]);
+    var L=[{rot:'Pico da necessidade',val:fmtBR(tot[iT]),sub:String(C.rots[iT])}];
+    var comV=[]; tot.forEach(function(v,i){ if(v>0)comV.push(i); });
+    var med=0;
+    if(comV.length){
+      med=Math.round(comV.reduce(function(a,i){ return a+tot[i]; },0)/comV.length);
+      L.push({rot:'Média da necessidade',val:fmtBR(med),sub:'média de '+comV.length+' '+(comV.length===1?un:uns)+
+        (comV.length>1?(' ('+C.rots[comV[0]]+' a '+C.rots[comV[comV.length-1]]+')'):'')});
     }
-    var nL=linhas.length-1, tabDY=nL>20?pxCm(1.3):PXG.tabDY, util=cardH-tabDY-pxCm(1.15);
-    var alt=Math.max(pxCm(0.3),Math.min(pxCm(0.62),Math.round(util/(nL+1.6))));
-    var oTab=nL>22?{alt:alt,sz:700,szCab:600,marV:0,marH:25400,spcCab:0}:(nL>15?{alt:alt,sz:800,szCab:650,marV:9144,marH:36000,spcCab:0}:{alt:alt,sz:950,szCab:700,marH:45720,spcCab:20});
-    var c0=Math.round(PXG.tabW*0.42), c1=Math.round(PXG.tabW*0.14), c2=Math.round(PXG.tabW*0.18), c3=PXG.tabW-c0-c1-c2;
-    corpo+=pxTabela(id++,PXG.dirX+PXG.tabDX,PXG.corpoY+tabDY,[c0,c1,c2,c3],linhas,oTab);
-    var nota=(gerMedia()?'Cada barra é a média das semanas do mês; o consolidado soma as médias das obras. ':(sem?'':'Cada barra é a semana de maior total no mês (o pico simultâneo das obras). '))+
-      'O pico de cada obra pode cair em meses diferentes: o pico somado não é a soma dos picos.'+(cap?' Frota = itens do inventário nas situações marcadas no painel.':'');
-    corpo+=pxTexto(id++,PXG.dirX+PXG.tabDX,PXG.corpoY+cardH-pxCm(0.9),PXG.tabW,pxCm(0.8),nota,{sz:750,cor:PXC.fraca,anchor:'ctr'});
+    var R=0, d=0, acima=0, prim='';
+    if(cap){
+      R=cap.v; d=tot[iT]-R;
+      tot.forEach(function(v,i){ if(v>R+1e-9){ acima++; if(!prim)prim=C.rots[i]; } });
+      L.push({rot:'Frota da empresa',val:fmtBR(R),sub:cap.F.rot,cor:'D97706'});
+      L.push({rot:d>1e-9?'Falta no pico':'Sobra no pico',val:fmtBR(d>1e-9?Math.ceil(d-1e-9):Math.floor(-d+1e-9)),
+        sub:d>1e-9?'a necessidade passa da frota':'a frota atende o pico',cor:d>1e-9?'DC2626':'16A34A'});
+      L.push({rot:'Acima da frota',val:acima?(acima+' '+(acima===1?un:uns)):'nenhum '+un,sub:acima?('a partir de '+prim):'',cor:acima?'DC2626':'16A34A'});
+    }
+    return {L:L,tot:tot,iT:iT,med:med,R:R,d:d};
+  }
+  /** Legenda da tela: um quadrado na cor de cada obra e o nome, tudo num texto que quebra sozinho. */
+  function gerPptLegenda(id,x,y,w,h,itens){
+    var run=function(t,cor,o){ o=o||{};
+      return '<a:r><a:rPr lang="pt-BR" sz="'+(o.sz||950)+'"'+(o.i?' i="1"':'')+'><a:solidFill><a:srgbClr val="'+cor+'"/></a:solidFill>'+
+        '<a:latin typeface="Arial"/></a:rPr><a:t>'+pxEsc(t)+'</a:t></a:r>'; };
+    var p=itens.map(function(it){
+      /* espaço que não quebra dentro do item: o quadrado não fica numa linha e o nome na outra */
+      var nb=function(t){ return String(t).replace(/ /g,' '); };
+      return run('■ ',it.cor,{sz:1100})+run(nb(it.nome),'374151')+(it.extra?run(nb(' '+it.extra),'8A94A6',{i:true}):'')+run('      ','374151');
+    }).join('');
+    return '<p:sp><p:nvSpPr><p:cNvPr id="'+id+'" name="leg'+id+'"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>'+
+      '<p:spPr><a:xfrm><a:off x="'+x+'" y="'+y+'"/><a:ext cx="'+w+'" cy="'+h+'"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/></p:spPr>'+
+      '<p:txBody><a:bodyPr wrap="square" lIns="0" tIns="0" rIns="0" bIns="0" anchor="t"><a:noAutofit/></a:bodyPr><a:lstStyle/>'+
+      '<a:p><a:pPr algn="l"><a:lnSpc><a:spcPct val="150000"/></a:lnSpc></a:pPr>'+p+'</a:p></p:txBody></p:sp>';
+  }
+  /* O slide no desenho que o usuário montou (dez/2026): faixa com antetítulo e título; embaixo o
+   * cartão do histograma como está na tela — título do cartão, os filtros, o gráfico (barras por
+   * obra com o número de cada uma, total em cima, régua da frota), o cartão "Resumo" à direita e
+   * a legenda com todas as obras. */
+  async function gerPptSlide(d,rs,it){
+    var R0=gerPptCalcula(rs,it), C=R0.C, cap=R0.cap;
+    try{
+      var N=C.datas.length; if(!N||!C.pilhas.length)return false;
+      var S=gerPptResumo(C,cap), tot=S.tot, iT=S.iT;
+      if(!tot.some(function(v){ return v>0; }))return false;
+      var png=await pxSvgParaPng(R0.svg,2700);
+    } finally { R0.box.remove(); }
+    var sem=GER.hf.per==='semana', ehMo=(it.tipo==='funcao'||it.tipo==='totmo');
+    var nome=(it.tipo==='equipamento'||it.tipo==='funcao')?pxNomeRec({tipo:it.tipo,n:it.n}):(it.tipo==='totmo'?'Mão de obra total':'Equipamentos (todos)');
+    var titulo=nome+': pico de '+fmtBR(tot[iT])+' em '+C.rots[iT]+', média de '+fmtBR(S.med)+
+      (cap?('; frota de '+fmtBR(S.R)+(S.d>0?(', falta '+fmtBR(Math.ceil(S.d))+' no pico'):', atende o pico')):'');
+    var olho='Histograma consolidado · '+(ehMo?'Mão de obra':'Equipamentos');
+    var corpo=pxTexto(2,PXG.olhoX,PXG.olhoY,pxCm(24),PXG.olhoH,olho.toUpperCase(),{sz:1200,b:true,cor:PXC.branco,spc:180,anchor:'ctr'})+
+      pxTexto(3,PXG.titX,PXG.titY,PXG.titW,PXG.titH,titulo,{sz:(titulo.length>78?1500:(titulo.length>62?1800:2200)),b:true,cor:PXC.branco,anchor:'ctr'});
+    var id=10, rels=[];
+    // título do cartão e os filtros (no lugar dos seletores da tela)
+    var perTxt=sem?'semana':(gerMedia()?'mês (média)':'mês (pico)');
+    corpo+=pxTexto(id++,pxCm(0.45),pxCm(4.45),pxCm(30),pxCm(0.55),('Histograma consolidado — recursos por '+perTxt).toUpperCase(),{sz:850,b:true,cor:'6B7280',spc:60,anchor:'ctr',pad:0});
+    var f=[];
+    f.push('Recursos: '+(ehMo?'Mão de obra':'Equipamentos'));
+    if(ehMo)f.push('Função: '+(it.tipo==='funcao'?it.n:'Todas'));
+    else { f.push('Grupo de equip.: '+(it.tipo==='equipamento'&&it.cat?it.cat:'Todos')); f.push('Equipamento: '+(it.tipo==='equipamento'?it.n:'Todos')); }
+    f.push('Realizado: '+(GER.hf.parte==='proprio'?'Só próprio':(GER.hf.parte==='terceiro'?'Só terceiro':'Próprio + terceiro')));
+    f.push('Período: '+(sem?'Semanal':(gerMedia()?'Mensal (média)':'Mensal (pico)')));
+    f.push(gerAnosEf().length?gerAnosTxt():'todos os anos');
+    corpo+=pxTexto(id++,pxCm(0.45),pxCm(5.0),pxCm(32.9),pxCm(0.55),f.join('   ·   '),{sz:950,cor:'374151',anchor:'ctr',pad:0});
+    // o gráfico da tela
+    var gx=pxCm(0.35), gy=pxCm(5.75), gw=pxCm(27.6), gh=Math.round(gw*png.h/png.w);
+    rels.push({tipo:'image',i:d.img(png)});
+    corpo+=pxImagem(id++,gx,gy,gw,gh,'rId2');
+    // cartão "Resumo"
+    var nB=S.L.length, passo=pxCm(2.0);
+    var rx=pxCm(28.2), rw=pxCm(5.3), ry=gy, rh=Math.max(gh,pxCm(0.95)+nB*passo);
+    corpo+=pxRet(id++,rx,ry,rw,rh,PXC.branco,{raio:4000,borda:PXC.linha});
+    var px=rx+pxCm(0.35), pw=rw-pxCm(0.6), y=ry+pxCm(0.3);
+    corpo+=pxTexto(id++,px,y,pw,pxCm(0.45),'RESUMO',{sz:800,b:true,cor:'6B7280',spc:60,anchor:'ctr',pad:0}); y+=pxCm(0.5);
+    S.L.forEach(function(b){
+      corpo+=pxRet(id++,px,y,pw,9525,'E5E7EB');
+      corpo+=pxTexto(id++,px,y+pxCm(0.12),pw,pxCm(0.42),b.rot.toUpperCase(),{sz:750,b:true,cor:'6B7280',spc:40,anchor:'ctr',pad:0});
+      corpo+=pxTexto(id++,px,y+pxCm(0.5),pw,pxCm(0.72),b.val,{sz:1900,b:true,cor:b.cor||'1F2937',anchor:'ctr',pad:0});
+      if(b.sub)corpo+=pxTexto(id++,px,y+pxCm(1.2),pw,passo-pxCm(1.22),b.sub,{sz:750,cor:'6B7280',anchor:'t',pad:0});
+      y+=passo;
+    });
+    // legenda: todas as obras, na ordem da tela, com o realizado e a frota
+    var leg=rs.filter(function(r){ return r.hist2&&r.hist2.datas.length; }).map(function(r){
+      return {nome:r.nome,cor:gerPptHex(gerCor(r.id)),extra:r.histFonte?'(importado)':''};
+    });
+    leg.push({nome:'Realizado (soma)',cor:'1F2937'});
+    if(cap)leg.push({nome:'Frota da empresa (régua)',cor:'D97706'});
+    var ly=Math.max(gy+gh,ry+rh)+pxCm(0.25);
+    corpo+=gerPptLegenda(id++,pxCm(0.45),ly,pxCm(33.0),Math.max(pxCm(0.8),PX_H-ly-pxCm(0.3)),leg);
     d.add(corpo,rels);
     return true;
   }
@@ -41035,7 +41080,7 @@
     if(lb)d.logo={b64:lb,w:304,h:90};
     gerPptCapa(d,rs,itens.length);
     var vazios=[];
-    itens.forEach(function(it){ if(!gerPptSlide(d,rs,it))vazios.push(it.n); });
+    for(var k=0;k<itens.length;k++){ if(!(await gerPptSlide(d,rs,itens[k])))vazios.push(itens[k].n); }
     if(d.slides.length<2)throw new Error('nenhum dos itens marcados tem previsto no período escolhido.');
     var blob=await pxZip(d,'Histograma consolidado');
     var url=URL.createObjectURL(blob), a=document.createElement('a');
