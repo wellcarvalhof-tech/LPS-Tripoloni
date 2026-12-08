@@ -38421,7 +38421,7 @@
     return o[k]!=null?!!o[k]:!!PAINEL_OPC_DEF[k];
   }
   function gerClone(v){ return v==null?v:JSON.parse(JSON.stringify(v)); }
-  var PAINEL_ESC_K=['aba','modo','hist','peso','psSo','psPer','fam','psReal','ffPct','anos','semLeg','orsSep','orsAnoVis','ordemObras'];
+  var PAINEL_ESC_K=['aba','modo','hist','peso','psSo','psPer','fam','psReal','ffPct','anos','semLeg','orsSep','orsAnoVis','ordemObras','coresObras'];
   /** A visão do painel agora (o que a diretoria vai ver ao abrir). */
   function painelEscCaptura(){
     if(!GER.lidoLocal)gerLeLocal();
@@ -38473,6 +38473,8 @@
   }
   function gerCor(id){
     var i=-1; gerObras().forEach(function(o,k){ if(o.id===id)i=k; });
+    var esc=GER.coresObras&&GER.coresObras[id];   // cor escolhida no "Ordem e cores das obras"
+    if(esc&&/^#[0-9a-f]{6}$/i.test(esc))return esc;
     return GER_CORES[(i<0?0:i)%GER_CORES.length];
   }
   function gerSelLe(){
@@ -38536,6 +38538,7 @@
     // Legendas ligadas ou desligadas: vale para todas as abas do painel e fica lembrado.
     try{ GER.semLeg=safeStore.getItem('lps-tripoloni-ger-semleg')==='1'; }catch(e){ GER.semLeg=false; }
     try{ var oo=JSON.parse(safeStore.getItem('lps-tripoloni-ger-ordem')||'null'); if(Array.isArray(oo))GER.ordemObras=oo.map(String); }catch(e){}
+    try{ var cc=JSON.parse(safeStore.getItem('lps-tripoloni-ger-cores')||'null'); if(cc&&typeof cc==='object')GER.coresObras=cc; }catch(e){}
   }
   /** Ordem das obras na pilha do histograma consolidado. GER.ordemObras = ids de BAIXO para
    *  CIMA. Obra que não está na lista (entrou depois) fica embaixo, na ordem de sempre — assim
@@ -38553,23 +38556,26 @@
     var rs=gerOrdenaPilha(gerProntas().filter(function(r){ return r.hist2&&r.hist2.datas&&r.hist2.datas.length; }));
     if(!rs.length){ toast('Nenhuma obra com histograma selecionada.'); return; }
     var lista=rs.slice().reverse();   // de cima para baixo
+    var cores=Object.assign({},GER.coresObras||{});
+    var corDe=function(id){ var c=cores[id]; if(c)return c; var sv=GER.coresObras; GER.coresObras=null; c=gerCor(id); GER.coresObras=sv; return c; };
     var back=document.createElement('div'); back.className='segmenu-backdrop';
     var desenha=function(){
       back.innerHTML='<div class="segmenu-panel card" style="max-width:460px;width:100%">'+
-        '<div class="eyebrow" style="margin-bottom:4px">Ordem das obras no gráfico</div>'+
-        '<div class="note" style="margin:0 0 8px">A primeira da lista fica no <b>topo</b> da barra; a última, embaixo. Use as setas.</div>'+
+        '<div class="eyebrow" style="margin-bottom:4px">Ordem e cores das obras no gráfico</div>'+
+        '<div class="note" style="margin:0 0 8px">A primeira da lista fica no <b>topo</b> da barra; a última, embaixo. Use as setas. Clique no quadrado de cor para trocar a cor da obra — vale no painel todo e na apresentação.</div>'+
         '<div style="display:flex;flex-direction:column;gap:4px;max-height:58vh;overflow:auto">'+
         lista.map(function(r,i){
           return '<div style="display:flex;align-items:center;gap:8px;padding:5px 8px;border:1px solid var(--line);border-radius:8px">'+
             '<span class="note" style="width:18px;text-align:right">'+(i+1)+'</span>'+
-            '<span style="display:inline-block;width:12px;height:12px;border-radius:3px;background:'+gerCor(r.id)+'"></span>'+
+            '<input type="color" data-gercor="'+escAttr(r.id)+'" value="'+corDe(r.id)+'" title="Cor da obra" style="width:30px;height:24px;padding:0;border:1px solid var(--line);border-radius:5px;background:none;cursor:pointer">'+
             '<span style="flex:1">'+escAttr(r.nome)+'</span>'+
             '<button class="btn" data-gerord="'+i+'" data-dir="-1" style="padding:2px 9px"'+(i===0?' disabled':'')+' title="Subir">↑</button>'+
             '<button class="btn" data-gerord="'+i+'" data-dir="1" style="padding:2px 9px"'+(i===lista.length-1?' disabled':'')+' title="Descer">↓</button>'+
             '<button class="btn" data-gerordtopo="'+i+'" style="padding:2px 9px"'+(i===0?' disabled':'')+' title="Levar para o topo">⤒</button></div>';
         }).join('')+'</div>'+
         '<div style="display:flex;gap:8px;justify-content:space-between;margin-top:12px">'+
-          '<button class="btn" id="gerOrdPadrao" title="Volta à ordem da lista de obras">Ordem padrão</button>'+
+          '<span style="display:flex;gap:8px"><button class="btn" id="gerOrdPadrao" title="Volta à ordem da lista de obras">Ordem padrão</button>'+
+          '<button class="btn" id="gerCorPadrao" title="Volta às cores automáticas (as cores escolhidas são descartadas ao aplicar)">Cores padrão</button></span>'+
           '<span style="display:flex;gap:8px"><button class="btn" id="gerOrdCancel">Cancelar</button><button class="btn primary" id="gerOrdOk">Aplicar</button></span></div></div>';
       back.querySelectorAll('[data-gerord]').forEach(function(b){ b.addEventListener('click',function(){
         var i=+b.getAttribute('data-gerord'), j=i+(+b.getAttribute('data-dir'));
@@ -38579,6 +38585,13 @@
       back.querySelectorAll('[data-gerordtopo]').forEach(function(b){ b.addEventListener('click',function(){
         var i=+b.getAttribute('data-gerordtopo'); lista.unshift(lista.splice(i,1)[0]); desenha();
       }); });
+      back.querySelectorAll('[data-gercor]').forEach(function(inp){
+        var on=function(){ cores[inp.getAttribute('data-gercor')]=inp.value; };
+        inp.addEventListener('input',on); inp.addEventListener('change',on);
+      });
+      back.querySelector('#gerCorPadrao').addEventListener('click',function(){
+        lista.forEach(function(r){ delete cores[r.id]; }); desenha();
+      });
       back.querySelector('#gerOrdCancel').addEventListener('click',fecha);
       back.querySelector('#gerOrdPadrao').addEventListener('click',function(){ grava(null); });
       back.querySelector('#gerOrdOk').addEventListener('click',function(){
@@ -38593,7 +38606,9 @@
         var antes=(GER.ordemObras||[]).filter(function(id){ return ids.indexOf(id)<0; });
         GER.ordemObras=antes.concat(ids);
       } else GER.ordemObras=null;
+      GER.coresObras=Object.keys(cores).length?cores:null;
       try{ if(GER.ordemObras)safeStore.setItem('lps-tripoloni-ger-ordem',JSON.stringify(GER.ordemObras)); else safeStore.removeItem('lps-tripoloni-ger-ordem'); }catch(e){}
+      try{ if(GER.coresObras)safeStore.setItem('lps-tripoloni-ger-cores',JSON.stringify(GER.coresObras)); else safeStore.removeItem('lps-tripoloni-ger-cores'); }catch(e){}
       fecha(); gerRender();
     };
     back.addEventListener('pointerdown',function(e){ if(e.target===back)fecha(); });
@@ -40833,7 +40848,7 @@
     h+=sel('parte','Realizado',[['todos','Próprio + terceiro'],['proprio','Só próprio'],['terceiro','Só terceiro']],hf.parte);
     h+=sel('per','Período',[['semana','Semanal'],['mes','Mensal (pico)'],['mesmedia','Mensal (média)']],hf.per);
     return '<div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">'+(soBotoes?'':h)+
-      (gerDir()?'':'<button class="btn" id="gerOrdAbre" style="padding:4px 11px;font-size:12px;margin-left:auto" title="Escolher quais obras ficam em cima e quais embaixo nas barras">⇅ Ordem das obras</button>'+
+      (gerDir()?'':'<button class="btn" id="gerOrdAbre" style="padding:4px 11px;font-size:12px;margin-left:auto" title="Escolher quais obras ficam em cima e quais embaixo nas barras, e a cor de cada obra">⇅ Ordem e cores das obras</button>'+
         '<button class="btn" id="gerHimpAbre" style="padding:4px 11px;font-size:12px" title="Importar o histograma pronto de uma obra (feito em outra ferramenta)">↥ Histograma externo…</button>')+
       (gerOpc('i.excel')?('<button class="btn" id="gerHistXls" style="padding:4px 11px;font-size:12px'+(gerDir()?';margin-left:auto':'')+'" title="Planilha com o consolidado, uma aba por obra e todos os dados por recurso">⤓ Exportar Excel</button>'+
         '<button class="btn" id="gerHistPpt" style="padding:4px 11px;font-size:12px" title="Apresentação no modelo da construtora: um slide por equipamento ou função que você marcar">📊 Apresentação (.pptx)</button>'):'')+'</div>';
