@@ -10120,7 +10120,7 @@
       (mes
         ? 'Visão <b>por mês</b>: cada coluna é '+(histMesMedia()?'a <b>média do mês</b> — a média das semanas dele.':'o <b>pico do mês</b> — quantos recursos chegaram a estar mobilizados nele.')+' Aqui a célula é só leitura, porque o apontamento é semanal: volte para <b>Período: Semana</b> no gráfico acima para lançar.'
         : 'Cada semana tem <b>P</b> (previsto), <b>Próp</b> e <b>Terc</b> (realizado com recurso próprio e de terceiro — os dois editáveis) e <b>Total</b> (soma, comparada com o previsto: acima fica vermelho, abaixo amarelo, igual verde). P com <sup style="color:var(--warn)">T</sup> tem parte prevista de terceiro (caixa Terceiro do dimensionamento) — passe o mouse pra ver quanto.')+(realDirty?' <b style="color:var(--warn)">Há apontamentos não salvos.</b>':''),
-      filtBtns+'<button class="btn" id="histExp" title="Planilha com o quadro previsto × realizado, o fechamento por semana e por categoria, o previsto × realizado por serviço e os gráficos">↧ Exportar histograma</button><button class="btn" id="histRealImp">↥ Importar realizado</button><button class="btn" id="histDpCeqImp" title="Planilha de acompanhamento com as abas Dados EFETIVO DP e DADOS Realizado CEQ">↥ Importar DP + CEQ</button><button class="btn primary" id="saveRealizado"'+(realDirty?'':' disabled')+'>💾 Salvar apontamentos</button>',
+      filtBtns+'<button class="btn" id="histExp" title="Planilha com o quadro previsto × realizado, o fechamento por semana e por categoria, o previsto × realizado por serviço e os gráficos">↧ Exportar histograma</button><button class="btn" id="histRealModelo" title="Planilha pronta pra preencher o realizado: os recursos da obra, as semanas que você escolher e, em cada semana, Previsto (referência), Próprio e Terceiro">↧ Modelo do realizado</button><button class="btn" id="histRealImp">↥ Importar realizado</button><button class="btn" id="histDpCeqImp" title="Planilha de acompanhamento com as abas Dados EFETIVO DP e DADOS Realizado CEQ">↥ Importar DP + CEQ</button><button class="btn primary" id="saveRealizado"'+(realDirty?'':' disabled')+'>💾 Salvar apontamentos</button>',
       list.length?'<div class="tbl-wrap"><table class="edtbl" style="font-size:11px"><thead><tr>'+th+'</tr><tr>'+th2+'</tr></thead><tbody>'+rows+'</tbody></table></div>':'<div class="note">Nenhum recurso com previsto ou realizado apontado ainda.</div>'
     );
   }
@@ -18637,6 +18637,8 @@
       abcWire();
       var histExp=document.getElementById('histExp');
       if(histExp)histExp.addEventListener('click',histExportDialogo);
+      var realMod=document.getElementById('histRealModelo');
+      if(realMod)realMod.addEventListener('click',realModeloDialogo);
       var realImp=document.getElementById('histRealImp');
       if(realImp)realImp.addEventListener('click',function(){pickExcelFile(function(file){readWorkbookFile(file).then(importRealizadoWorkbook).catch(function(err){alert('Falha ao ler o arquivo: '+((err&&err.message)||err));});});});
       var dpImp=document.getElementById('histDpCeqImp');
@@ -33245,6 +33247,127 @@
       });
     });
   }
+  /* ---- Modelo do realizado: a planilha que o "↥ Importar realizado" lê ----
+   * Uma linha por recurso (os mesmos da tabela Realizado) e, em cada semana, três colunas:
+   * Previsto (só referência, não é importado), Próprio e Terceiro. A data da segunda-feira no
+   * cabeçalho diz a semana; a linha de cima traz o rótulo S45-26 só pra leitura. */
+  function realModeloDialogo(){
+    if(!selectedObra){ alert('Abra uma obra antes.'); return; }
+    var hist=computeHistogram(), tw=hist.tw||0;
+    if(!tw||!RECURSOS.length){ alert('Cadastre os recursos e monte o cronograma antes: o histograma ainda não tem semanas.'); return; }
+    var ate=hojeCalWeek(tw)||Math.min(tw,4), de=ate>8?ate-7:1;
+    var opc=function(sel){ var o=''; for(var w=1;w<=tw;w++)o+='<option value="'+w+'"'+(w===sel?' selected':'')+'>'+rotSem(calWeekDate(w))+' · '+fmtDate(calWeekDate(w))+'</option>'; return o; };
+    var back=document.createElement('div'); back.className='segmenu-backdrop';
+    back.innerHTML='<div class="segmenu-panel card" style="max-width:520px">'+
+      '<div class="eyebrow" style="margin-bottom:2px">Modelo do realizado</div>'+
+      '<div class="note" style="margin-bottom:12px">Planilha com os recursos da obra e, em cada semana, as colunas <b>Previsto</b> (referência), <b>Próprio</b> e <b>Terceiro</b>. Preencha e traga de volta em <b>↥ Importar realizado</b>.</div>'+
+      '<div style="display:grid;grid-template-columns:auto 1fr;gap:8px 10px;align-items:center;font-size:12.5px">'+
+        '<span>Da semana</span><select class="esel" id="rmDe">'+opc(de)+'</select>'+
+        '<span>Até a semana</span><select class="esel" id="rmAte">'+opc(ate)+'</select>'+
+        '<span>Recursos</span><select class="esel" id="rmTipo">'+
+          [['todos','Todos'],['funcao','Mão de obra'],['equipamento','Equipamentos']].map(function(o){ return '<option value="'+o[0]+'"'+(REAL_FILTER===o[0]?' selected':'')+'>'+o[1]+'</option>'; }).join('')+'</select>'+
+      '</div>'+
+      '<label style="display:flex;gap:6px;align-items:center;margin-top:10px;font-size:12.5px"><input type="checkbox" id="rmPre" checked> Já trazer preenchido o que está apontado</label>'+
+      '<div class="note" id="rmInfo" style="margin-top:8px"></div>'+
+      '<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px"><button class="btn" id="rmCancel">Cancelar</button><button class="btn primary" id="rmOk">↧ Baixar modelo</button></div></div>';
+    document.body.appendChild(back);
+    var sDe=back.querySelector('#rmDe'), sAte=back.querySelector('#rmAte'), inf=back.querySelector('#rmInfo');
+    function refresh(){
+      if(+sAte.value<+sDe.value)sAte.value=sDe.value;
+      var n=+sAte.value-(+sDe.value)+1;
+      inf.innerHTML='<b>'+n+'</b> semana(s), de '+rotSem(calWeekDate(+sDe.value))+' a '+rotSem(calWeekDate(+sAte.value))+'.'+(n>26?' <span style="color:var(--warn)">Muitas semanas deixam a planilha larga: 3 colunas por semana.</span>':'');
+    }
+    sDe.addEventListener('change',refresh); sAte.addEventListener('change',refresh); refresh();
+    function fecha(){ back.remove(); }
+    back.addEventListener('pointerdown',function(e){ if(e.target===back)fecha(); });
+    back.querySelector('#rmCancel').addEventListener('click',fecha);
+    back.querySelector('#rmOk').addEventListener('click',function(){
+      var a=+sDe.value, b=+sAte.value, t=back.querySelector('#rmTipo').value, pre=back.querySelector('#rmPre').checked;
+      fecha();
+      realModeloGera(hist,a,b,t,pre).catch(function(e){ alert('Não consegui gerar o modelo: '+((e&&e.message)||e)); });
+    });
+  }
+  async function realModeloGera(hist,de,ate,tipo,pre){
+    if(typeof ExcelJS==='undefined'){ alert('Biblioteca de planilha (ExcelJS) não carregou. Verifique a internet e recarregue a página.'); return; }
+    var tw=hist.tw;
+    // Os mesmos recursos da tabela Realizado: têm previsto em alguma semana ou já têm apontamento.
+    var list=RECURSOS.filter(function(r){
+      if(tipo!=='todos'&&r.tipo!==tipo)return false;
+      var arr=hist.byResource[r.id]||[];
+      for(var w=0;w<arr.length;w++){ if(arr[w]>0)return true; }
+      for(var w2=1;w2<=tw;w2++){ if((+REALIZADO_REC[r.id+'::'+calWeekDate(w2).toISOString().slice(0,10)]||0)>0)return true; }
+      return false;
+    });
+    if(!list.length){ alert('Nenhum recurso com previsto ou realizado nesta obra'+(tipo==='todos'?'':' para esse filtro')+'.'); return; }
+    var grupos={}, ordem=[];
+    list.forEach(function(r){ var c=r.cat||'Sem categoria'; if(!grupos[c]){ grupos[c]=[]; ordem.push(c); } grupos[c].push(r); });
+    var sems=[]; for(var w=de;w<=ate;w++)sems.push(w);
+    var nomeObra=((window._OBRA&&window._OBRA.nome)||(selectedObra&&selectedObra.nome)||'obra');
+    var wb=new ExcelJS.Workbook(); wb.creator='LPS Tripoloni'; wb.created=new Date();
+    var ws=wb.addWorksheet('Realizado',{views:[{state:'frozen',xSplit:3,ySplit:5}]});
+    ws.columns=[{width:22},{width:13},{width:34}].concat([].concat.apply([],sems.map(function(){ return [{width:9},{width:9},{width:9}]; })));
+    var COR_CAB='FF1F3A4D', COR_P='FFF1F3F5', COR_IN='FFFFFBEA', LINHA={style:'thin',color:{argb:'FFD5DBE0'}}, FORTE={style:'medium',color:{argb:'FF9AA7B0'}};
+    var r1=ws.getRow(1); r1.getCell(1).value='Realizado semanal — '+nomeObra; r1.getCell(1).font={bold:true,size:13};
+    var r2=ws.getRow(2); r2.getCell(1).value='Preencha Próprio e Terceiro com a quantidade mobilizada na semana. Previsto é só referência (não é importado). Depois: Histograma → Realizado → ↥ Importar realizado.';
+    r2.getCell(1).font={italic:true,size:9,color:{argb:'FF6B7680'}};
+    var r3=ws.getRow(3), r4=ws.getRow(4), r5=ws.getRow(5);
+    ['Categoria','Tipo','Recurso'].forEach(function(t,i){ r4.getCell(i+1).value=t; ws.mergeCells(4,i+1,5,i+1); });
+    sems.forEach(function(w,i){
+      var c=4+3*i, d=calWeekDate(w);
+      r3.getCell(c).value=rotSem(d); ws.mergeCells(3,c,3,c+2);
+      r3.getCell(c).alignment={horizontal:'center'}; r3.getCell(c).font={bold:true,size:9,color:{argb:'FF1F3A4D'}};
+      r4.getCell(c).value=new Date(Date.UTC(d.getFullYear(),d.getMonth(),d.getDate())); r4.getCell(c).numFmt='dd/mm/yyyy';
+      ws.mergeCells(4,c,4,c+2);
+      r5.getCell(c).value='Previsto'; r5.getCell(c+1).value='Próprio'; r5.getCell(c+2).value='Terceiro';
+    });
+    var nCol=3+3*sems.length;
+    [r4,r5].forEach(function(r){
+      for(var c=1;c<=nCol;c++){ var x=r.getCell(c);
+        x.fill={type:'pattern',pattern:'solid',fgColor:{argb:COR_CAB}};
+        x.font={bold:true,size:r===r4?10:9,color:{argb:'FFFFFFFF'}};
+        x.alignment={horizontal:c<=3?'left':'center',vertical:'middle'};
+        if(c>3&&(c-4)%3===0)x.border={left:FORTE};
+      }
+    });
+    r4.height=18;
+    ordem.forEach(function(cat){
+      grupos[cat].forEach(function(r){
+        var serie=hist.byResource[r.id]||[], v=[cat,r.tipo==='funcao'?'Mão de obra':'Equipamento',r.n];
+        sems.forEach(function(w){
+          var d=calWeekDate(w).toISOString().slice(0,10), p=+serie[w-1]||0;
+          var rp=pre?realRec(r.id,d,'proprio'):0, rt=pre?realRec(r.id,d,'terceiro'):0;
+          v.push(p>0?Math.round(p*100)/100:null, rp>0?rp:null, rt>0?rt:null);
+        });
+        var row=ws.addRow(v); row.font={size:10};
+        for(var c=4;c<=nCol;c++){
+          var x=row.getCell(c), k=(c-4)%3;
+          x.fill={type:'pattern',pattern:'solid',fgColor:{argb:k===0?COR_P:COR_IN}};
+          if(k===0)x.font={size:10,italic:true,color:{argb:'FF6B7680'}};
+          x.border={left:k===0?FORTE:LINHA,bottom:LINHA};
+          x.alignment={horizontal:'right'};
+        }
+        row.getCell(1).font={size:10,color:{argb:'FF6B7680'}}; row.getCell(2).font={size:10,color:{argb:'FF6B7680'}};
+      });
+    });
+    var g=wb.addWorksheet('Como preencher');
+    g.columns=[{width:110}];
+    [['Como preencher o realizado',true],
+     ['',false],
+     ['Uma linha por recurso. O nome na coluna Recurso tem que ser igual ao do cadastro da obra (ou a um apelido salvo nele). Pode acrescentar linhas de outros recursos do cadastro.',false],
+     ['Cada semana tem três colunas: Previsto (só referência, o app não lê), Próprio e Terceiro. Preencha a quantidade mobilizada na semana; o total é a soma das duas.',false],
+     ['Semana com Próprio e Terceiro em branco não mexe no que já está no app. Preenchida uma só, a outra conta como 0. Para zerar a semana, digite 0.',false],
+     ['A semana é a data da segunda-feira no cabeçalho (a linha de cima, S45-26, é só pra leitura). Não mude as datas.',false],
+     ['Para importar: Histograma → Realizado → ↥ Importar realizado. Semanas que já têm apontamento só são atualizadas se você marcá-las no diálogo da importação.',false],
+     ['Depois de importar, confira a tabela e clique em 💾 Salvar apontamentos.',false]
+    ].forEach(function(l){ var r=g.addRow([l[0]]); r.font={bold:l[1],size:l[1]?13:10}; r.alignment={wrapText:true}; });
+    var buf=await wb.xlsx.writeBuffer();
+    var blob=new Blob([buf],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
+    var url=URL.createObjectURL(blob), a=document.createElement('a'); a.href=url;
+    a.download='modelo-realizado_'+nomeObra.replace(/[\\/:*?"<>|]+/g,'_').trim()+'_'+rotSem(calWeekDate(de))+'_a_'+rotSem(calWeekDate(ate))+'.xlsx';
+    document.body.appendChild(a); a.click(); document.body.removeChild(a);
+    setTimeout(function(){ URL.revokeObjectURL(url); },2000);
+    toast('Modelo do realizado gerado: '+list.length+' recurso(s), '+sems.length+' semana(s).');
+  }
   async function importRealizadoWorkbook(wb){
     if(!selectedObra){alert('Abra uma obra antes de importar.');return;}
     if(isReadOnly()){alert('Seu perfil é só de visualização.');return;}
@@ -33256,7 +33379,7 @@
     if(!info){alert('Não achei colunas de semana na planilha.\n\nO cabeçalho precisa ter colunas com o número da semana (S38, S39…) ou a data da segunda-feira. Use o botão "Modelo" como referência.');return;}
     var detectada=semanaDoRotulo(info.weekCols[0].label,info.weekCols[0].raw,tw)||hojeCalWeek(tw)||1;
     var fimCols=Math.min(tw,detectada+info.weekCols.length-1);
-    var colsTxt=info.weekCols.map(function(x){return escAttr(x.label||('coluna '+(x.c+1)));}).slice(0,10).join(', ')+(info.weekCols.length>10?'…':'');
+    var colsTxt=info.weekCols.map(function(x){ var iso=excelDateToIso(x.raw); if(/^\d{4}-\d{2}-\d{2}$/.test(iso))return iso.slice(8,10)+'/'+iso.slice(5,7)+'/'+iso.slice(0,4); return escAttr(x.label||('coluna '+(x.c+1)));}).slice(0,10).join(', ')+(info.weekCols.length>10?'…':'');
     var escolha=await openImportPeriodoDialog({
       tw:tw, titulo:'Importar realizado — período e semanas',
       nota:'Encontrei <b>'+info.weekCols.length+'</b> coluna(s) de período na planilha ('+colsTxt+'). Diga a qual semana do cronograma corresponde a <b>primeira</b> delas — as seguintes entram em ordem.',
@@ -33265,8 +33388,24 @@
     if(!escolha)return;
     var byName={};
     RECURSOS.forEach(function(r){ byName[normName(r.n)]=r; (r.aliases||[]).forEach(function(a){ if(!byName[normName(a)])byName[normName(a)]=r; }); });
+    /* Modelo do realizado: debaixo de cada semana vêm as colunas Previsto / Próprio / Terceiro.
+     * Achando Próprio ou Terceiro na linha seguinte ao cabeçalho, lê os dois (o total é a soma e o
+     * previsto é só referência). Sem essa linha, vale o formato antigo: um número por semana = total. */
+    var sub=aoa[info.headerRow+1]||[], pares=null;
+    info.weekCols.forEach(function(x,ix){
+      var fimC=ix+1<info.weekCols.length?info.weekCols[ix+1].c:x.c+4, pc=-1, tc=-1;
+      for(var cc=x.c;cc<fimC;cc++){ var tt=normName(sub[cc]); if(tt==='PROPRIO')pc=cc; else if(tt==='TERCEIRO')tc=cc; }
+      if(pc>=0||tc>=0){ if(!pares)pares=[]; pares[ix]={pc:pc,tc:tc}; }
+    });
+    var numCel=function(v){
+      if(v===''||v==null)return null;
+      if(typeof v==='number')return isFinite(v)?v:null;
+      var t=String(v).trim(); if(!t)return null;
+      if(t.indexOf(',')>=0)t=t.replace(/\./g,'').replace(',','.');
+      var n=Number(t); return isFinite(n)?n:null;
+    };
     var applied=0, semRec=[], foraDoPrazo=0, protegidos=0, semanasPuladas={};
-    for(var i=info.headerRow+1;i<aoa.length;i++){
+    for(var i=info.headerRow+(pares?2:1);i<aoa.length;i++){
       var row=aoa[i]; if(!row)continue;
       var nome=String(row[info.nomeCol]==null?'':row[info.nomeCol]).trim(); if(!nome)continue;
       var r=byName[normName(nome)];
@@ -33274,13 +33413,26 @@
       for(var wi=0;wi<info.weekCols.length;wi++){
         var w=escolha.startWeek+wi;
         if(w>tw||w>escolha.ateWeek){foraDoPrazo++;continue;}
-        var cell=row[info.weekCols[wi].c];
-        if(cell===''||cell==null)continue;
-        var val=Number(String(cell).replace(/\./g,'').replace(',','.'));
-        if(!isFinite(val))continue;
         var d=calWeekDate(w).toISOString().slice(0,10), k=r.id+'::'+d;
+        var totAnt=+REALIZADO_REC[k]||0, tercAnt=Math.min(totAnt,+REALIZADO_TERC[k]||0);
+        if(pares){
+          var pr=pares[wi]; if(!pr)continue;
+          var vp=pr.pc>=0?numCel(row[pr.pc]):null, vt=pr.tc>=0?numCel(row[pr.tc]):null;
+          if(vp==null&&vt==null)continue;
+          vp=Math.max(0,vp||0); vt=Math.max(0,vt||0);
+          if(vp+vt===totAnt&&vt===tercAnt)continue;   // igual ao que já está: nada a fazer
+          // Já apontado antes? Só sobrescreve se o usuário marcou essa semana no diálogo.
+          if(totAnt>0&&!escolha.sobrescrever[w]){ protegidos++; semanasPuladas[w]=true; continue; }
+          REALIZADO_REC[k]=vp+vt; REALIZADO_TERC[k]=vt; REALIZADO_DIRTY[k]=true;
+          applied++;
+          continue;
+        }
+        var val=numCel(row[info.weekCols[wi].c]);
+        if(val==null)continue;
+        val=Math.max(0,val);
+        if(val===totAnt)continue;
         // Já apontado antes? Só sobrescreve se o usuário marcou essa semana no diálogo.
-        if((+REALIZADO_REC[k]||0)>0&&!escolha.sobrescrever[w]){ protegidos++; semanasPuladas[w]=true; continue; }
+        if(totAnt>0&&!escolha.sobrescrever[w]){ protegidos++; semanasPuladas[w]=true; continue; }
         REALIZADO_REC[k]=val; REALIZADO_DIRTY[k]=true;
         if((+REALIZADO_TERC[k]||0)>val)REALIZADO_TERC[k]=val;
         applied++;
