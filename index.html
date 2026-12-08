@@ -28073,7 +28073,59 @@
         .catch(function(e){ alert('Não consegui abrir o arquivo: '+((e&&e.message)||e)); });
     });
   }
-  function orsDialogo(wb,arquivo){
+  /* ---------- Anexar outro orçamento (obra com orçamentos em arquivos separados) ----------
+   * Palmeira e Irati têm o orçamento do Ano 3 e o do Ano 4 em planilhas diferentes. Cada um entra
+   * como um orçamento da obra (R.parte), com as suas revisões; o painel mostra os dois somados
+   * mês a mês ("Σ Agrupados", como uma obra só) ou cada um sozinho. Este diálogo dá nome aos dois
+   * e já leva para a importação do arquivo novo. */
+  function orsAnexar(){
+    if(isReadOnly()){ alert('Seu perfil é só de visualização.'); return; }
+    var ps=orsPartes(), semNome=ps.indexOf('')>=0, nomes=ps.filter(function(p){ return p; });
+    var nRevSem=orsDaParte('').length;
+    var back=document.createElement('div'); back.className='segmenu-backdrop';
+    back.innerHTML='<div class="segmenu-panel card" style="max-width:560px">'+
+      '<div class="eyebrow" style="margin-bottom:2px">Anexar outro orçamento</div>'+
+      '<div class="note" style="margin-bottom:12px">Para obra com mais de um orçamento em arquivos separados (ex.: <b>Ano 3</b> e <b>Ano 4</b>). '+
+        'Cada orçamento é importado à parte e guarda as suas revisões; o painel soma os dois mês a mês e mostra como uma obra só — ou cada um sozinho.</div>'+
+      (semNome?('<label style="display:block;font-size:12.5px;margin-bottom:10px"><b>Nome do orçamento que já está na obra</b>'+
+        '<input class="inp" id="oaAtual" style="width:100%;margin-top:4px" placeholder="ex.: Ano 3">'+
+        '<span class="note" style="display:block;margin:3px 0 0">Hoje ele aparece como "Orçamento principal" ('+nRevSem+' revisão'+(nRevSem===1?'':'ões')+'). Em branco, continua com esse nome.</span></label>'):
+        ('<div class="note" style="margin:0 0 10px">Orçamentos já na obra: <b>'+nomes.map(escAttr).join('</b>, <b>')+'</b>.</div>'))+
+      '<label style="display:block;font-size:12.5px"><b>Nome do orçamento a anexar</b>'+
+        '<input class="inp" id="oaNovo" style="width:100%;margin-top:4px" placeholder="ex.: Ano 4"></label>'+
+      '<label style="display:flex;gap:6px;align-items:center;margin-top:12px;font-size:12.5px"><input type="checkbox" id="oaSoma" checked> Mostrar os orçamentos agrupados (como uma obra só)</label>'+
+      '<div class="note" id="oaAviso" style="margin-top:8px;min-height:16px"></div>'+
+      '<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:10px"><button class="btn" id="oaCancel">Cancelar</button><button class="btn primary" id="oaOk">↥ Escolher a planilha…</button></div></div>';
+    document.body.appendChild(back);
+    var inA=back.querySelector('#oaAtual'), inN=back.querySelector('#oaNovo'), av=back.querySelector('#oaAviso'), ok=back.querySelector('#oaOk');
+    var limpa=function(v){ return String(v||'').replace(/\s+/g,' ').trim(); };
+    function valida(){
+      var a=inA?limpa(inA.value):'', n=limpa(inN.value), msg='', bloq=false;
+      if(!n){ msg='Dê um nome ao orçamento novo.'; bloq=true; }
+      else if(inA&&a&&orsNorm(a)===orsNorm(n)){ msg='<span style="color:var(--crit)">Os dois orçamentos precisam de nomes diferentes.</span>'; bloq=true; }
+      else if(nomes.some(function(p){ return orsNorm(p)===orsNorm(n); })){ msg='<span style="color:var(--warn)">Já existe um orçamento <b>'+escAttr(n)+'</b>: a planilha entra como nova revisão dele.</span>'; }
+      else if(inA&&!a){ msg='O que já está na obra continua como "Orçamento principal".'; }
+      av.innerHTML=msg; ok.disabled=bloq;
+    }
+    [inA,inN].forEach(function(x){ if(x)x.addEventListener('input',valida); });
+    valida();
+    setTimeout(function(){ (inA||inN).focus(); },50);
+    function fecha(){ back.remove(); }
+    back.addEventListener('pointerdown',function(e){ if(e.target===back)fecha(); });
+    back.querySelector('#oaCancel').addEventListener('click',fecha);
+    ok.addEventListener('click',function(){
+      var n=limpa(inN.value); if(!n)return;
+      var exist=nomes.filter(function(p){ return orsNorm(p)===orsNorm(n); })[0]; if(exist)n=exist;
+      var opt={parte:n,renomeia:inA?(limpa(inA.value)||null):null,soma:back.querySelector('#oaSoma').checked};
+      fecha();
+      pickExcelFile(function(file){
+        readWorkbookFile(file).then(function(wb){ orsDialogo(wb,file.name,opt); })
+          .catch(function(e){ alert('Não consegui abrir o arquivo: '+((e&&e.message)||e)); });
+      });
+    });
+  }
+  function orsDialogo(wb,arquivo,opt){
+    opt=opt||{};
     var ocultas={};
     ((wb.Workbook&&wb.Workbook.Sheets)||[]).forEach(function(sh){ if(sh&&sh.Hidden)ocultas[sh.name]=true; });
     var abas=wb.SheetNames.map(function(nome,ix){
@@ -28099,7 +28151,7 @@
              abc:'concentração de custos e lista dos maiores itens',painel:'cabeçalho'};
     var back=document.createElement('div'); back.className='segmenu-backdrop';
     back.innerHTML='<div class="segmenu-panel card" style="max-width:680px">'+
-      '<div class="eyebrow" style="margin-bottom:2px">Importar resumo do orçamento</div>'+
+      '<div class="eyebrow" style="margin-bottom:2px">'+(opt.parte!=null?('Anexar orçamento — '+escAttr(orsParteRot(opt.parte))):'Importar resumo do orçamento')+'</div>'+
       '<div class="note" style="margin-bottom:10px">Arquivo <b class="mono">'+escAttr(arquivo)+'</b>. Marque as abas que entram: '+
         'o painel é montado só com elas. Abas que o painel não usa ficam apagadas.</div>'+
       '<div class="tbl-wrap" style="max-height:52vh;overflow:auto"><table class="edtbl" style="font-size:12.5px"><tbody>'+
@@ -28113,7 +28165,7 @@
       }).join('')+
       '</tbody></table></div>'+
       '<div style="margin-top:10px;display:flex;gap:8px;align-items:center;flex-wrap:wrap"><label style="font-size:12.5px;font-weight:600" for="orsParteIn">Orçamento</label>'+
-        '<input class="inp" id="orsParteIn" list="orsParteLst" style="max-width:220px" placeholder="Orçamento principal" value="'+escAttr(orsParte(orsSomaOn()?null:orsAtivo()))+'">'+
+        '<input class="inp" id="orsParteIn" list="orsParteLst" style="max-width:220px" placeholder="Orçamento principal" value="'+escAttr(opt.parte!=null?opt.parte:orsParte(orsSomaOn()?null:orsAtivo()))+'">'+
         '<datalist id="orsParteLst">'+orsPartes().filter(function(p){ return p; }).map(function(p){ return '<option value="'+escAttr(p)+'">'; }).join('')+'</datalist>'+
         '<span class="note" style="margin:0;flex:1 1 260px">Mesmo nome de um orçamento já importado = nova revisão dele. Nome novo = orçamento separado (ex.: <b>Ano 3</b> e <b>Ano 4</b>), que dá para ver sozinho ou agrupado.</span></div>'+
       '<div class="note" id="orsAviso" style="margin-top:8px"></div>'+
@@ -28149,11 +28201,21 @@
                abas:m.map(function(a){ return a.nome; }),fat:fat?fat.dado:null,abc:abc,
                parte:String((back.querySelector('#orsParteIn')||{}).value||'').replace(/\s+/g,' ').trim()};
       var antes=ORC_RESUMO_ATIVO, antAt=JSON.parse(JSON.stringify(ORC_RESUMO_ATIVOS));
+      /* Anexar: o orçamento que já estava sem nome ("Orçamento principal") ganha o nome dado
+       * (ex.: Ano 3) junto com a importação do novo — cancelar não renomeia nada. */
+      var renom=[];
+      if(opt.renomeia&&opt.renomeia!==res.parte){
+        ORC_RESUMOS.forEach(function(R){ if(!orsParte(R)){ renom.push(R); R.parte=opt.renomeia; } });
+        if(ORC_RESUMO_ATIVOS['']!=null){ ORC_RESUMO_ATIVOS[opt.renomeia]=ORC_RESUMO_ATIVOS['']; delete ORC_RESUMO_ATIVOS['']; }
+        else if(renom.length)ORC_RESUMO_ATIVOS[opt.renomeia]=renom[renom.length-1].id;
+      }
       ORC_RESUMOS.push(res); ORC_RESUMO_ATIVO=res.id; ORC_RESUMO_ATIVOS[res.parte]=res.id; ORS_TOP='';
-      orsSomaGrava(false);
+      var somaAntes=orsSomaOn();
+      orsSomaGrava(!!opt.soma);
       fecha();
       comCarga(async function(){
-        if(!(await orsGrava('Resumo importado e gravado na obra.'))){ ORC_RESUMOS.pop(); ORC_RESUMO_ATIVO=antes; ORC_RESUMO_ATIVOS=antAt; }
+        var ok=await orsGrava(opt.parte!=null?('Orçamento '+orsParteRot(res.parte)+' anexado à obra'+(opt.soma?' — mostrando os orçamentos agrupados.':'.')):'Resumo importado e gravado na obra.');
+        if(!ok){ ORC_RESUMOS.pop(); ORC_RESUMO_ATIVO=antes; ORC_RESUMO_ATIVOS=antAt; renom.forEach(function(R){ R.parte=''; }); orsSomaGrava(somaAntes); }
         go('orc-resumo');
       });
     });
@@ -28541,6 +28603,7 @@
   }
   function orsWire(){
     var bi=document.getElementById('orsImp'); if(bi)bi.addEventListener('click',orsImportar);
+    var ban=document.getElementById('orsAnexa'); if(ban)ban.addEventListener('click',orsAnexar);
     var bd=document.getElementById('orsDel');
     if(bd)bd.addEventListener('click',function(){
       var R=orsAtivo(); if(!R)return;
@@ -28613,6 +28676,7 @@
     if(!selectedObra)return '<div class="card"><div class="note">Abra uma obra.</div></div>';
     var pode=!isReadOnly();
     var acoes=pode?('<button class="btn" id="orsImp" title="Planilha de replanejamento (REPLAN): escolha as abas — FATURAMENTO e as CURVAS ABC — e o painel é montado com elas">↥ Importar planilha de resumo</button>'+
+      (ORC_RESUMOS.length?'<button class="btn" id="orsAnexa" title="Obra com mais de um orçamento em arquivos separados (ex.: Ano 3 e Ano 4): importa o outro à parte e mostra os dois juntos, como uma obra só">📎 Anexar outro orçamento</button>':'')+
       ((orsAtivo()&&!orsSomaOn())?'<button class="btn" id="orsDel" title="Tira esta revisão do resumo da obra (o orçamento e a EAP ficam)">🗑 Remover resumo</button>':'')):'';
     return head('Resumo do orçamento','Painel do replanejamento: faturamento × custo × margem, mês a mês, e a concentração de custos das curvas ABC. Importado da planilha; não mexe no orçamento do projeto nem na AVA.',acoes)+orsHTML();
   };
