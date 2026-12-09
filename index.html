@@ -8736,16 +8736,27 @@
   /** O serviço está sob um macro-grupo ligado? Então a equipe típica dele não conta. */
   /** O macro LIGADO que responde por este serviço (macro-grupo primeiro, macrofluxo depois),
    *  ou ''. É ele que faz a equipe própria do serviço parar de contar. */
+  /* Ordem (dez/2026): a equipe COMPARTILHADA vem primeiro — os serviços dela foram escolhidos
+   * um a um, é a escolha mais específica. Depois o macro-grupo e por último o macrofluxo. */
   function servicoSobMacro(s){
-    var m=macroDe(s);
-    if(m&&macroAtivo(m))return m;
     var achou='';
     Object.keys(EQUIPE_MACRO).forEach(function(k){ if(!achou&&macroEhCmp(k)&&macroAtivo(k)&&macroTem(k,s))achou=k; });
+    if(achou)return achou;
+    var m=macroDe(s);
+    if(m&&macroAtivo(m))return m;
     macrosDaEap().forEach(function(n){
       var k=macroChaveEap(n);
       if(!achou&&macroAtivo(k)&&macroTem(k,s))achou=k;
     });
     return achou;
+  }
+  /** Os serviços por quem este macro RESPONDE no histograma. Ligado, só os que não estão sob
+   *  outro macro que vem antes (servicoSobMacro) — antes o macrofluxo contava também os serviços
+   *  que já estavam numa equipe compartilhada ligada, e a mesma frente entrava duas vezes
+   *  (Ivaiporã, dez/2026). Desligado, todos os dele (é o que ele passaria a cobrir). */
+  function macroResponde(m,s){
+    if(!macroTem(m,s))return false;
+    return macroAtivo(m)?servicoSobMacro(s)===m:true;
   }
   /** Os outros macros LIGADOS que também pegam este serviço — contar os dois conta a mesma
    *  gente duas vezes, e quem ligou precisa saber disso na tela, não no número. */
@@ -10227,10 +10238,15 @@
     var corpoEquipe;
     if(eqMacro){
       var mc=macroCfg(eqMacro), mCrew=mc.crew||[];
-      var svcsDoMacro=SERV.filter(function(s){ return macroTem(eqMacro,s); });
-      var conflitos=[];
-      svcsDoMacro.forEach(function(s){
-        macrosConflitantes(eqMacro,s).forEach(function(k){ if(conflitos.indexOf(k)<0)conflitos.push(k); });
+      var membrosMacro=SERV.filter(function(s){ return macroTem(eqMacro,s); });
+      var svcsDoMacro=membrosMacro.filter(function(s){ return macroResponde(eqMacro,s); });
+      /* Serviços dele que outra equipe ligada já cobre: contam lá, e só lá. */
+      var levados={}, conflitos=[];
+      membrosMacro.forEach(function(s){
+        var dono=servicoSobMacro(s);
+        if(!dono||dono===eqMacro)return;
+        if(!levados[dono]){ levados[dono]=[]; conflitos.push(dono); }
+        levados[dono].push(s.n);
       });
       var jan=(hist.janelaMacro||{})[eqMacro];
       var mPorEq=macroPorEquipe(eqMacro), mPico=(hist.picoEquipesMacro||{})[eqMacro]||0;
@@ -10286,10 +10302,14 @@
         '</div>'+
         cmpBloco+
         (SEM_COL_EQMACRO?'<div class="banner" style="margin-bottom:8px;border-color:var(--crit)">A coluna <b>equipe_macro</b> ainda não existe no banco. Rode <b>sql/36_equipe_macro.sql</b> no Supabase pra poder salvar.</div>':'')+
-        (conflitos.length?('<div class="banner" style="margin-bottom:8px;border-color:var(--warn)">Serviços deste '+macroTipoTxt(eqMacro)+
-          ' também estão sob <b>'+conflitos.map(function(k){ return escAttr(macroRotulo(k)); }).join('</b>, <b>')+
-          '</b>, que está ligado. As duas equipes contam no histograma — se for a mesma gente, desligue uma.</div>'):'')+
-        (!svcsDoMacro.length
+        (conflitos.length?('<div class="banner" style="margin-bottom:8px">'+conflitos.map(function(k){
+            var l=levados[k];
+            return '<div>'+l.length+' serviço'+(l.length>1?'s':'')+' deste '+macroTipoTxt(eqMacro)+' '+(l.length>1?'estão':'está')+' em <b>'+escAttr(macroRotulo(k))+
+              '</b> ('+macroTipoTxt(k)+(macroEhCmp(k)?' ligada':' ligado')+') e '+(l.length>1?'contam':'conta')+' só lá: '+escAttr(l.join(', '))+'.</div>';
+          }).join('')+
+          '<div class="note" style="margin:4px 0 0">'+(mc.ativo?'Esta equipe responde pelos demais':'Os demais contam a equipe típica de cada serviço')+
+          ' — a mesma frente não entra duas vezes no histograma.</div></div>'):'')+
+        (!membrosMacro.length
           ? ('<div class="banner" style="margin-bottom:8px"><div>Nenhum serviço está em <b>'+escAttr(macroRotulo(eqMacro))+'</b>. '+
             (ehCmp
               ? 'Marque acima os serviços que esta equipe atende — sem serviço ela não tem período nem o que executar.'
@@ -22814,7 +22834,7 @@
       if(!macroAtivo(m))return;
       var ini=-1, fim=-1;
       SERV.forEach(function(s,si){
-        if(!macroTem(m,s))return;
+        if(!macroResponde(m,s))return;
         var teams=(atbw.teamsBruto||teamsByService)[si]||[];
         for(var i=0;i<teams.length;i++){
           if(!(teams[i]>0))continue;
@@ -22834,7 +22854,7 @@
       if(porEq){
         var vistos=[]; for(var w0=0;w0<tw;w0++)vistos.push({});
         (atbw.porEquipe||[]).forEach(function(eq){
-          var sv=SERV[eq.si]; if(!macroTem(m,sv))return;
+          var sv=SERV[eq.si]; if(!macroResponde(m,sv))return;
           var ec=ecDe(sv), chave=macroEhCmp(m)?('t::'+eq.team):ec?('g:'+ec.g+'::'+eq.team):(eq.si+'::'+eq.team);
           eq.sem.forEach(function(c){ if(c>=1&&c<=tw)vistos[c-1][chave]=true; });
         });
