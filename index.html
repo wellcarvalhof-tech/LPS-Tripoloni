@@ -41305,7 +41305,28 @@
       var sk=ginvSitK(it[9]); porSit[sk]=(porSit[sk]||0)+1;
       if(ginvSitConta(sk))n++;
     });
-    return {v:n,porSit:porSit,F:F};
+    return {v:n,porSit:porSit,F:F,loc:ginvLocados(F)};
+  }
+  /* Locados (terceiros alugados) por família, informados à mão — o inventário só tem a frota
+   * própria. Moram junto dos vínculos (GINV.vinc.__loc = {família: n}), no banco: a diretoria
+   * lê de lá. Com locados > 0 aparece a segunda régua, "Frota + locados". */
+  function ginvLocMapa(){ var m=GINV.vinc&&GINV.vinc.__loc; return (m&&typeof m==='object'&&!Array.isArray(m))?m:{}; }
+  function ginvLocados(F){ var m=ginvLocMapa(), n=0; ((F&&F.famK)||[]).forEach(function(f){ n+=Math.max(0,Math.round(+m[f]||0)); }); return n; }
+  /** As réguas do gráfico: frota própria e, com locados, frota + locados. */
+  function gerRegua(cap){
+    if(!cap||!cap.F.famK.length)return null;
+    var o={v:cap.v,rot:'Frota: '+fmtBR(cap.v)+' ('+cap.F.rot+')'};
+    if(cap.loc>0){ o.v2=cap.v+cap.loc; o.rot2='Frota + locados: '+fmtBR(o.v2)+' ('+fmtBR(cap.v)+' próprios + '+fmtBR(cap.loc)+' locados)'; }
+    return o;
+  }
+  async function ginvLocGrava(fk,n){
+    n=Math.max(0,Math.round(+n||0));
+    var ant=GINV.vinc, novo=Object.assign({},GINV.vinc), m=Object.assign({},ginvLocMapa());
+    if(n>0)m[fk]=n; else delete m[fk];
+    novo.__loc=m; GINV.vinc=novo;
+    try{ await ginvGravaVinc(); toast(n?('Locados gravados: '+fmtBR(n)+'.'):'Locados removidos.'); }
+    catch(e){ GINV.vinc=ant; alert('Não deu para gravar os locados: '+((e&&e.message)||e)); }
+    gerRender();
   }
   function ginvRotAgr(it){
     if(GINV.agr==='familia'){ var f=ginvFamilias()[ginvFamK(it[4])]; return f?((f.cod!==f.nome?f.cod+' - ':'')+f.nome):'(sem família)'; }
@@ -41788,6 +41809,12 @@
     var v=el.querySelector('#ginvVinc'); if(v)v.addEventListener('click',ginvVinculosDialogo);
     var x=el.querySelector('#ginvXls'); if(x)x.addEventListener('click',ginvExcel);
     var pd=el.querySelector('#ginvPad'); if(pd)pd.addEventListener('click',ginvPadronizarDialogo);
+    var li=el.querySelector('#ginvLocInp'), lo=el.querySelector('#ginvLocOk');
+    if(li&&lo){
+      var gravaLoc=function(){ lo.disabled=true; ginvLocGrava(li.getAttribute('data-ginvlocfam'),li.value); };
+      lo.addEventListener('click',gravaLoc);
+      li.addEventListener('keydown',function(e){ if(e.key==='Enter')gravaLoc(); });
+    }
     var a=el.querySelector('#ginvAgr'); if(a)a.addEventListener('change',function(){ GINV.agr=a.value; ginvCfgGrava(); gerRender(); });
     var f=el.querySelector('#ginvSoFiltro'); if(f)f.addEventListener('change',function(){ GINV.soFiltro=f.checked; ginvCfgGrava(); gerRender(); });
     el.querySelectorAll('[data-ginvsit]').forEach(function(cb){
@@ -42038,7 +42065,7 @@
       box.innerHTML='<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 320"></svg>';
       document.body.appendChild(box);
       var svg=box.querySelector('svg');
-      if(C.datas.length)gerBarrasSVG(svg,C.datas,C.pilhas,C.real,C.rots,cap?{v:cap.v,rot:'Frota: '+fmtBR(cap.v)+' ('+cap.F.rot+')'}:null);
+      if(C.datas.length)gerBarrasSVG(svg,C.datas,C.pilhas,C.real,C.rots,gerRegua(cap));
       /* Dentro de uma imagem as classes do CSS do app não valem: a fonte e a cor do eixo vão junto. */
       svg.innerHTML='<style>text{font-family:Arial,Helvetica,sans-serif}.axm{fill:#6b7280;font-size:9px;font-family:"IBM Plex Mono",Consolas,"Courier New",monospace}</style>'+svg.innerHTML;
       return {C:C,cap:cap,box:box,svg:svg};
@@ -42081,6 +42108,12 @@
       L.push({rot:d>1e-9?'Falta no pico':'Sobra no pico',val:fmtBR(d>1e-9?Math.ceil(d-1e-9):Math.floor(-d+1e-9)),
         sub:d>1e-9?'a necessidade passa da frota':'a frota atende o pico',cor:d>1e-9?'DC2626':'16A34A'});
       L.push({rot:'Acima da frota',val:acima?(acima+' '+(acima===1?un:uns)):'nenhum '+un,sub:acima?('a partir de '+prim):'',cor:acima?'DC2626':'16A34A'});
+      if(cap.loc>0){
+        var R2=R+cap.loc, d2=tot[iT]-R2;
+        /* um item só no slide: com oito, o cartão Resumo não cabe na altura */
+        L.push({rot:'Frota + locados',val:fmtBR(R2),cor:'6D28D9',
+          sub:fmtBR(R)+' + '+fmtBR(cap.loc)+' locados · '+(d2>1e-9?('falta '+fmtBR(Math.ceil(d2-1e-9))+' no pico'):('sobra '+fmtBR(Math.floor(-d2+1e-9))+' no pico'))});
+      }
     }
     return {L:L,tot:tot,iT:iT,med:med,R:R,d:d};
   }
@@ -42153,7 +42186,8 @@
       return {nome:r.nome,cor:gerPptHex(gerCor(r.id)),extra:r.histFonte?'(importado)':''};
     });
     leg.push({nome:'Realizado (soma)',cor:'1F2937'});
-    if(cap)leg.push({nome:'Frota da empresa (régua)',cor:'D97706'});
+    if(cap)leg.push({nome:'Frota da empresa (régua)'+(cap.loc>0?(': '+fmtBR(cap.v)):''),cor:'D97706'});
+    if(cap&&cap.loc>0)leg.push({nome:'Frota + locados (régua): '+fmtBR(cap.v+cap.loc)+' — número em cima da barra = sobra + / falta −',cor:'6D28D9'});
     var ly=Math.max(gy+gh,ry+rh)+pxCm(0.25);
     corpo+=gerPptLegenda(id++,pxCm(0.45),ly,pxCm(33.0),Math.max(pxCm(0.8),PX_H-ly-pxCm(0.3)),leg);
     d.add(corpo,rels);
@@ -42190,7 +42224,9 @@
         '<div class="legend" style="margin-top:4px">'+com.map(function(r){
           return '<span><span class="swatch" style="background:'+gerCor(r.id)+'"></span>'+escAttr(r.nome)+(r.histFonte?' <i style="opacity:.7">(importado)</i>':'')+'</span>'; }).join('')+
           '<span><span class="swatch" style="background:var(--ink)"></span>Realizado (soma)</span>'+
-          (ginvCapacidade(rs)&&ginvCapacidade(rs).F.famK.length?'<span><span class="swatch" style="background:var(--warn)"></span>Frota da empresa (régua)</span>':'')+'</div>'+
+          (function(){ var cp=ginvCapacidade(rs); if(!(cp&&cp.F.famK.length))return '';
+            return '<span><span class="swatch" style="background:var(--warn)"></span>Frota da empresa (régua)'+(cp.loc>0?(': <b>'+fmtBR(cp.v)+'</b>'):'')+'</span>'+
+              (cp.loc>0?('<span><span class="swatch" style="background:#6D28D9"></span>Frota + locados (régua): <b>'+fmtBR(cp.v+cp.loc)+'</b> — número em cima da barra = sobra <b style="color:var(--good)">+</b> ou falta <b style="color:var(--crit)">−</b></span>'):''); })()+'</div>'+
           nota+'</div>'+(gerOpc('i.regua')?gerPicoReguaHTML(rs):'')+(gerDir()?'':ginvCardHTML(rs));
     }
     return '<div class="card" style="margin-bottom:12px">'+gerHistSel(rs)+ginvReguaNota(rs)+nota+'</div><div class="ger-grid">'+rs.map(function(r){
@@ -42215,7 +42251,7 @@
     var hj=el.querySelector('[data-gerhistjunto]');
     if(!hj)return;
     var C=gerHistConsolidado(rs), cap=ginvCapacidade(rs);
-    gerBarrasSVG(hj,C.datas,C.pilhas,C.real,C.rots,(cap&&cap.F.famK.length)?{v:cap.v,rot:'Frota: '+fmtBR(cap.v)+' ('+cap.F.rot+')'}:null);
+    gerBarrasSVG(hj,C.datas,C.pilhas,C.real,C.rots,gerRegua(cap));
   }
   /** Tabela do consolidado: pico de cada obra e o pico somado, e quanto cada um passa (ou
    *  sobra) da régua da frota. A coluna "no pico" é quanto a obra tem no período do pico
@@ -42288,6 +42324,24 @@
         h+=item('Frota da empresa',fmtBR(R),escAttr(cap.F.rot),'var(--warn)');
         h+=item(d>1e-9?'Falta no pico':'Sobra no pico',fmtBR(d>1e-9?Math.ceil(d-1e-9):Math.floor(-d+1e-9)),d>1e-9?'a necessidade passa da frota':'a frota atende o pico',d>1e-9?'var(--crit)':'var(--good)');
         h+=item('Acima da frota',acima?(acima+' '+(acima===1?un:uns)):'nenhum '+un,acima?('a partir de '+escAttr(prim)):'',acima?'var(--crit)':'var(--good)');
+        /* Locados: número digitado (só uma família por vez — com o grupo inteiro, cada família
+         * pode ter os seus) e, com locados, a segunda régua. */
+        var loc=cap.loc, umaF=cap.F.famK.length===1;
+        if(loc>0){
+          var R2=R+loc, d2=tot[iT]-R2, acima2=0;
+          tot.forEach(function(v){ if(v>R2+1e-9)acima2++; });
+          h+=item('Frota + locados',fmtBR(R2),fmtBR(R)+' próprios + '+fmtBR(loc)+' locados','#6D28D9');
+          h+=item(d2>1e-9?'Falta no pico c/ locados':'Sobra no pico c/ locados',fmtBR(d2>1e-9?Math.ceil(d2-1e-9):Math.floor(-d2+1e-9)),
+            d2>1e-9?('mesmo com os locados · '+acima2+' '+(acima2===1?un:uns)+' acima'):'com os locados atende o pico',d2>1e-9?'var(--crit)':'var(--good)');
+        }
+        if(!gerDir()&&IS_APP_ADMIN){
+          h+=umaF
+            ? '<div style="padding:9px 0;border-bottom:1px solid var(--line-2)"><label style="font-size:10.5px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);font-weight:600;display:block;margin-bottom:4px">Locados (terceiros) — '+escAttr(cap.F.rot)+'</label>'+
+              '<div style="display:flex;gap:6px;align-items:center"><input class="inp" type="number" min="0" step="1" id="ginvLocInp" data-ginvlocfam="'+escAttr(cap.F.famK[0])+'" value="'+(loc||'')+'" placeholder="0" style="width:90px">'+
+              '<button class="btn" id="ginvLocOk" style="padding:4px 10px;font-size:12px">Gravar</button></div>'+
+              '<div class="note" style="margin:3px 0 0">Soma à frota própria e cria a régua roxa. Vale para a diretoria.</div></div>'
+            : '<div class="note" style="margin:8px 0 0">Para informar os <b>locados</b>, escolha um equipamento (uma família do inventário).</div>';
+        }
         if(cap.F.sem.length)aviso=(aviso?aviso+'<br>':'')+'<span style="color:var(--warn)" title="'+escAttr(cap.F.sem.join(' · '))+'">⚠ '+cap.F.sem.length+' equipamento'+(cap.F.sem.length>1?'s':'')+' sem vínculo com o inventário'+(gerDir()?'':' — acerte em Vínculos')+'.</span>';
       }
     }
@@ -42314,16 +42368,18 @@
   function gerBarrasSVG(svg,datas,pilhas,real,rots,regua){
     var n=datas.length, W=900, H=+((svg.getAttribute('viewBox')||'0 0 900 260').split(' ')[3])||260;
     var semanal=GER.hf.per==='semana';
-    var pl=44, pr=10, pt=12, pb=semanal?42:26, iw=W-pl-pr, ih=H-pt-pb;
+    var duas=!!(regua&&regua.v2);
+    var pl=44, pr=duas?40:10, pt=duas?26:12, pb=semanal?42:26, iw=W-pl-pr, ih=H-pt-pb;
     if(!n){ svg.innerHTML=''; return; }
     var rot=function(i){ return rots?rots[i]:rotSem(new Date(datas[i]+'T00:00:00')); };
     var tot=datas.map(function(_,i){ var t=0; pilhas.forEach(function(p){ t+=p.v[i]||0; }); return t; });
     var mx=1; tot.forEach(function(v){ mx=Math.max(mx,v); }); (real||[]).forEach(function(v){ mx=Math.max(mx,v||0); });
-    if(regua)mx=Math.max(mx,regua.v*1.1);
+    if(regua)mx=Math.max(mx,regua.v*1.1,(regua.v2||0)*1.1);
     var bw=iw/n, xx=function(i){ return pl+bw*i; }, yy=function(v){ return pt+ih-ih*v/mx; };
     var s='';
     for(var g=0;g<=4;g++){ var v=mx*g/4; s+='<line x1="'+pl+'" y1="'+yy(v).toFixed(1)+'" x2="'+(W-pr)+'" y2="'+yy(v).toFixed(1)+'" stroke="var(--line)"/><text class="axm" x="'+(pl-6)+'" y="'+(yy(v)+3).toFixed(1)+'" text-anchor="end">'+fmtBR(v)+'</text>'; }
     var hoje=gerHojeIso();
+    var sLbl=''; // total e diferença de cada barra: desenhados depois das réguas, por cima delas
     for(var i=0;i<n;i++){
       var base=0, lab=rot(i);
       pilhas.forEach(function(p){
@@ -42339,7 +42395,14 @@
       /* total do período em cima da barra */
       if(pilhas.length>1&&base>0){
         var tt=gerHfNum(base), fsT=Math.min(11,bw*0.98/(tt.length*0.62+0.2));
-        if(fsT>=6.5)s+='<text x="'+(xx(i)+bw/2).toFixed(1)+'" y="'+(yy(base)-3).toFixed(1)+'" text-anchor="middle" style="font-size:'+fsT.toFixed(1)+'px;font-weight:800;fill:var(--ink);paint-order:stroke;stroke:var(--surface);stroke-width:3px;pointer-events:none">'+tt+'</text>';
+        if(fsT>=6.5)sLbl+='<text x="'+(xx(i)+bw/2).toFixed(1)+'" y="'+(yy(base)-3).toFixed(1)+'" text-anchor="middle" style="font-size:'+fsT.toFixed(1)+'px;font-weight:800;fill:var(--ink);paint-order:stroke;stroke:var(--surface);stroke-width:3px;pointer-events:none">'+tt+'</text>';
+      }
+      /* Frota + locados − necessidade, em cima do total: verde sobra, vermelho falta. */
+      if(regua&&regua.v2&&base>0){
+        var ttD=gerHfNum(base), fsTD=Math.min(11,bw*0.98/(ttD.length*0.62+0.2)), temT=pilhas.length>1&&fsTD>=6.5;
+        var df=regua.v2-base, dfR=Math.round(df), dt=(dfR>=0?'+':'−')+fmtBR(Math.abs(dfR)), fsD=Math.min(10.5,bw*0.98/(dt.length*0.62+0.2));
+        if(fsD>=6)sLbl+='<text x="'+(xx(i)+bw/2).toFixed(1)+'" y="'+(yy(base)-3-(temT?(fsTD+3):0)).toFixed(1)+'" text-anchor="middle" style="font-size:'+fsD.toFixed(1)+'px;font-weight:800;fill:'+(dfR>=0?'var(--good)':'var(--crit)')+';paint-order:stroke;stroke:var(--surface);stroke-width:3px">'+
+          '<title>'+escAttr(lab)+': frota + locados ('+fmtBR(regua.v2)+') − necessidade ('+ttD+') = '+dt+(dfR>=0?' (sobra)':' (falta)')+'</title>'+dt+'</text>';
       }
     }
     /* Régua da frota: só a linha. As barras ficam com as cores das obras também acima dela —
@@ -42347,8 +42410,20 @@
     if(regua){
       var yr=yy(regua.v).toFixed(1);
       s+='<line x1="'+pl+'" y1="'+yr+'" x2="'+(W-pr)+'" y2="'+yr+'" stroke="var(--warn)" stroke-width="2.2" stroke-dasharray="7 4"><title>'+escAttr(regua.rot)+'</title></line>'+
-        '<text x="'+(W-pr-4)+'" y="'+(+yr-5)+'" text-anchor="end" font-size="12" font-weight="700" fill="var(--warn)">'+escAttr(regua.rot)+'</text>';
+        (duas?'':('<text x="'+(W-pr-4)+'" y="'+(+yr-5)+'" text-anchor="end" font-size="12" font-weight="700" fill="var(--warn)">'+escAttr(regua.rot)+'</text>'));
+      /* Segunda régua (frota + locados): outra cor e outro traço. Com as duas, o rótulo de cada
+       * uma é só o número, na margem direita, fora das barras — por extenso, os dois brigavam
+       * com o total e a diferença em cima das barras. O nome completo fica na legenda e no
+       * Resumo (e no "title" da linha). */
+      if(duas){
+        var yr2=yy(regua.v2).toFixed(1), yT1=+yr+4, yT2=+yr2+4;
+        if(yT1-yT2<13)yT1=yT2+13;
+        s+='<line x1="'+pl+'" y1="'+yr2+'" x2="'+(W-pr)+'" y2="'+yr2+'" stroke="#6D28D9" stroke-width="2.2" stroke-dasharray="12 4 3 4"><title>'+escAttr(regua.rot2)+'</title></line>'+
+          '<text x="'+(W-pr+4)+'" y="'+yT2.toFixed(1)+'" font-size="12" font-weight="800" fill="#6D28D9"><title>'+escAttr(regua.rot2)+'</title>'+fmtBR(regua.v2)+'</text>'+
+          '<text x="'+(W-pr+4)+'" y="'+yT1.toFixed(1)+'" font-size="12" font-weight="800" fill="var(--warn)"><title>'+escAttr(regua.rot)+'</title>'+fmtBR(regua.v)+'</text>';
+      }
     }
+    s+=sLbl;
     /* Eixo: no semanal, as semanas numa linha e TODOS os meses embaixo, com um traço onde
      * cada mês começa; no mensal, todos os meses. */
     var MESC=['jan','fev','mar','abr','mai','jun','jul','ago','set','out','nov','dez'];
