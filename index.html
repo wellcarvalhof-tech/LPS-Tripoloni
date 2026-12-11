@@ -5833,7 +5833,8 @@
    *
    * O rebaixo fica FORA do balanço por padrão: material de rebaixo costuma ser impróprio e vai
    * pra bota-fora, não pro aterro. Quem tiver rebaixo aproveitável liga a chave. */
-  var MASSAS={fator:1,rebaixo:false,corteSi:null,aterroSi:null};
+  /* fonte: null = automático (cubação; sem cubação, lotes), 'cubacao' ou 'lotes'. */
+  var MASSAS={fator:1,rebaixo:false,corteSi:null,aterroSi:null,fonte:null};
   var MASSAS_CARREGANDO=false;
   function massaNum(v){ return (v==null||v==='')?null:(Number(v)||0); }
   /** Acha o serviço cujo nome parece corte / aterro — só pra sugerir a fonte alternativa. */
@@ -5845,8 +5846,24 @@
     if(MASSAS.corteSi==null)MASSAS.corteSi=massaAchaServico(/corte|escava/);
     if(MASSAS.aterroSi==null)MASSAS.aterroSi=massaAchaServico(/aterro|compact/);
   }
-  /** Monta os pontos ao longo do estaqueamento, na ordem executiva dos lotes. */
+  /** Os pontos do diagrama, da fonte escolhida. No automático vale a cubação; se nenhuma estaca
+   *  do filtro tem volume (e as estacas não estão carregando), o balanço sai pelos lotes. */
   function massasDados(){
+    var f=MASSAS.fonte;
+    if(f==='lotes')return massasDadosDe('lotes');
+    var D=massasDadosDe('cubacao');
+    if(!f&&!D.pts.length&&!MASSAS_CARREGANDO){
+      var D2=massasDadosDe('lotes');
+      if(D2.pts.length){ D2.auto=true; return D2; }
+    }
+    return D;
+  }
+  /** Monta os pontos ao longo do estaqueamento, na ordem executiva dos lotes.
+   *  modo 'cubacao': uma barra por estaca, do quadro de cubação (ou da quantidade por estaca
+   *  dos serviços de corte e aterro). modo 'lotes': uma barra por lote, com a quantidade do
+   *  lote nos serviços de corte e aterro, espalhada por igual ao longo dele — serve para a
+   *  obra que ainda não tem cubação por estaca. */
+  function massasDadosDe(modo){
     massaInit();
     var lotIds=window._LOTIDS||[], idxs=viewLotIdxs();
     var pts=[], lotes=[], x0=0, carregados=0;
@@ -5865,6 +5882,11 @@
     var temKm=idxs.some(function(li){ return kmDoLote(li)!=null; });
     var sidC=(MASSAS.corteSi!=null&&SERV[MASSAS.corteSi])?SERV[MASSAS.corteSi].id:null;
     var sidA=(MASSAS.aterroSi!=null&&SERV[MASSAS.aterroSi])?SERV[MASSAS.aterroSi].id:null;
+    /* Por lote, o lote precisa de uma extensão. Ordem: comprimento cadastrado, o fim das
+     * estacas, a distância até o km do próximo lote, e por último 1 km (avisado na tela). */
+    var kmsOrd=temKm?idxs.map(kmDoLote).filter(function(k){ return k!=null; }).sort(function(a,b){ return a-b; }):[];
+    var proxKm=function(k){ for(var i=0;i<kmsOrd.length;i++){ if(kmsOrd[i]>k)return kmsOrd[i]-k; } return 0; };
+    var nSemCompr=0;
     idxs.forEach(function(li){
       var id=lotIds[li];
       var est=(ESTACAS[id]||[]).slice().sort(function(a,b){ return a.dist-b.dist; });
@@ -5874,6 +5896,20 @@
       var km0=temKm?kmDoLote(li):null;
       if(km0!=null)x0=km0;
       var compr=LOTE_COMPR[li]||(est.length?est[est.length-1].dist+espac:0);
+      if(modo==='lotes'){
+        var q=QTY[li]||[];
+        var lc=(MASSAS.corteSi!=null)?(+q[MASSAS.corteSi]||0):0;
+        var la=(MASSAS.aterroSi!=null)?(+q[MASSAS.aterroSi]||0):0;
+        var semC=!compr;
+        if(semC){ compr=(km0!=null?proxKm(km0):0)||1000; }
+        if(lc||la){
+          pts.push({x:x0,li:li,num:LOTS[li],corte:lc,reb:0,aterro:la,espac:compr,lote:true});
+          if(semC)nSemCompr++;
+        }
+        lotes.push({li:li,x0:x0,x1:x0+compr,corte:lc,reb:0,aterro:la,nEst:0,nEstVol:(lc||la)?1:0,espac:compr});
+        x0+=compr;
+        return;
+      }
       var sc=0,sr=0,sa=0,nComVol=0;
       est.forEach(function(e){
         var c=massaNum(e.volCorte), r=massaNum(e.volRebaixo), a=massaNum(e.volAterro);
@@ -5934,7 +5970,7 @@
     var vIni=temJanela?(pts.length?pts[0].x:(isFinite(jd)?jd:obraIni)):obraIni;
     var vFim=temJanela?(pts.length?(pts[pts.length-1].x+(pts[pts.length-1].espac||20)):(isFinite(ja)?ja:obraFim)):obraFim;
     return {pts:pts,lotes:lotes,curva:curva,fator:fator,totC:totC,totR:totR,totA:totA,
-      saldo:acc,extensao:vFim-vIni,x0win:vIni,x1win:vFim,
+      saldo:acc,extensao:vFim-vIni,x0win:vIni,x1win:vFim,modo:modo,nSemCompr:nSemCompr,
       extIni:obraIni,extFim:obraFim,extTotal:obraFim-obraIni,temJanela:temJanela,
       carregados:carregados,totalLotes:idxs.length,lacos:massaLacos(curva)};
   }
@@ -6674,14 +6710,22 @@
         return '<option value="'+i+'"'+(i===sel?' selected':'')+'>'+escAttr(sv.n)+'</option>';
       }).join('');
     };
+    var D=massasDados(), porLotes=(D.modo==='lotes');
+    var fonteSel=function(v,rot){ return '<option value="'+v+'"'+((MASSAS.fonte||'')===v?' selected':'')+'>'+rot+'</option>'; };
     var barra='<div class="card" style="margin-bottom:12px"><div style="display:flex;gap:14px;align-items:flex-end;flex-wrap:wrap">'+
+      '<div class="field" style="margin:0"><label>Fonte dos volumes</label>'+
+        '<select class="inp" id="msFonte" style="width:250px" title="Quadro de cubação: volume de cada estaca. Lotes: quantidade de corte e aterro de cada lote. Automático: cubação quando houver, senão lotes.">'+
+          fonteSel('','Automático'+(MASSAS.fonte?'':(' — '+(porLotes?'usando lotes':'usando cubação'))))+
+          fonteSel('cubacao','Quadro de cubação (estacas)')+
+          fonteSel('lotes','Lotes (quantidade do lote)')+
+        '</select></div>'+
       '<div class="field" style="margin:0"><label>Fator de homogeneização</label>'+
         '<input class="inp" id="msFator" type="number" min="0.1" max="3" step="0.01" value="'+MASSAS.fator+'" style="width:110px"></div>'+
       '<label style="display:flex;align-items:center;gap:7px;font-size:12.5px;cursor:pointer;padding-bottom:8px">'+
         '<input type="checkbox" id="msReb"'+(MASSAS.rebaixo?' checked':'')+'>Rebaixo entra no balanço</label>'+
-      '<div class="field" style="margin:0"><label>Serviço de corte (fonte alternativa)</label>'+
+      '<div class="field" style="margin:0"><label>Serviço de corte'+(porLotes?'':' (fonte alternativa)')+'</label>'+
         '<select class="inp" id="msCorte" style="width:220px">'+svcOpts(MASSAS.corteSi)+'</select></div>'+
-      '<div class="field" style="margin:0"><label>Serviço de aterro (fonte alternativa)</label>'+
+      '<div class="field" style="margin:0"><label>Serviço de aterro'+(porLotes?'':' (fonte alternativa)')+'</label>'+
         '<select class="inp" id="msAterro" style="width:220px">'+svcOpts(MASSAS.aterroSi)+'</select></div>'+
       '<div class="field" style="margin:0"><label>Trecho</label>'+
         '<select class="inp" id="msTrecho" style="width:200px">'+msTrechoOpts()+'</select></div>'+
@@ -6689,28 +6733,35 @@
         ? ('<button class="btn" id="msTudo" style="margin-bottom:8px">↺ Obra inteira</button>')
         : '')+
       '<div style="margin-left:auto;display:flex;gap:8px;padding-bottom:8px">'+
-        (carregados<ids.length?('<button class="btn" id="msCarrega"'+(MASSAS_CARREGANDO?' disabled':'')+'>'+(MASSAS_CARREGANDO?'Carregando…':('Carregar os '+ids.length+' lotes'))+'</button>'):'')+
+        (!porLotes&&carregados<ids.length?('<button class="btn" id="msCarrega"'+(MASSAS_CARREGANDO?' disabled':'')+'>'+(MASSAS_CARREGANDO?'Carregando…':('Carregar os '+ids.length+' lotes'))+'</button>'):'')+
         '<button class="btn" id="msExcel">↧ Excel</button></div>'+
       '</div>'+
       '<div class="note" style="margin-top:8px">O fator multiplica o aterro: 1,25 significa que 1 m³ de aterro compactado consome 1,25 m³ de corte. '+
-      'Os volumes saem da cubação cadastrada por estaca (importação dos <b>Informes de produção</b>); quando a estaca não tem volume, vale a quantidade por estaca dos serviços escolhidos acima.</div></div>';
+      (porLotes
+        ? ('<b>Balanço por lote'+(D.auto?' (a obra não tem cubação por estaca)':'')+':</b> o volume de cada lote é a quantidade dele nos serviços de corte e de aterro escolhidos acima, espalhada por igual ao longo do lote. '+
+           'Corte e aterro dentro do mesmo lote se compensam entre si e só o saldo entra na curva — a DMT sai aproximada. Para a DMT de projeto, importe a cubação por estaca.'+
+           (D.nSemCompr?(' <span style="color:var(--warn)">'+D.nSemCompr+' lote(s) sem comprimento cadastrado: a extensão foi estimada pelo km do próximo lote ou, sem ele, 1 km.</span>'):''))
+        : 'Os volumes saem da cubação cadastrada por estaca (importação dos <b>Informes de produção</b>); quando a estaca não tem volume, vale a quantidade por estaca dos serviços escolhidos acima.')+
+      '</div></div>';
 
     if(!ids.length)return barra+'<div class="card"><div class="note">Cadastre lotes antes.</div></div>';
-    if(!carregados)return barra+'<div class="card"><div class="note">'+
+    if(porLotes&&!D.pts.length)return barra+'<div class="card"><div class="note">Nenhum lote do filtro tem quantidade nos serviços de corte e de aterro escolhidos acima. '+
+      'Confira os serviços (corte e aterro) ou as quantidades em <b>Lotes &amp; Quantidades</b>.</div></div>';
+    if(!porLotes&&!carregados)return barra+'<div class="card"><div class="note">'+
       (MASSAS_CARREGANDO?'Carregando as estacas dos '+ids.length+' lote(s)…'
                         :'Nenhuma estaca cadastrada ainda. Importe a cubação em <b>Cadastro → Quantidades</b> e gere a distribuição de massas por lá.')+
       '</div></div>';
 
-    var D=massasDados();
     if(!D.pts.length)return barra+'<div class="card"><div class="note">Os lotes carregados não têm volume de corte nem de aterro por estaca. '+
-      'Os volumes entram em <b>Lotes &amp; Quantidades → 📏 (estacas)</b>, ou pela importação dos <b>Informes de produção</b> em Produção Diária.</div></div>';
+      'Os volumes entram em <b>Lotes &amp; Quantidades → 📏 (estacas)</b>, ou pela importação dos <b>Informes de produção</b> em Produção Diária. '+
+      'Para gerar o balanço pela quantidade de cada lote, escolha <b>Lotes</b> em Fonte dos volumes.</div></div>';
 
     var dmtGlobal=0, areaTot=0, volTot=0, nFech=0;
     D.lacos.forEach(function(L){ if(L.aberto)return; areaTot+=L.area; volTot+=L.vol; nFech++; });
     dmtGlobal=volTot>0?areaTot/volTot:0;
     var sobra=D.saldo>=0;
     var kpis='<div class="kpis" style="margin-bottom:12px">'+
-      kpi('info','Corte',fmtBR(D.totC)+' m³',(D.totR?('+ '+fmtBR(D.totR)+' m³ de rebaixo '+(MASSAS.rebaixo?'(no balanço)':'(fora)')):'volume de projeto'))+
+      kpi('info','Corte',fmtBR(D.totC)+' m³',(D.totR?('+ '+fmtBR(D.totR)+' m³ de rebaixo '+(MASSAS.rebaixo?'(no balanço)':'(fora)')):(porLotes?'quantidade dos lotes':'volume de projeto')))+
       kpi('accent','Aterro',fmtBR(D.totA)+' m³',D.fator!==1?('× '+D.fator+' = '+fmtBR(D.totA*D.fator)+' m³ de corte'):'fator 1,00')+
       kpi(sobra?'good':'crit',sobra?'Sobra (bota-fora)':'Falta (empréstimo)',fmtBR(Math.abs(D.saldo))+' m³',sobra?'material excedente no fim do trecho':'material a importar')+
       kpi('warn','DMT média',volTot>0?massaFmtDist(dmtGlobal):'—',volTot>0?(fmtBR(volTot)+' m³ compensados em '+nFech+' laço(s) fechado(s)'):'nenhuma compensação fecha na linha de distribuição')+
@@ -6743,7 +6794,7 @@
       '<table class="edtbl" style="font-size:12px"><thead><tr><th>Lote</th><th class="r">Estacas</th><th class="r">Corte</th><th class="r">Rebaixo</th><th class="r">Aterro</th><th class="r">Saldo</th></tr></thead><tbody>'+
       D.lotes.filter(function(L){ return L.nEstVol>0; }).map(function(L){
         var sal=L.corte+(MASSAS.rebaixo?L.reb:0)-L.aterro*D.fator;
-        return '<tr><td>'+escAttr(LOTS[L.li])+'</td><td class="r mono">'+L.nEst+'</td>'+
+        return '<tr><td>'+escAttr(LOTS[L.li])+'</td><td class="r mono">'+(porLotes?'—':L.nEst)+'</td>'+
           '<td class="r mono">'+fmtBR(L.corte)+'</td><td class="r mono">'+(L.reb?fmtBR(L.reb):'—')+'</td>'+
           '<td class="r mono">'+fmtBR(L.aterro)+'</td>'+
           '<td class="r mono" style="color:var('+(sal>=0?'--good':'--crit')+')">'+(sal>=0?'+':'−')+fmtBR(Math.abs(sal))+'</td></tr>';
@@ -6751,19 +6802,17 @@
 
     return barra+kpis+
       '<div class="card" style="margin-bottom:12px"><div class="eyebrow" style="margin-bottom:4px">Diagrama de massas</div>'+
-      '<div class="note" style="margin-bottom:8px">Em cima, o volume de cada estaca — corte pra cima, aterro pra baixo. Embaixo, o acumulado: subindo sobra corte, descendo falta. '+
+      '<div class="note" style="margin-bottom:8px">Em cima, o volume de cada '+(porLotes?'lote':'estaca')+' — corte pra cima, aterro pra baixo. Embaixo, o acumulado: subindo sobra corte, descendo falta. '+
       'Extensão considerada: '+massaFmtDist(D.extensao)+' em '+
-      D.lotes.filter(function(L){ return L.nEstVol>0; }).length+' lote(s) com cubação'+
+      D.lotes.filter(function(L){ return L.nEstVol>0; }).length+(porLotes?' lote(s) com quantidade':' lote(s) com cubação')+
       (function(){ var v=D.lotes.length-D.lotes.filter(function(L){ return L.nEstVol>0; }).length;
-        return v?(' — outros '+v+' lote(s) do filtro não têm volume por estaca e não entram'):''; })()+
+        return v?(' — outros '+v+' lote(s) do filtro não têm '+(porLotes?'quantidade de corte nem de aterro':'volume por estaca')+' e não entram'):''; })()+
       (D.temJanela?(' — recorte de <b>'+massaEstaca(D.x0win)+'</b> a <b>'+massaEstaca(D.x1win)+'</b>, e os cartões acima são deste trecho'):'')+'. '+
       'Arraste sobre o gráfico pra escolher um trecho; a faixa no pé mostra onde ele está na obra.</div>'+
       '<svg class="chart" id="msChart" style="width:100%;height:auto"></svg></div>'+
       lacos+porLote;
   }
   function massasDraw(){
-    var ids=(window._LOTIDS||[]);
-    if(!ids.filter(function(id){ return !!ESTACAS[id]; }).length)return;
     var el=document.getElementById('msChart');
     if(el)massasSVG(el,massasDados());
   }
@@ -6802,6 +6851,8 @@
     });
     var bt=document.getElementById('msTudo');
     if(bt)bt.addEventListener('click',function(){ MASSAS.de=null; MASSAS.ate=null; massasRedesenha(); });
+    var fo=document.getElementById('msFonte');
+    if(fo)fo.addEventListener('change',function(){ MASSAS.fonte=fo.value||null; massasRedesenha(); });
     var f=document.getElementById('msFator');
     if(f)f.addEventListener('change',function(){ MASSAS.fator=Math.max(0.1,Math.min(3,+f.value||1)); massasRedesenha(); });
     var r=document.getElementById('msReb');
@@ -6829,11 +6880,12 @@
     var wb=new ExcelJS.Workbook(); wb.creator='LPS Tripoloni'; wb.created=new Date();
 
     var ws=wb.addWorksheet('Diagrama de massas',{views:[{state:'frozen',ySplit:1}]});
-    relCabecalho(ws,['Estaca','Lote','Nº da estaca','Corte (m³)','Rebaixo (m³)','Aterro (m³)',
-      'Aterro × fator','Saldo da estaca','Ordenada acumulada'],[13,20,13,13,13,13,14,15,18]);
+    var pl=(D.modo==='lotes');
+    relCabecalho(ws,[pl?'Início do lote':'Estaca','Lote',pl?'Extensão (m)':'Nº da estaca','Corte (m³)','Rebaixo (m³)','Aterro (m³)',
+      'Aterro × fator',pl?'Saldo do lote':'Saldo da estaca','Ordenada acumulada'],[13,20,13,13,13,13,14,15,18]);
     D.pts.forEach(function(p){
       var c=p.corte+(MASSAS.rebaixo?p.reb:0), a=p.aterro*D.fator;
-      var r=ws.addRow([massaEstaca(p.x),LOTS[p.li],p.num,p.corte,p.reb,p.aterro,a,c-a,p.acc]);
+      var r=ws.addRow([massaEstaca(p.x),LOTS[p.li],pl?Math.round(p.espac):p.num,p.corte,p.reb,p.aterro,a,c-a,p.acc]);
       r.font={size:10};
       for(var i=4;i<=9;i++)r.getCell(i).numFmt='#,##0';
     });
