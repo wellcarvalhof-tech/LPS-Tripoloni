@@ -5834,7 +5834,8 @@
    * O rebaixo fica FORA do balanço por padrão: material de rebaixo costuma ser impróprio e vai
    * pra bota-fora, não pro aterro. Quem tiver rebaixo aproveitável liga a chave. */
   /* fonte: null = automático (cubação; sem cubação, lotes), 'cubacao' ou 'lotes'. */
-  var MASSAS={fator:1,rebaixo:false,corteSi:null,aterroSi:null,fonte:null};
+  /* corteSis / aterroSis: os serviços somados como corte e como aterro (mais de um vale). */
+  var MASSAS={fator:1,rebaixo:false,corteSis:null,aterroSis:null,fonte:null};
   var MASSAS_CARREGANDO=false;
   function massaNum(v){ return (v==null||v==='')?null:(Number(v)||0); }
   /** Acha o serviço cujo nome parece corte / aterro — só pra sugerir a fonte alternativa. */
@@ -5843,8 +5844,10 @@
     return null;
   }
   function massaInit(){
-    if(MASSAS.corteSi==null)MASSAS.corteSi=massaAchaServico(/corte|escava/);
-    if(MASSAS.aterroSi==null)MASSAS.aterroSi=massaAchaServico(/aterro|compact/);
+    var ok=function(si){ return si!=null&&!!SERV[si]; };
+    if(MASSAS.corteSis==null){ var c=massaAchaServico(/corte|escava/); MASSAS.corteSis=c!=null?[c]:[]; }
+    if(MASSAS.aterroSis==null){ var a=massaAchaServico(/aterro|compact/); MASSAS.aterroSis=a!=null?[a]:[]; }
+    MASSAS.corteSis=MASSAS.corteSis.filter(ok); MASSAS.aterroSis=MASSAS.aterroSis.filter(ok);
   }
   /** Os pontos do diagrama, da fonte escolhida. No automático vale a cubação; se nenhuma estaca
    *  do filtro tem volume (e as estacas não estão carregando), o balanço sai pelos lotes. */
@@ -5880,8 +5883,17 @@
       return m?(+m[1])*1000:null;
     };
     var temKm=idxs.some(function(li){ return kmDoLote(li)!=null; });
-    var sidC=(MASSAS.corteSi!=null&&SERV[MASSAS.corteSi])?SERV[MASSAS.corteSi].id:null;
-    var sidA=(MASSAS.aterroSi!=null&&SERV[MASSAS.aterroSi])?SERV[MASSAS.aterroSi].id:null;
+    var sidsC=MASSAS.corteSis.map(function(si){ return SERV[si].id; });
+    var sidsA=MASSAS.aterroSis.map(function(si){ return SERV[si].id; });
+    /* Volume da estaca somado nos serviços escolhidos; null quando nenhum deles tem valor. */
+    var somaEst=function(sids,eid,vol,qt){
+      var t=null;
+      sids.forEach(function(sid){
+        var v=vol[eid+'::'+sid], x=(v&&v.proj!=null)?v.proj:(qt[eid+'::'+sid]||null);
+        if(x!=null)t=(t||0)+(+x||0);
+      });
+      return t;
+    };
     /* Por lote, o lote precisa de uma extensão. Ordem: comprimento cadastrado, o fim das
      * estacas, a distância até o km do próximo lote, e por último 1 km (avisado na tela). */
     var kmsOrd=temKm?idxs.map(kmDoLote).filter(function(k){ return k!=null; }).sort(function(a,b){ return a-b; }):[];
@@ -5898,8 +5910,9 @@
       var compr=LOTE_COMPR[li]||(est.length?est[est.length-1].dist+espac:0);
       if(modo==='lotes'){
         var q=QTY[li]||[];
-        var lc=(MASSAS.corteSi!=null)?(+q[MASSAS.corteSi]||0):0;
-        var la=(MASSAS.aterroSi!=null)?(+q[MASSAS.aterroSi]||0):0;
+        var lc=0, la=0;
+        MASSAS.corteSis.forEach(function(si){ lc+=+q[si]||0; });
+        MASSAS.aterroSis.forEach(function(si){ la+=+q[si]||0; });
         var semC=!compr;
         if(semC){ compr=(km0!=null?proxKm(km0):0)||1000; }
         if(lc||la){
@@ -5913,8 +5926,8 @@
       var sc=0,sr=0,sa=0,nComVol=0;
       est.forEach(function(e){
         var c=massaNum(e.volCorte), r=massaNum(e.volRebaixo), a=massaNum(e.volAterro);
-        if(c==null&&sidC){ var vc=vol[e.id+'::'+sidC]; c=(vc&&vc.proj!=null)?vc.proj:(qt[e.id+'::'+sidC]||null); }
-        if(a==null&&sidA){ var va=vol[e.id+'::'+sidA]; a=(va&&va.proj!=null)?va.proj:(qt[e.id+'::'+sidA]||null); }
+        if(c==null&&sidsC.length)c=somaEst(sidsC,e.id,vol,qt);
+        if(a==null&&sidsA.length)a=somaEst(sidsA,e.id,vol,qt);
         c=c||0; r=r||0; a=a||0;
         if(!c&&!r&&!a)return;                  // estaca sem volume não entra: não é zero, é vazio
         pts.push({x:x0+e.dist,li:li,num:e.numero,corte:c,reb:r,aterro:a,espac:espac});
@@ -6038,8 +6051,8 @@
     var ymin=0,ymax=0; D.curva.forEach(function(c){ ymin=Math.min(ymin,c.y); ymax=Math.max(ymax,c.y); });
     if(ymax===ymin){ ymax=1; ymin=-1; }
     var yB0=pt+hA+gap, yB=function(v){ return yB0+hB-hB*(v-ymin)/(ymax-ymin); };
-    var corC=(MASSAS.corteSi!=null&&SERV[MASSAS.corteSi])?svcColor(SERV[MASSAS.corteSi]):cssHex('--c1');
-    var corA=(MASSAS.aterroSi!=null&&SERV[MASSAS.aterroSi])?svcColor(SERV[MASSAS.aterroSi]):cssHex('--c2');
+    var corC=(MASSAS.corteSis.length===1)?svcColor(SERV[MASSAS.corteSis[0]]):cssHex('--c1');
+    var corA=(MASSAS.aterroSis.length===1)?svcColor(SERV[MASSAS.aterroSis[0]]):cssHex('--c2');
     var s='';
     // divisas de lote
     D.lotes.forEach(function(L,i){
@@ -6479,10 +6492,11 @@
     var max=1; R.celulas.forEach(function(c){ max=Math.max(max,c.corte+(MASSAS.rebaixo?c.reb:0),c.aterro); });
     var yUp=function(v){ return yMid-half*v/max; }, yDn=function(v){ return yMid+half*v/max; };
     /* a fração executada de cada lote, para corte e para aterro */
-    var siC=MASSAS.corteSi, siA=MASSAS.aterroSi;
-    var frDe=function(si,li){
-      if(si==null||!SERV[si])return 0;
-      var f=retiFracao({sis:[si]},li,A,w);
+    massaInit();
+    var siC=MASSAS.corteSis, siA=MASSAS.aterroSis;
+    var frDe=function(sis,li){
+      if(!sis||!sis.length)return 0;
+      var f=retiFracao({sis:sis},li,A,w);
       return f?f.real:0;
     };
     var corte=cssHex('--c1')||'#b06a3b', aterro=cssHex('--c2')||'#3a51a3';
@@ -6702,6 +6716,21 @@
     if(bp)bp.addEventListener('click',function(){ if(RETI.play)retiPlayPara(); else retiPlayVai(); });
   }
   VIEWS['cr-reti']=function(){ retiDraw._sujo=true; retiPlayPara(); return retiHTML(); };
+  /** Lista de serviços com caixa de marcar, para somar mais de um como corte ou como aterro. */
+  function msMultiHTML(id,sel){
+    var nomes=sel.map(function(si){ return SERV[si].n; });
+    var rot=nomes.length?(nomes[0]+(nomes.length>1?(' + '+(nomes.length-1)):'')):'— nenhum —';
+    return '<details class="msMulti" id="'+id+'" style="position:relative">'+
+      '<summary class="inp" style="width:220px;cursor:pointer;list-style:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:flex;justify-content:space-between;gap:6px" title="'+escAttr(nomes.join(', ')||'nenhum')+'">'+
+        '<span style="overflow:hidden;text-overflow:ellipsis">'+escAttr(rot)+'</span><span>▾</span></summary>'+
+      '<div style="position:absolute;z-index:40;top:calc(100% + 2px);left:0;min-width:280px;max-height:320px;overflow:auto;background:var(--surface);border:1px solid var(--line);border-radius:6px;padding:6px 10px;box-shadow:var(--shadow)">'+
+        '<div class="note" style="margin:2px 0 4px">Marque um ou mais — as quantidades são somadas.</div>'+
+        SERV.map(function(sv,i){
+          return '<label style="display:flex;gap:7px;align-items:center;font-size:12.5px;padding:3px 0;cursor:pointer">'+
+            '<input type="checkbox" data-msmulti="'+id+'" value="'+i+'"'+(sel.indexOf(i)>=0?' checked':'')+'>'+escAttr(sv.n)+'</label>';
+        }).join('')+
+      '</div></details>';
+  }
   function massasHTML(){
     massaInit();
     var ids=(window._LOTIDS||[]), carregados=ids.filter(function(id){ return !!ESTACAS[id]; }).length;
@@ -6723,10 +6752,10 @@
         '<input class="inp" id="msFator" type="number" min="0.1" max="3" step="0.01" value="'+MASSAS.fator+'" style="width:110px"></div>'+
       '<label style="display:flex;align-items:center;gap:7px;font-size:12.5px;cursor:pointer;padding-bottom:8px">'+
         '<input type="checkbox" id="msReb"'+(MASSAS.rebaixo?' checked':'')+'>Rebaixo entra no balanço</label>'+
-      '<div class="field" style="margin:0"><label>Serviço de corte'+(porLotes?'':' (fonte alternativa)')+'</label>'+
-        '<select class="inp" id="msCorte" style="width:220px">'+svcOpts(MASSAS.corteSi)+'</select></div>'+
-      '<div class="field" style="margin:0"><label>Serviço de aterro'+(porLotes?'':' (fonte alternativa)')+'</label>'+
-        '<select class="inp" id="msAterro" style="width:220px">'+svcOpts(MASSAS.aterroSi)+'</select></div>'+
+      '<div class="field" style="margin:0"><label>Serviços de corte'+(porLotes?'':' (fonte alternativa)')+'</label>'+
+        msMultiHTML('msCorte',MASSAS.corteSis)+'</div>'+
+      '<div class="field" style="margin:0"><label>Serviços de aterro'+(porLotes?'':' (fonte alternativa)')+'</label>'+
+        msMultiHTML('msAterro',MASSAS.aterroSis)+'</div>'+
       '<div class="field" style="margin:0"><label>Trecho</label>'+
         '<select class="inp" id="msTrecho" style="width:200px">'+msTrechoOpts()+'</select></div>'+
       (MASSAS.de!=null||MASSAS.ate!=null
@@ -6857,10 +6886,23 @@
     if(f)f.addEventListener('change',function(){ MASSAS.fator=Math.max(0.1,Math.min(3,+f.value||1)); massasRedesenha(); });
     var r=document.getElementById('msReb');
     if(r)r.addEventListener('change',function(){ MASSAS.rebaixo=r.checked; massasRedesenha(); });
-    var c1=document.getElementById('msCorte');
-    if(c1)c1.addEventListener('change',function(){ MASSAS.corteSi=c1.value===''?null:+c1.value; massasRedesenha(); });
-    var a1=document.getElementById('msAterro');
-    if(a1)a1.addEventListener('change',function(){ MASSAS.aterroSi=a1.value===''?null:+a1.value; massasRedesenha(); });
+    /* Marcar redesenha na hora e deixa a lista aberta, para marcar o próximo; fecha clicando
+     * fora dela. */
+    document.querySelectorAll('[data-msmulti]').forEach(function(cb){
+      cb.addEventListener('change',function(){
+        var id=cb.getAttribute('data-msmulti'), k=(id==='msCorte')?'corteSis':'aterroSis';
+        var sel=[]; document.querySelectorAll('[data-msmulti="'+id+'"]').forEach(function(x){ if(x.checked)sel.push(+x.value); });
+        MASSAS[k]=sel;
+        massasRedesenha();
+        var d=document.getElementById(id); if(d)d.open=true;
+      });
+    });
+    if(!massasWire._fora){
+      massasWire._fora=true;
+      document.addEventListener('click',function(ev){
+        document.querySelectorAll('details.msMulti[open]').forEach(function(d){ if(!d.contains(ev.target))d.open=false; });
+      });
+    }
     var b=document.getElementById('msCarrega');
     if(b)b.addEventListener('click',function(){
       MASSAS_CARREGANDO=true; massasRedesenha();
