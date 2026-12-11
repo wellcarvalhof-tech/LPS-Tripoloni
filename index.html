@@ -848,7 +848,7 @@
       <div class="top-right">
         <button class="btn primary" id="topSaveBtn" style="display:none" title="Salvar todas as alterações pendentes nesta obra">💾 Salvar alterações</button>
         <button class="icon-btn" id="topReloadBtn" title="Recarregar os dados desta obra do servidor" aria-label="atualizar" style="display:none">⟳</button>
-        <button class="icon-btn" id="topBackupBtn" title="Backup de segurança: baixar um arquivo com todos os dados da obra, ou um dos backups automáticos (03h, 09h, 15h e 21h)" aria-label="backup" style="display:none;width:auto;padding:0 10px;gap:6px">🛡 Backup</button>
+        <button class="icon-btn" id="topBackupBtn" title="Backup de segurança: baixar para o seu computador o backup da obra (.json) e a planilha do pacote da obra (.xlsx), ou um dos backups automáticos (1 por dia, às 03h)" aria-label="backup" style="display:none;width:auto;padding:0 10px;gap:6px">🛡 Backup</button>
         <button class="icon-btn" id="presBtn" title="Quem está no app agora" style="display:none;width:auto;padding:0 10px;gap:6px">👥 <b id="presCount">0</b></button>
         <span class="pill warn" id="roleBadge" style="display:none;align-items:center"></span>
         <div class="obra-sel" id="lotViewBtn" title="Filtrar quais lotes aparecem na matriz, no histograma e nas curvas (o cronograma continua calculado com todos)" style="display:none"><span class="k">Lotes</span><b id="lotViewName">Todos</b><span style="opacity:.5">▾</span></div>
@@ -2255,10 +2255,13 @@
     b.style.display=(selectedObra&&hasAnyDirty())?'inline-flex':'none';
   }
   /* ---------- Backup de segurança (migração 53) ----------
-   * O banco gera sozinho, às 03h, 09h, 15h e 21h, um retrato de cada obra (a linha da obra e
-   * todas as tabelas dela) na tabela `backups` — só quando a obra mudou. O botão da faixa
-   * superior baixa um arquivo .json com o retrato de agora (e o grava no banco como "manual")
-   * ou um dos guardados. Restaurar: sql/RESTAURAR_cenario_ou_obra.sql. */
+   * O banco gera sozinho UM backup por dia, às 03h, de cada obra (a linha da obra e todas as
+   * tabelas dela) na tabela `backups` — só quando a obra mudou (sql/55 e 56). É o único que
+   * fica no banco. O botão da faixa superior baixa para o computador de quem clica o retrato
+   * de agora (.json, restaurável com sql/RESTAURAR_cenario_ou_obra.sql) e a planilha do pacote
+   * completo da obra (.xlsx, importável em Cadastro → Obra) — os dois ficam com o usuário, não
+   * no banco (desde a v347; antes o botão gravava uma cópia "manual" no banco) —, ou um dos
+   * backups automáticos guardados. */
   function bkpNomeArq(nome,quando){
     var d=quando?new Date(quando):new Date(), p=function(n){ return String(n).padStart(2,'0'); };
     var q=d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate())+'_'+p(d.getHours())+'h'+p(d.getMinutes());
@@ -2291,11 +2294,13 @@
     var back=document.createElement('div'); back.className='segmenu-backdrop';
     back.innerHTML='<div class="segmenu-panel card" style="max-width:640px;width:100%">'+
       '<div class="eyebrow" style="margin-bottom:4px">Backup de segurança</div>'+
-      '<div class="note" style="margin:0 0 10px">O banco guarda sozinho um backup de todas as obras às <b>03h, 09h, 15h e 21h</b> (só quando a obra mudou). '+
-        'Aqui você baixa um arquivo com tudo da obra — cronograma, cenários, quantidades, recursos, apontamentos, produção, apoio — para guardar onde quiser.</div>'+
+      '<div class="note" style="margin:0 0 10px">O banco guarda sozinho <b>um backup automático por dia, às 03h</b>, de cada obra que mudou, por 7 dias. '+
+        'O botão abaixo baixa para o <b>seu computador</b> dois arquivos, que <b>não ficam no banco</b> — guarde no OneDrive ou na pasta da obra:'+
+        '<br>• <b>Backup completo (.json)</b>: tudo da obra — cronograma, cenários, quantidades, recursos, apontamentos, produção, apoio. É o que restaura a obra.'+
+        '<br>• <b>Pacote completo da obra (.xlsx)</b>: a planilha de Cadastro → Obra → Pacote — dados, calendário, funções, equipamentos, serviços, lotes e quantidades, Tempo-Caminho, equipes e apoio. Abre no Excel e importa de volta.</div>'+
       '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">'+
-        (ob?'<button class="btn primary" id="bkpObra">⬇ Baixar backup de "'+escAttr(ob.nome)+'" agora</button>':'')+
-        (todas.length>1?'<button class="btn" id="bkpTodas">⬇ Todas as minhas obras ('+todas.length+')</button>':'')+
+        (ob?'<button class="btn primary" id="bkpObra">⬇ Baixar backup + planilha de "'+escAttr(ob.nome)+'"</button>':'')+
+        (todas.length>1?'<button class="btn" id="bkpTodas" title="Um arquivo .json com todas as obras (sem as planilhas: a planilha sai da obra aberta)">⬇ Backup de todas as minhas obras ('+todas.length+', só .json)</button>':'')+
       '</div>'+
       '<div id="bkpMsg" class="note" style="margin:0 0 8px"></div>'+
       (ob?('<div style="font-size:12.5px;font-weight:600;margin:4px 0">Backups guardados no banco — '+escAttr(ob.nome)+'</div>'+
@@ -2319,7 +2324,7 @@
             return '<tr><td><button class="btn" data-bkpbaixa="'+b.id+'" data-bkpem="'+escAttr(b.em)+'" style="padding:2px 9px;font-size:11.5px">⬇ baixar</button></td>'+
               '<td style="white-space:nowrap">'+escAttr(bkpQuando(b.em))+'</td><td>'+(b.tipo==='auto'?'automático':'manual')+'</td>'+
               '<td class="r mono">'+bkpTam(b.tamanho)+'</td><td>'+escAttr(b.email||'—')+'</td></tr>';
-          }).join('')+'</tbody></table>'):'<div class="note" style="padding:8px">Nenhum backup guardado ainda — o primeiro automático sai no próximo horário (03h, 09h, 15h ou 21h).</div>';
+          }).join('')+'</tbody></table>'):'<div class="note" style="padding:8px">Nenhum backup guardado ainda — o primeiro automático sai às 03h.</div>';
         el.querySelectorAll('[data-bkpbaixa]').forEach(function(b){ b.addEventListener('click',async function(){
           trava(true); msg('Baixando o backup de '+escAttr(bkpQuando(b.getAttribute('data-bkpem')))+'…');
           try{
@@ -2335,13 +2340,26 @@
     var bo=back.querySelector('#bkpObra');
     if(bo)bo.addEventListener('click',async function(){
       trava(true); msg('Gerando o backup de "'+escAttr(ob.nome)+'"…');
+      var t=0, okJ=false, okP=false, erroP='', erroJ='';
       try{
         await sbRequireSession();
         var d=await bkpExporta(ob.id);
-        var t=bkpBaixa(d,bkpNomeArq(ob.nome));
-        msg('Backup gerado e baixado ('+bkpTam(t)+'). Também ficou guardado no banco.');
-        lista();
-      }catch(e){ msg(escAttr(bkpErro(e)),true); }
+        t=bkpBaixa(d,bkpNomeArq(ob.nome)); okJ=true;
+      }catch(e){ erroJ=bkpErro(e); msg(escAttr(erroJ),true); }
+      /* A planilha sai da obra carregada na tela (é a mesma do Cadastro → Obra → Pacote). Com
+       * um cenário aberto no editor ela sairia do cenário: o aviso diz isso. */
+      try{
+        if(!selectedObra||selectedObra.id!==ob.id)throw new Error('abra a obra para gerar a planilha');
+        msg((okJ?'Backup baixado. ':'')+'Gerando a planilha do pacote…');
+        await new Promise(function(r){ setTimeout(r,350); }); // dois downloads colados: o navegador às vezes engole o segundo
+        pacExportar(false); okP=true;
+      }catch(e2){ erroP=(e2&&e2.message)||String(e2); }
+      if(okJ||okP)msg('Baixado'+(okJ?(': backup completo (.json, '+bkpTam(t)+')'):'')+(okJ&&okP?' e ':(okP?': ':''))+(okP?'planilha do pacote da obra (.xlsx)':'')+'.'+
+        (okP&&ACTIVE_CENARIO?(' <b>Atenção:</b> a planilha saiu do cenário aberto no editor ("'+escAttr(ACTIVE_CENARIO.nome)+'").'):'')+
+        (okP&&typeof hasAnyDirty==='function'&&hasAnyDirty()?' A planilha inclui alterações desta tela ainda não salvas.':'')+
+        (erroJ?(' O backup .json não saiu: '+escAttr(erroJ)):'')+
+        (erroP?(' A planilha não saiu: '+escAttr(erroP)+'.'):'')+
+        ' Os arquivos ficam no seu computador, não no banco — guarde no OneDrive ou na pasta da obra.',!(okJ&&okP));
       trava(false);
     });
     var bt=back.querySelector('#bkpTodas');
