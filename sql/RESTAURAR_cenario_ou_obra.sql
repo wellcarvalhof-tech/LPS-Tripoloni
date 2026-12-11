@@ -2,8 +2,10 @@
 -- Restaurar um cenário (ou o cronograma da obra) para um estado anterior.
 --
 -- Duas fontes:
---   A) a AUDITORIA (migração 23) — o antes/depois de CADA gravação, com hora e quem gravou;
---   B) os BACKUPS (migração 53) — o retrato da obra inteira de 6 em 6 horas.
+--   A) a AUDITORIA (migração 23) — o antes/depois de CADA gravação, com hora e quem gravou.
+--      Desde a sql/57 o antes/depois fica só 48 HORAS (depois, só quem e quando);
+--   B) os BACKUPS (migração 53/55/56) — o retrato da obra inteira 1 vez por dia, às 03h, por 7 dias.
+--      Para mais longe que isso: o arquivo .json baixado pelo botão 🛡 Backup.
 --
 -- Use quando o "↺ voltar ao estado anterior" do Histórico de alterações não der certo.
 -- Rode no SQL Editor do Supabase, UM PASSO POR VEZ. Os passos 1 e 2 só consultam.
