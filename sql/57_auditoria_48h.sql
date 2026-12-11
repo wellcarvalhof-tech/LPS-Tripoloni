@@ -1,3 +1,6 @@
+-- !!! NÃO RODE ESTE. Use a sql/58_auditoria_limpa_em_lotes.sql: a limpeza de uma vez daqui
+-- !!! estoura o tempo do SQL Editor ("Unable to reach the server"). A 58 faz o mesmo em lotes.
+--
 -- 57 — Auditoria enxuta: conteúdo por 48h, quem/quando por 1 ano
 --
 -- Decisão (11/12/2026): o banco passou do limite do plano Free e o grosso é a auditoria, que
