@@ -39007,7 +39007,11 @@
    * o que o desenvolvedor liberou em Acessos → Painel gerencial (painel_config, igual para
    * todos), abrindo com a visão que ele salvou (aba, modo, filtros, anos, cenário e lotes).
    * O desenvolvedor vê o mesmo com "Ver como a diretoria" (GER.simula). */
-  var PAINEL={ok:false,cfg:{},cfgSim:null,semTabela:false,lido:false};
+  /* abas: as abas desta pessoa (painel_acessos.abas, sql/59); null = as da configuração geral.
+   * abasSim: as da pessoa que o desenvolvedor está simulando em "Ver como". */
+  var PAINEL={ok:false,cfg:{},cfgSim:null,semTabela:false,lido:false,abas:null,abasSim:null,simNome:''};
+  var PAINEL_ABAS=[['ind','Indicadores'],['curva','Curva S'],['hist','Histograma'],['tc','Tempo-Caminho'],['prod','Produção'],
+    ['psem','Produtividade'],['fifi','Físico-Financeiro'],['orc','Previsão de Faturamento e Margem Operacional']];
   var PAINEL_OPC=[
     ['Abas',[['aba.ind','Indicadores',1],['aba.curva','Curva S',1],['aba.hist','Histograma',1],['aba.tc','Tempo-Caminho',1],
              ['aba.prod','Produção',1],['aba.psem','Produtividade',1],['aba.fifi','Físico-Financeiro',1],
@@ -39027,7 +39031,7 @@
   var PAINEL_OPC_DEF={}; PAINEL_OPC.forEach(function(g){ g[1].forEach(function(o){ PAINEL_OPC_DEF[o[0]]=!!o[2]; }); });
   /** Lê a configuração do painel e se o usuário tem o painel liberado. Sem a migração 49, fica tudo como antes. */
   async function painelCarrega(){
-    PAINEL.ok=false; PAINEL.lido=true;
+    PAINEL.ok=false; PAINEL.lido=true; PAINEL.abas=null;
     if(!SB)return;
     try{
       var r=await SB.from('painel_config').select('config').eq('id',1).maybeSingle();
@@ -39037,8 +39041,11 @@
       if(IS_APP_ADMIN)return;
       var se=await SB.auth.getSession(), u=se&&se.data&&se.data.session&&se.data.session.user;
       var em=String((u&&u.email)||'').trim().toLowerCase(); if(!em)return;
-      var a=await SB.from('painel_acessos').select('email,ativo').eq('email',em).maybeSingle();
+      var a=await SB.from('painel_acessos').select('email,ativo,abas').eq('email',em).maybeSingle();
+      // sem a sql/59 a coluna não existe: lê sem ela (todos com as abas gerais)
+      if(a&&a.error&&/abas/i.test(String(a.error.message||'')))a=await SB.from('painel_acessos').select('email,ativo').eq('email',em).maybeSingle();
       PAINEL.ok=!!(a&&!a.error&&a.data&&a.data.ativo);
+      PAINEL.abas=(PAINEL.ok&&Array.isArray(a.data.abas)&&a.data.abas.length)?a.data.abas:null;
     }catch(e){
       PAINEL.semTabela=/painel_|relation|does not exist|schema cache/i.test(String((e&&e.message)||e));
       PAINEL.cfg={};
@@ -39050,6 +39057,10 @@
   /** A opção está liberada? Fora do modo diretoria, tudo está. */
   function gerOpc(k){
     if(!gerDir())return true;
+    if(k.indexOf('aba.')===0){
+      var pa=GER.simula?PAINEL.abasSim:PAINEL.abas;   // abas escolhidas para a pessoa mandam
+      if(Array.isArray(pa))return pa.indexOf(k.slice(4))>=0;
+    }
     var o=gerCfg().opc||{};
     return o[k]!=null?!!o[k]:!!PAINEL_OPC_DEF[k];
   }
@@ -39107,13 +39118,14 @@
     gerCenGrava(); gerLotGrava(); gerHimpGrava(); ginvCfgGrava();
   }
   /** Abre o painel como a diretoria vai ver, com a configuração `cfg` (o rascunho da tela de acessos). */
-  function painelSimEntra(cfg){
+  function painelSimEntra(cfg,abas,nome){
+    PAINEL.abasSim=Array.isArray(abas)&&abas.length?abas.slice():null; PAINEL.simNome=nome||'';
     GER.simSalvo=painelEscCaptura(); PAINEL.cfgSim=gerClone(cfg); GER.simula=true; GER.sel=null;
     acAdmFechar(); gerAbrir();
   }
   function painelSimSai(render){
     if(!GER.simula)return;
-    GER.simula=false; PAINEL.cfgSim=null; GER.sel=null;
+    GER.simula=false; PAINEL.cfgSim=null; PAINEL.abasSim=null; PAINEL.simNome=''; GER.sel=null;
     painelEscAplica(GER.simSalvo); painelEscGrava(); GER.simSalvo=null;
     if(render){ gerRender(); gerCarrega(false); }
   }
@@ -40071,7 +40083,7 @@
       if(abas.length&&!abas.some(function(a){ return a[0]===GER.aba; }))GER.aba=abas[0][0];
     }
     var topo=(GER.simula?('<div class="banner" style="margin-bottom:12px;border-color:var(--accent)"><div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;font-size:12.5px">'+
-        '<b>Você está vendo o painel como a diretoria vê.</b><span class="note" style="margin:0">Mudanças feitas aqui não ficam salvas para ela; a visão inicial dela é a gravada em Acessos.</span>'+
+        '<b>Você está vendo o painel como '+(PAINEL.simNome?escAttr(PAINEL.simNome):'a diretoria')+' vê.</b><span class="note" style="margin:0">Mudanças feitas aqui não ficam salvas para ela; a visão inicial dela é a gravada em Acessos.</span>'+
         '<button class="btn" data-gersimsai="1" style="margin-left:auto">Sair da visão da diretoria</button></div></div>'):'')+
       '<div style="display:flex;align-items:flex-end;gap:12px;flex-wrap:wrap">'+
         '<div><h2 style="margin:0">Painel gerencial</h2><div class="note" style="margin:2px 0 0">'+(dir?'Todas as obras numa tela — os mesmos números das telas de cada obra. Só leitura.':'Todas as obras numa tela — os mesmos números das telas de cada obra. Só leitura; só o desenvolvedor e quem você liberar em Acessos veem.')+'</div></div>'+
@@ -43654,7 +43666,12 @@
     try{ ACADM.myUid=await sbMyUserId(); }catch(e){}
     try{
       await sbRequireSession();
-      var a=await SB.from('painel_acessos').select('email,nome,ativo,criado_em').order('criado_em',{ascending:true});
+      var a=await SB.from('painel_acessos').select('email,nome,ativo,criado_em,abas').order('criado_em',{ascending:true});
+      ACADM.semAbas=false;
+      if(a.error&&/abas/i.test(String(a.error.message||''))){
+        ACADM.semAbas=true;
+        a=await SB.from('painel_acessos').select('email,nome,ativo,criado_em').order('criado_em',{ascending:true});
+      }
       if(a.error)throw a.error;
       ACADM.acessos=a.data||[];
       var c=await SB.from('painel_config').select('config').eq('id',1).maybeSingle();
@@ -43705,6 +43722,37 @@
     el.innerHTML=topo+corpo;
     acAdmLiga(el);
   }
+  /** Abas de uma pessoa do painel: "Padrão" segue a configuração geral (abaixo, em Abas);
+   *  desmarcando, escolhe-se aba por aba só para ela (painel_acessos.abas, sql/59). */
+  function acpAbasHTML(a,R){
+    if(ACADM.semAbas)return '<span class="note" title="Rode a migração sql/59_painel_abas_por_usuario.sql no Supabase">rode a sql/59</span>';
+    var gerais=PAINEL_ABAS.filter(function(x){ return R.opc['aba.'+x[0]]; }).map(function(x){ return x[0]; });
+    var pad=!(Array.isArray(a.abas)&&a.abas.length), lista=pad?gerais:a.abas;
+    var nomes=PAINEL_ABAS.filter(function(x){ return lista.indexOf(x[0])>=0; }).map(function(x){ return x[1]; });
+    var rot=pad?('Padrão ('+gerais.length+' de '+PAINEL_ABAS.length+')'):(lista.length+' de '+PAINEL_ABAS.length+' — só desta pessoa');
+    var em=escAttr(a.email);
+    return '<details class="acpAbas" data-acpabasdet="'+em+'" style="position:relative"'+(ACADM.abasAberto===a.email?' open':'')+'>'+
+      '<summary style="cursor:pointer;font-size:12.5px;'+(pad?'':'font-weight:600;color:var(--accent)')+'" title="'+escAttr(nomes.join(', '))+'">'+escAttr(rot)+' ▾</summary>'+
+      '<div style="position:absolute;z-index:40;top:calc(100% + 2px);left:0;min-width:320px;background:var(--surface);border:1px solid var(--line);border-radius:6px;padding:8px 10px;box-shadow:var(--shadow)">'+
+        '<label style="display:flex;gap:7px;align-items:center;font-size:12.5px;cursor:pointer;margin-bottom:6px;padding-bottom:6px;border-bottom:1px solid var(--line)">'+
+          '<input type="checkbox" data-acpabaspad="'+em+'"'+(pad?' checked':'')+'><b>Padrão</b>&nbsp;<span class="note" style="margin:0">— as abas marcadas para todos, abaixo</span></label>'+
+        PAINEL_ABAS.map(function(x){
+          return '<label style="display:flex;gap:7px;align-items:center;font-size:12.5px;padding:3px 0;cursor:pointer'+(pad?';opacity:.55':'')+'">'+
+            '<input type="checkbox" data-acpaba="'+em+'" value="'+x[0]+'"'+(lista.indexOf(x[0])>=0?' checked':'')+(pad?' disabled':'')+'>'+escAttr(x[1])+'</label>';
+        }).join('')+
+      '</div></details>';
+  }
+  /** Grava as abas de uma pessoa (null = padrão) e redesenha deixando a lista aberta. */
+  async function acpAbasGrava(em,abas){
+    try{
+      await sbRequireSession();
+      var r=await SB.from('painel_acessos').update({abas:abas}).eq('email',em);
+      if(r.error)throw r.error;
+      ACADM.acessos.forEach(function(x){ if(x.email===em)x.abas=abas; });
+      toast(abas?('Abas de '+em+' gravadas.'):('Abas de '+em+': padrão.'));
+    }catch(e){ alert('Falha ao gravar as abas: '+((e&&e.message)||e)); }
+    ACADM.abasAberto=em; acAdmRender();
+  }
   function acAdmPainelHTML(){
     if(ACADM.erro==='semTabela')return '<div class="banner" style="border-color:var(--warn)"><div style="font-size:12.5px">Falta rodar a migração <b>sql/49_painel_gerencial_diretoria.sql</b> no SQL Editor do Supabase. Depois clique em Recarregar.</div></div>';
     if(ACADM.erro)return '<div class="banner" style="border-color:var(--crit)"><div style="font-size:12.5px">Não deu para ler os acessos do painel: '+escAttr(ACADM.erro)+'</div></div>';
@@ -43712,10 +43760,12 @@
     var linhas=ACADM.acessos.map(function(a){
       return '<tr><td>'+escAttr(a.nome||'')+'</td><td>'+escAttr(a.email)+'</td>'+
         '<td><label style="display:inline-flex;gap:6px;align-items:center;cursor:pointer"><input type="checkbox" data-acpativo="'+escAttr(a.email)+'"'+(a.ativo?' checked':'')+'> '+(a.ativo?'liberado':'<span style="color:var(--muted)">suspenso</span>')+'</label></td>'+
-        '<td style="white-space:nowrap"><button class="iconbtn" data-acpdel="'+escAttr(a.email)+'" title="Tirar o acesso ao painel">✕</button></td></tr>';
+        '<td>'+acpAbasHTML(a,R)+'</td>'+
+        '<td style="white-space:nowrap"><button class="iconbtn" data-acpverp="'+escAttr(a.email)+'" title="Abrir o painel como esta pessoa vê (com as opções desta tela, antes de salvar)">👁</button> '+
+          '<button class="iconbtn" data-acpdel="'+escAttr(a.email)+'" title="Tirar o acesso ao painel">✕</button></td></tr>';
     }).join('');
     var quem='<div class="card" style="margin-bottom:12px"><div class="eyebrow" style="margin-bottom:8px">Quem acessa o painel gerencial</div>'+
-      (linhas?('<div class="tbl-wrap"><table class="edtbl" style="min-width:0;font-size:12.5px"><thead><tr><th>Nome</th><th>E-mail</th><th>Acesso</th><th></th></tr></thead><tbody>'+linhas+'</tbody></table></div>')
+      (linhas?('<div class="tbl-wrap"><table class="edtbl" style="min-width:0;font-size:12.5px"><thead><tr><th>Nome</th><th>E-mail</th><th>Acesso</th><th>Abas que vê</th><th></th></tr></thead><tbody>'+linhas+'</tbody></table></div>')
         :'<div class="note">Ninguém além de você ainda.</div>')+
       '<div style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;margin-top:10px">'+
         '<div class="field" style="margin:0;min-width:200px"><label>Nome</label><input class="inp" id="acpNome" placeholder="Ex.: Diretoria técnica"></div>'+
@@ -43736,7 +43786,7 @@
         return '<label style="display:flex;gap:6px;align-items:flex-start;cursor:pointer;font-size:12.5px;margin:0 0 5px"><input type="checkbox" data-acpopc="'+o[0]+'"'+(R.opc[o[0]]?' checked':'')+' style="margin-top:2px"> '+escAttr(o[1])+'</label>';
       }).join('')+'</div>';
     }).join('');
-    var cOpc='<div class="card" style="margin-bottom:12px"><div class="eyebrow" style="margin-bottom:8px">O que aparece no painel (igual para todos)</div>'+
+    var cOpc='<div class="card" style="margin-bottom:12px"><div class="eyebrow" style="margin-bottom:8px">O que aparece no painel (igual para todos — as abas podem ser escolhidas por pessoa, na lista acima)</div>'+
       '<div style="display:flex;gap:18px;flex-wrap:wrap">'+grupos+'</div>'+
       '<div class="note" style="margin-top:6px">Filtro desligado = a pessoa vê o painel com o filtro como você deixou (abaixo), sem poder mudar. As Sugestões, o pré-cadastro, o histograma externo e o quadro do inventário nunca aparecem para ela.</div></div>';
     var abaNome={ind:'Indicadores',curva:'Curva S',hist:'Histograma',tc:'Tempo-Caminho',prod:'Produção',psem:'Produtividade',fifi:'Físico-Financeiro',orc:'Previsão de Faturamento e Margem Operacional',sug:'Sugestões'};
@@ -44019,6 +44069,40 @@
     });
     var ver=el.querySelector('#acpVer');
     if(ver)ver.addEventListener('click',function(){ var cfg=acAdmRascDe(R); cfg.esc=painelEscCaptura(); cfg.ini=gerIniDe(R.ini); painelSimEntra(cfg); });
+    // painel: abas por pessoa (grava na hora)
+    el.querySelectorAll('[data-acpverp]').forEach(function(b){
+      b.addEventListener('click',function(){
+        var em=b.getAttribute('data-acpverp'), x=ACADM.acessos.filter(function(a){ return a.email===em; })[0]||{};
+        var cfg=acAdmRascDe(R); cfg.esc=painelEscCaptura(); cfg.ini=gerIniDe(R.ini);
+        painelSimEntra(cfg,x.abas,x.nome||em);
+      });
+    });
+    el.querySelectorAll('[data-acpabaspad]').forEach(function(cb){
+      cb.addEventListener('change',function(){
+        var em=cb.getAttribute('data-acpabaspad');
+        if(cb.checked){ acpAbasGrava(em,null); return; }
+        // sai do padrão começando pelas abas gerais de agora; depois desmarca o que não quer
+        var ger=PAINEL_ABAS.filter(function(x){ return R.opc['aba.'+x[0]]; }).map(function(x){ return x[0]; });
+        acpAbasGrava(em,ger.length?ger:PAINEL_ABAS.map(function(x){ return x[0]; }));
+      });
+    });
+    el.querySelectorAll('[data-acpaba]').forEach(function(cb){
+      cb.addEventListener('change',function(){
+        var em=cb.getAttribute('data-acpaba'), sel=[];
+        el.querySelectorAll('[data-acpaba]').forEach(function(x){ if(x.getAttribute('data-acpaba')===em&&x.checked)sel.push(x.value); });
+        if(!sel.length){ cb.checked=true; alert('Deixe pelo menos uma aba marcada. Para tirar o painel da pessoa, use o ✕ ou desmarque "liberado".'); return; }
+        acpAbasGrava(em,sel);
+      });
+    });
+    el.querySelectorAll('details.acpAbas').forEach(function(d){
+      d.addEventListener('toggle',function(){ if(!d.open&&ACADM.abasAberto===d.getAttribute('data-acpabasdet'))ACADM.abasAberto=null; });
+    });
+    if(!acAdmLiga._fora){
+      acAdmLiga._fora=true;
+      document.addEventListener('click',function(ev){
+        document.querySelectorAll('details.acpAbas[open]').forEach(function(d){ if(!d.contains(ev.target))d.open=false; });
+      });
+    }
     // obras: perfil e remoção
     el.querySelectorAll('[data-acmpapel]').forEach(function(s2){
       s2.addEventListener('change',async function(){
