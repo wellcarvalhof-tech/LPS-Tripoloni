@@ -2970,7 +2970,7 @@
   VIEWS.torre=function(){
     window._torreTab=window._torreTab||'painel';
     var tabs=[['painel','Painel'],['curva','Curva S'],['prod','Indicadores de produção'],['report','Report']].map(function(t){return '<button class="subtab'+(window._torreTab===t[0]?' active':'')+'" data-torretab="'+t[0]+'">'+t[1]+'</button>';}).join('');
-    return head('Resumo do planejamento','Curva S e indicadores de produção da obra.', '<button class="btn" id="torreExecRep" style="padding:7px 11px">📄 Relatório de planejamento executivo</button>'+impBtn())+
+    return head('Resumo do planejamento','Curva S e indicadores de produção da obra.', torreCenSelHTML()+'<button class="btn" id="torreExecRep" style="padding:7px 11px">📄 Relatório de planejamento executivo</button>'+impBtn())+
     '<div id="torreKpis">'+torreKpisHTML()+'</div>'+
     '<div class="subtabs" id="torreTabs" style="margin-bottom:14px">'+tabs+'</div>'+
     '<div id="torreContent"></div>';
@@ -12652,13 +12652,21 @@
     var ex=curveSeries(d.executivo,sel), lb=d.cliente?curveSeries(d.cliente,sel):null, re=curveSeries(d.real,sel);
     if(!ex)return null;
     var reC=re?re.map(function(v,i){ return i<=d.wRef?v:null; }):null;
+    /* Serviço: as barras são QUANTIDADE (m³, m², t…) — o previsto é o que o tempo-caminho
+     * desenha na semana e o realizado é o apontado. A curva geral mistura unidades, então lá
+     * as barras continuam em % de avanço. */
+    var qtd=(typeof sel==='number')&&!!(d.qExec&&d.qReal);
+    var q=function(arr,w){ return (arr&&arr[w])?(+arr[w][sel]||0):0; };
     var sem=d.janela.map(function(w){
+      if(qtd)return {w:w,lab:rotSem(mondayOf(w)),prev:q(d.qExec,w),lb:(lb&&d.qLB)?q(d.qLB,w):null,real:q(d.qReal,w)};
       return {w:w,lab:rotSem(mondayOf(w)),prev:weeklyDelta(ex,w)||0,
               lb:lb?(weeklyDelta(lb,w)||0):null,real:re?(weeklyDelta(re,w)||0):0};
     });
     var at=function(a){ return (a&&a[d.wRef]!=null)?a[d.wRef]:null; };
     var sp=0, sr=0; sem.forEach(function(s){ sp+=s.prev; sr+=s.real; });
-    return {ex:ex,lb:lb,re:reC,sem:sem,prevAc:at(ex)||0,lbAc:at(lb),realAc:at(re)||0,prevJan:sp,realJan:sr};
+    var un=qtd?(SERV[sel].u||''):'%';
+    return {ex:ex,lb:lb,re:reC,sem:sem,prevAc:at(ex)||0,lbAc:at(lb),realAc:at(re)||0,prevJan:sp,realJan:sr,
+            qtd:qtd,un:un,fmt:qtd?function(v){ return fmtBR(v||0); }:function(v){ return fmtDec(v||0,1); }};
   }
   /** Serviços com curva (têm quantidade no recorte), na ordem do cadastro. */
   function repServicos(d){
@@ -12791,8 +12799,9 @@
           '<div class="legend" style="margin-top:2px"><span><span class="swatch" style="background:#'+REP_COR.prev+'"></span>Previsto</span>'+
           (S.lb?'<span><span class="swatch" style="background:#'+REP_COR.lb+'"></span>Linha de base</span>':'')+
           '<span><span class="swatch" style="background:#'+REP_COR.real+'"></span>Realizado</span></div></div>'+
-        '<div><div class="note" style="margin:0 0 4px">Previsto × realizado por semana (%)</div>'+
-          repBarrasSVG(S.sem.map(function(x){ return x.lab; }),repSeriesBarras(S))+'</div>'+
+        '<div><div class="note" style="margin:0 0 4px">Previsto × realizado por semana ('+escAttr(S.un)+')'+
+          (S.qtd?(' — previsto do tempo-caminho · na janela: previsto '+S.fmt(S.prevJan)+', realizado '+S.fmt(S.realJan)):'')+'</div>'+
+          repBarrasSVG(S.sem.map(function(x){ return x.lab; }),repSeriesBarras(S),{fmt:S.fmt})+'</div>'+
       '</div></div>';
   }
   function repSinal(v){ return v>0?'+':(v<0?'−':''); }
@@ -12837,6 +12846,7 @@
       }).join('')+'</div>'+
       '<div class="note" style="margin-top:8px">Marque o que entra no report: a tela abaixo é o dashboard e cada bloco vira slide(s) na apresentação. '+
         'A curva S é sempre ponderada pelo orçamento'+(d.pondOrc?'':' — <b style="color:var(--warn)">mas este orçamento não tem itens vinculados a serviços, então ela está ponderada pela quantidade</b>')+'. '+
+        'Previsto: <b>'+escAttr(refRotulo())+'</b> (troque no seletor de cenário, no alto). '+
         'Janela: '+d.janela.length+' semana(s) até '+d.labRef+'. A escolha fica guardada neste navegador.</div></div>';
     var corpo='';
     if(REP.erro)corpo+='<div class="banner" style="border-color:var(--warn);margin-bottom:12px">Parte dos dados não carregou: '+escAttr(REP.erro)+'</div>';
@@ -12927,7 +12937,7 @@
       pxTexto(4,pxCm(2.2),pxCm(7.4),pxCm(29),pxCm(2.2),nome,{sz:4000,b:true,cor:PXC.branco,anchor:'ctr'})+
       pxTexto(5,pxCm(2.2),pxCm(10.1),pxCm(29),pxCm(0.9),'Semana de referência '+d.labRef+' ('+fmtDate(seg)+' a '+fmtDate(sex)+') · intervalo de '+d.janela.length+' semanas',
         {sz:1400,cor:PXC.branco,anchor:'ctr'})+
-      pxTexto(6,pxCm(2.2),pxCm(11.2),pxCm(29),pxCm(0.8),'Gerado em '+fmtDate(new Date())+' pelo LPS Tripoloni',{sz:1100,cor:PXC.cinza,anchor:'ctr'})+
+      pxTexto(6,pxCm(2.2),pxCm(11.2),pxCm(29),pxCm(0.8),'Previsto: '+refRotulo()+' · gerado em '+fmtDate(new Date())+' pelo LPS Tripoloni',{sz:1100,cor:PXC.cinza,anchor:'ctr'})+
       pxLogoNoSlide(7,deck);
     deck.add(corpo,[],PXC.escuro,deck.logo?[{tipo:'logo'}]:[]);
   }
@@ -12948,29 +12958,29 @@
     corpo+=pxTituloBloco(id++,PXG.esqX,pxCm(4.94),PXG.esqW,'Curva S',' — avanço acumulado (%)');
     rels.push({tipo:'chart',i:deck.chart({cats:cats,series:series,numFmt:'0"%"',yMax:100,yMin:0,szLegenda:1000,aba:'Curva S'})});
     corpo+=pxGraficoFrame(id++,PXG.esqX,pxCm(5.71),PXG.esqW,pxCm(12.2),'rId'+(rels.length+1));
-    corpo+=pxTituloBloco(id++,PXG.dirX,pxCm(4.94),PXG.dirW,'Previsto × realizado',' por semana (%)');
-    var n=S.sem.length;
+    corpo+=pxTituloBloco(id++,PXG.dirX,pxCm(4.94),PXG.dirW,'Previsto × realizado',' por semana ('+S.un+')'+(S.qtd?' · previsto do tempo-caminho':''));
+    var n=S.sem.length, fmtN=S.qtd?'#,##0':'0.0';
     var bs=repSeriesBarras(S).map(function(se){
-      return {nome:se.nome,cor:se.cor,vals:se.vals.map(function(v){ return v==null?null:Math.round(v*100)/100; }),
-              rotulo:n<=8,corRotulo:PXC.tinta,posRotulo:'outEnd',szRotulo:n<=6?900:750,fmtRotulo:'0.0'};
+      return {nome:se.nome,cor:se.cor,vals:se.vals.map(function(v){ return v==null?null:(S.qtd?Math.round(v):Math.round(v*100)/100); }),
+              rotulo:n<=8,corRotulo:PXC.tinta,posRotulo:'outEnd',szRotulo:n<=6?900:750,fmtRotulo:fmtN};
     });
-    rels.push({tipo:'chart',i:deck.chart({cats:S.sem.map(function(x){ return x.lab; }),series:bs,numFmt:'0.0',szLegenda:900,semGrade:true,aba:'Semanas'})});
+    rels.push({tipo:'chart',i:deck.chart({cats:S.sem.map(function(x){ return x.lab; }),series:bs,numFmt:fmtN,szLegenda:900,semGrade:true,aba:'Semanas'})});
     corpo+=pxGraficoFrame(id++,PXG.dirX,pxCm(5.71),PXG.dirW,pxCm(7.4),'rId'+(rels.length+1));
     // tabela: uma coluna por semana da janela
     var c0=pxCm(2.6), cN=Math.floor((PXG.dirW-c0)/n), cols=[c0]; S.sem.forEach(function(){ cols.push(cN); });
     var sz=n>8?600:800;
-    var linhas=[[{t:'SEMANA'}].concat(S.sem.map(function(x){ return {t:x.lab,al:'ctr'}; })),
-      [{t:'Previsto',al:'l'}].concat(S.sem.map(function(x){ return {t:fmtDec(x.prev,1),al:'ctr'}; }))];
-    if(S.lb)linhas.push([{t:'Linha de base',al:'l'}].concat(S.sem.map(function(x){ return {t:fmtDec(x.lb,1),al:'ctr'}; })));
-    linhas.push([{t:'Realizado',al:'l',b:true,cor:PXC.azul}].concat(S.sem.map(function(x){ return {t:fmtDec(x.real,1),al:'ctr',b:true,cor:PXC.azul}; })));
-    linhas.push([{t:'Dif. (pp)',al:'l'}].concat(S.sem.map(function(x){
-      var v=x.real-x.prev, z=Math.abs(v)<0.05;
-      return {t:z?'0,0':(repSinal(v)+fmtDec(Math.abs(v),1)),al:'ctr',b:!z,cor:z?PXC.fraca:(v<0?PXC.vermelho:PXC.verde)};
+    var linhas=[[{t:S.qtd?('SEMANA ('+S.un+')'):'SEMANA'}].concat(S.sem.map(function(x){ return {t:x.lab,al:'ctr'}; })),
+      [{t:'Previsto',al:'l'}].concat(S.sem.map(function(x){ return {t:S.fmt(x.prev),al:'ctr'}; }))];
+    if(S.lb)linhas.push([{t:'Linha de base',al:'l'}].concat(S.sem.map(function(x){ return {t:S.fmt(x.lb),al:'ctr'}; })));
+    linhas.push([{t:'Realizado',al:'l',b:true,cor:PXC.azul}].concat(S.sem.map(function(x){ return {t:S.fmt(x.real),al:'ctr',b:true,cor:PXC.azul}; })));
+    linhas.push([{t:S.qtd?'Diferença':'Dif. (pp)',al:'l'}].concat(S.sem.map(function(x){
+      var v=x.real-x.prev, z=Math.abs(v)<(S.qtd?0.5:0.05);
+      return {t:z?S.fmt(0):(repSinal(v)+S.fmt(Math.abs(v))),al:'ctr',b:!z,cor:z?PXC.fraca:(v<0?PXC.vermelho:PXC.verde)};
     })));
     corpo+=pxTabela(id++,PXG.dirX,pxCm(13.35),cols,linhas,{alt:pxCm(0.62),sz:sz,szCab:Math.min(700,sz),marH:18000,spcCab:0});
     corpo+=pxTexto(id++,PXG.esqX,pxCm(18.0),PXG.regW,pxCm(0.7),
       'Acumulado até '+d.labRef+': previsto '+repPct(S.prevAc)+(S.lbAc!=null?(' · linha de base '+repPct(S.lbAc)):'')+' · realizado '+repPct(S.realAc)+' ('+repPp(dif)+'). '+
-      'Na janela: previsto '+repPct(S.prevJan)+', realizado '+repPct(S.realJan)+'.',{sz:850,cor:PXC.fraca,anchor:'ctr'});
+      'Na janela: previsto '+(S.qtd?(S.fmt(S.prevJan)+' '+S.un):repPct(S.prevJan))+', realizado '+(S.qtd?(S.fmt(S.realJan)+' '+S.un):repPct(S.realJan))+'.',{sz:850,cor:PXC.fraca,anchor:'ctr'});
     deck.add(corpo,rels);
   }
   function repSlideHist(deck,d,G,k){
@@ -13088,7 +13098,7 @@
     var deck=pxDeck(), lb=pxLogoB64();
     if(lb)deck.logo={b64:lb,w:304,h:90};
     repSlideCapa(deck,d);
-    var pond=d.pondOrc?'Ponderada pelo orçamento':'Ponderada pela quantidade (o orçamento não tem itens vinculados)';
+    var pond=(d.pondOrc?'Ponderada pelo orçamento':'Ponderada pela quantidade (o orçamento não tem itens vinculados)')+' · previsto: '+refRotulo();
     if(c.blocos.curva)repSlideCurva(deck,d,'total','Curva S geral','Report · Curva S geral',pond+' · semana de referência '+d.labRef+' · intervalo de '+d.janela.length+' semanas');
     if(c.blocos.servicos)repServicos(d).forEach(function(si){
       if(c.semServ[SERV[si].id])return;
@@ -13342,7 +13352,30 @@
       }).join(', ')+(fora.length>4?(' e mais '+(fora.length-4)+' serviço(s)'):'')+'. '+
       'Em geral é serviço sem produtividade ou sem equipe, lote fora do cronograma, ou ajuste fixado com quantidade antiga.</div>';
   }
+  /** Qual cronograma o Resumo apresenta. É o mesmo "Ver cenário" da tela de Cenários (a faixa
+   *  de aviso aparece e o Sair dela volta à referência): curva S, barras, histograma, report e
+   *  apresentação passam a ler o cenário escolhido. A obra não é alterada. */
+  function torreCenSelHTML(){
+    var lista=CENARIOS.filter(function(c){ return !(ACTIVE_CENARIO&&c.id===ACTIVE_CENARIO.id); });
+    if(!lista.length)return '';
+    var b=activeBaseline(), atual=(CENARIO_VISTA&&!vistaEhOEditor())?CENARIO_VISTA.id:'';
+    var ref=ACTIVE_CENARIO?('Em edição — '+ACTIVE_CENARIO.nome):(b?('Referência — linha de base '+(b.revisao||'')):'Referência — cronograma ao vivo');
+    var op='<option value="">'+escAttr(ref)+'</option>'+lista.map(function(c){
+      var rot=(c.tipo==='baseline'?('Linha de base '+(c.revisao||'')+' · '):'Cenário · ')+c.nome+(c.tipo==='baseline'&&c.ativo?' (ativa)':'');
+      return '<option value="'+escAttr(c.id)+'"'+(c.id===atual?' selected':'')+'>'+escAttr(rot)+'</option>';
+    }).join('');
+    return '<label style="font-size:12.5px;display:inline-flex;gap:6px;align-items:center;margin-right:6px" '+
+      'title="Qual cronograma é o PREVISTO desta tela, do report e da apresentação. A obra não é alterada.">Cenário '+
+      '<select class="esel" id="torreCen" style="max-width:280px">'+op+'</select></label>';
+  }
   function setupTorre(){
+    var cenSel=document.getElementById('torreCen');
+    if(cenSel)cenSel.addEventListener('change',function(){
+      var id=cenSel.value, c=id?CENARIOS.filter(function(x){ return x.id===id; })[0]:null;
+      CENARIO_VISTA=c?{id:c.id,nome:c.nome,snap:c.snap||null}:null;
+      toast(c?('Resumo apresentando "'+c.nome+'" — a obra não foi alterada.'):('Resumo de volta à '+refRotulo()+'.'));
+      go('torre');
+    });
     var repBtn=document.getElementById('torreExecRep');
     if(repBtn)repBtn.addEventListener('click',function(){ go('torre-rel'); });
     var tabs=document.getElementById('torreTabs');
@@ -20321,8 +20354,11 @@
       var vb=orcVersaoDoCenario(baseline.id);
       snapLB=vb?Object.assign({},baseline.snap,{orcamento:vb.orc}):baseline.snap;
     }
-    var executivo=cumulativePct(weeklyFromSegs(segsExec,tw),tw,totalByServ,grandTotal);
-    var cliente=segsCliente?cumulativePct(weeklyFromSegs(segsCliente,tw),tw,totalLB,grandLB,snapLB):null;
+    /* As quantidades semanais ficam guardadas: o report mostra o serviço em m³, m², t… —
+     * previsto do tempo-caminho × apontado —, não só em % da curva. */
+    var qExec=weeklyFromSegs(segsExec,tw), qLB=segsCliente?weeklyFromSegs(segsCliente,tw):null;
+    var executivo=cumulativePct(qExec,tw,totalByServ,grandTotal);
+    var cliente=segsCliente?cumulativePct(qLB,tw,totalLB,grandLB,snapLB):null;
 
     // realizado: apontamentos reais de Produção Diária, agregados na semana de trabalho correspondente à data
     var realWeekly=[]; for(var w3=0;w3<=tw;w3++)realWeekly[w3]=SERV.map(function(){return 0;});
@@ -20417,7 +20453,8 @@
         });
       });
     }
-    return {tw:tw,hojeW:hojeW,baseline:baseline,cliente:cliente,executivo:executivo,real:real,projetado:projetado,projMode:projMode,pacote:pacote,ancora:anc,grupos:grupos,acimaDoCadastro:acimaDoCadastro};
+    return {tw:tw,hojeW:hojeW,baseline:baseline,cliente:cliente,executivo:executivo,real:real,projetado:projetado,projMode:projMode,pacote:pacote,ancora:anc,grupos:grupos,acimaDoCadastro:acimaDoCadastro,
+            qExec:qExec,qLB:qLB,qReal:realWeekly};
   }
   /* ================= Níveis da Curva S =================
    * 1º nível: a curva geral da obra.
