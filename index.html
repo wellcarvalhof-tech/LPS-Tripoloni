@@ -12671,7 +12671,13 @@
     ['causas','Causas de não cumprimento','as que mais pesaram no período'],
     ['irr','IRR','restrições removidas no prazo, semana a semana']];
   var REP_JANELAS=[4,6,8,12];
-  var REP_COR={prev:'C98A2B',lb:'B42318',real:'2E9E6B'};
+  var REP_COR={prev:'C98A2B',lb:'B42318',real:'2E9E6B',
+    /* gráficos semanais: realizado em colunas azuis, a meta (previsto) em linha cinza e a média
+     * do realizado no período em linha vermelha; no histograma o previsto vira coluna cinza */
+    col:'2F6FD6',meta:'8C939D',media:'D64545',histPrev:'B3B9C2'};
+  /** IAH = realizado ÷ previsto (Índice de Aderência do Histograma). */
+  function repIahTxt(p,r){ return p>0?(fmtDec(100*r/p,1)+'%'):'—'; }
+  function repIahCls(p,r){ if(!(p>0))return 'info'; var x=r/p; return (x>=0.95&&x<=1.05)?'good':(x<0.95?'warn':'crit'); }
   var REP={carregando:false,erro:'',cfg:null,cfgObra:null};
   function repChave(){ return 'lps-tripoloni-report-'+((selectedObra&&selectedObra.id)||'x'); }
   function repCfg(){
@@ -12722,6 +12728,7 @@
     var sp=0, sr=0; sem.forEach(function(s){ sp+=s.prev; sr+=s.real; });
     var un=qtd?(SERV[sel].u||''):'%';
     return {ex:ex,lb:lb,re:reC,sem:sem,prevAc:at(ex)||0,lbAc:at(lb),realAc:at(re)||0,prevJan:sp,realJan:sr,
+            media:sem.length?sr/sem.length:0,
             qtd:qtd,un:un,fmt:qtd?function(v){ return fmtBR(v||0); }:function(v){ return fmtDec(v||0,1); }};
   }
   /** Serviços com curva (têm quantidade no recorte), na ordem do cadastro. */
@@ -12738,10 +12745,13 @@
   function repHist(d){
     var h=computeHistogram(HIST_MODO);
     var iso=function(w){ return calWeekDate(w).toISOString().slice(0,10); };
-    var G={mo:{rot:'Mão de obra',un:'pessoas',linhas:{},ord:[]},equip:{rot:'Equipamentos',un:'equipamentos',linhas:{},ord:[]}};
+    var G={mo:{rot:'Mão de obra',un:'pessoas',linhas:{},ord:[],acP:0,acR:0},equip:{rot:'Equipamentos',un:'equipamentos',linhas:{},ord:[],acP:0,acR:0}};
+    var isoW=[]; for(var wi=1;wi<=d.wRef;wi++)isoW[wi]=iso(wi);
     RECURSOS.forEach(function(r){
       var g=G[r.tipo==='equipamento'?'equip':'mo'];
       var pv=h.byResource[r.id]||[];
+      /* IAH acumulado da obra: da semana 1 até a de referência, todos os recursos do grupo */
+      for(var wa=1;wa<=d.wRef;wa++){ g.acP+=+pv[wa-1]||0; g.acR+=+REALIZADO_REC[r.id+'::'+isoW[wa]]||0; }
       var sem=d.janela.map(function(w){ return {p:+pv[w-1]||0,r:+REALIZADO_REC[r.id+'::'+iso(w)]||0}; });
       if(!sem.some(function(x){ return x.p>0||x.r>0; }))return;
       var nome=pxNomeRec(r), l=g.linhas[nome];
@@ -12755,6 +12765,7 @@
         .sort(function(a,b){ return (b.p-a.p)||(b.r-a.r)||a.nome.localeCompare(b.nome,'pt-BR'); });
       g.totP=d.janela.map(function(_,i){ var t=0; g.ord.forEach(function(l){ t+=l.sem[i].p; }); return Math.round(t); });
       g.totR=d.janela.map(function(_,i){ var t=0; g.ord.forEach(function(l){ t+=l.sem[i].r; }); return Math.round(t); });
+      g.janP=0; g.janR=0; g.totP.forEach(function(v,i){ g.janP+=v; g.janR+=g.totR[i]; });
       g.tem=g.ord.length>0;
     });
     return G;
@@ -12802,7 +12813,7 @@
   /* ---------- desenho da tela ---------- */
   function repBarrasSVG(cats,series,o){
     o=o||{};
-    var W=o.W||560,H=o.H||210,pl=36,pr=8,pt=18,pb=24,iw=W-pl-pr,ih=H-pt-pb,n=cats.length||1;
+    var W=o.W||560,H=(o.H||210)+(o.sub?14:0),pl=36,pr=8,pt=18,pb=24+(o.sub?14:0),iw=W-pl-pr,ih=H-pt-pb,n=cats.length||1;
     var fmt=o.fmt||function(v){ return fmtDec(v,1); };
     var mx=0; series.forEach(function(s){ s.vals.forEach(function(v){ if(v!=null)mx=Math.max(mx,v); }); });
     if(!(mx>0))mx=1; mx*=1.15;
@@ -12822,17 +12833,61 @@
            '<title>'+escAttr(se.nome+' · '+cat+': '+fmt(v))+'</title></rect>';
         if(v>0)s+='<text x="'+(x+(bw-2)/2).toFixed(1)+'" y="'+(pt+ih-h-3).toFixed(1)+'" text-anchor="middle" font-size="'+(n>8?7:8.5)+'" fill="var(--ink-2)">'+fmt(v)+'</text>';
       });
-      s+='<text class="axm" style="font-size:9px" x="'+(pl+gw*(i+0.5)).toFixed(1)+'" y="'+(H-7)+'" text-anchor="middle">'+escAttr(cat)+'</text>';
+      s+='<text class="axm" style="font-size:9px" x="'+(pl+gw*(i+0.5)).toFixed(1)+'" y="'+(H-7-(o.sub?14:0))+'" text-anchor="middle">'+escAttr(cat)+'</text>';
+      if(o.sub&&o.sub[i])s+='<text x="'+(pl+gw*(i+0.5)).toFixed(1)+'" y="'+(H-6)+'" text-anchor="middle" font-size="9" font-weight="700" fill="'+(o.subCor?o.subCor[i]:'var(--ink-2)')+'">'+escAttr(o.sub[i])+'</text>';
     });
+    if(o.sub&&o.subRot)s+='<text x="'+(pl-5)+'" y="'+(H-6)+'" text-anchor="end" font-size="9" font-weight="700" fill="var(--ink-2)">'+escAttr(o.subRot)+'</text>';
     var leg='<div class="legend" style="margin-top:2px">'+series.map(function(se){
       return '<span><span class="swatch" style="background:#'+se.cor+'"></span>'+escAttr(se.nome)+'</span>'; }).join('')+'</div>';
     return '<svg class="chart" viewBox="0 0 '+W+' '+H+'" style="width:100%;height:auto">'+s+'</svg>'+leg;
   }
-  function repSeriesBarras(S){
-    var se=[{nome:'Previsto',cor:REP_COR.prev,vals:S.sem.map(function(x){ return x.prev; })}];
-    if(S.lb)se.push({nome:'Linha de base',cor:REP_COR.lb,vals:S.sem.map(function(x){ return x.lb; })});
-    se.push({nome:'Realizado',cor:REP_COR.real,vals:S.sem.map(function(x){ return x.real; })});
-    return se;
+  /** Semana a semana: realizado em colunas azuis, previsto (a meta) em linha cinza e a média do
+   *  realizado no período em linha vermelha. */
+  function repComboSVG(cats,real,prev,media,o){
+    o=o||{};
+    var W=560,H=220,pl=40,pr=58,pt=18,pb=24,iw=W-pl-pr,ih=H-pt-pb,n=cats.length||1;
+    var fmt=o.fmt||function(v){ return fmtDec(v,1); };
+    var mx=media||0; real.concat(prev).forEach(function(v){ if(v!=null)mx=Math.max(mx,v); });
+    if(!(mx>0))mx=1; mx*=1.18;
+    var Y=function(v){ return pt+ih-ih*Math.max(0,v)/mx; };
+    var s='';
+    for(var g=0;g<=4;g++){
+      var y=pt+ih-ih*g/4;
+      s+='<line x1="'+pl+'" y1="'+y.toFixed(1)+'" x2="'+(W-pr)+'" y2="'+y.toFixed(1)+'" stroke="var(--line)"/>'+
+         '<text class="axm" style="font-size:9px" x="'+(pl-5)+'" y="'+(y+3).toFixed(1)+'" text-anchor="end">'+fmt(mx*g/4)+'</text>';
+    }
+    var gw=iw/n, bw=Math.min(34,gw*0.58), fs=n>8?7:8.5;
+    var cx=function(i){ return pl+gw*(i+0.5); };
+    cats.forEach(function(cat,i){
+      var v=real[i]||0, h=ih*Math.max(0,v)/mx, x=cx(i)-bw/2;
+      s+='<rect x="'+x.toFixed(1)+'" y="'+(pt+ih-h).toFixed(1)+'" width="'+bw.toFixed(1)+'" height="'+h.toFixed(1)+'" rx="2" fill="#'+REP_COR.col+'">'+
+         '<title>'+escAttr('Realizado · '+cat+': '+fmt(v))+'</title></rect>';
+      if(v>0){
+        var dentro=h>16;
+        s+='<text x="'+cx(i).toFixed(1)+'" y="'+(dentro?(pt+ih-h+11):(pt+ih-h-3)).toFixed(1)+'" text-anchor="middle" font-size="'+fs+'" font-weight="700" fill="'+(dentro?'#fff':'var(--ink-2)')+'">'+fmt(v)+'</text>';
+      }
+      s+='<text class="axm" style="font-size:9px" x="'+cx(i).toFixed(1)+'" y="'+(H-7)+'" text-anchor="middle">'+escAttr(cat)+'</text>';
+    });
+    // média do realizado no período
+    if(media>0){
+      var ym=Y(media).toFixed(1);
+      s+='<line x1="'+pl+'" y1="'+ym+'" x2="'+(W-pr)+'" y2="'+ym+'" stroke="#'+REP_COR.media+'" stroke-width="2"><title>'+escAttr('Média do realizado: '+fmt(media))+'</title></line>'+
+         '<text x="'+(W-pr+4)+'" y="'+(+ym-2)+'" font-size="8.5" font-weight="700" fill="#'+REP_COR.media+'">média</text>'+
+         '<text x="'+(W-pr+4)+'" y="'+(+ym+8)+'" font-size="8.5" font-weight="700" fill="#'+REP_COR.media+'">'+fmt(media)+'</text>';
+    }
+    // previsto (meta) em linha
+    var pts=prev.map(function(v,i){ return cx(i).toFixed(1)+','+Y(v||0).toFixed(1); });
+    s+='<polyline points="'+pts.join(' ')+'" fill="none" stroke="#'+REP_COR.meta+'" stroke-width="2.2"/>';
+    prev.forEach(function(v,i){
+      var y=Y(v||0);
+      s+='<circle cx="'+cx(i).toFixed(1)+'" cy="'+y.toFixed(1)+'" r="3.2" fill="#'+REP_COR.meta+'"><title>'+escAttr('Previsto · '+cats[i]+': '+fmt(v||0))+'</title></circle>';
+      if(v>0)s+='<text x="'+cx(i).toFixed(1)+'" y="'+(y-6).toFixed(1)+'" text-anchor="middle" font-size="'+fs+'" fill="#'+REP_COR.meta+'">'+fmt(v)+'</text>';
+    });
+    var leg='<div class="legend" style="margin-top:2px">'+
+      '<span><span class="swatch" style="background:#'+REP_COR.col+'"></span>Realizado (colunas)</span>'+
+      '<span><span class="swatch" style="background:#'+REP_COR.meta+';height:3px"></span>Previsto (linha)</span>'+
+      '<span><span class="swatch" style="background:#'+REP_COR.media+';height:3px"></span>Média do realizado no período</span></div>';
+    return '<svg class="chart" viewBox="0 0 '+W+' '+H+'" style="width:100%;height:auto">'+s+'</svg>'+leg;
   }
   function repKpisCurva(S,d){
     var dif=S.realAc-S.prevAc, difJ=S.realJan-S.prevJan;
@@ -12856,8 +12911,8 @@
           (S.lb?'<span><span class="swatch" style="background:#'+REP_COR.lb+'"></span>Linha de base</span>':'')+
           '<span><span class="swatch" style="background:#'+REP_COR.real+'"></span>Realizado</span></div></div>'+
         '<div><div class="note" style="margin:0 0 4px">Previsto × realizado por semana ('+escAttr(S.un)+')'+
-          (S.qtd?(' — previsto do tempo-caminho · na janela: previsto '+S.fmt(S.prevJan)+', realizado '+S.fmt(S.realJan)):'')+'</div>'+
-          repBarrasSVG(S.sem.map(function(x){ return x.lab; }),repSeriesBarras(S),{fmt:S.fmt})+'</div>'+
+          (S.qtd?' — previsto do tempo-caminho':'')+' · na janela: previsto '+S.fmt(S.prevJan)+', realizado '+S.fmt(S.realJan)+', média '+S.fmt(S.media)+'/semana</div>'+
+          repComboSVG(S.sem.map(function(x){ return x.lab; }),S.sem.map(function(x){ return x.real; }),S.sem.map(function(x){ return x.prev; }),S.media,{fmt:S.fmt})+'</div>'+
       '</div></div>';
   }
   function repSinal(v){ return v>0?'+':(v<0?'−':''); }
@@ -12865,20 +12920,30 @@
     var g=G[k];
     if(!g.tem)return '<div class="card" style="margin-bottom:12px"><div class="eyebrow">Histograma realizado — '+g.rot+'</div><div class="note">Sem previsto nem realizado na janela.</div></div>';
     var n=d.janela.length, tp=g.totP[n-1], tr=g.totR[n-1];
+    var corIah=function(p,r){ return 'var(--'+({good:'good',warn:'warn',crit:'crit',info:'muted'})[repIahCls(p,r)]+')'; };
     var linhas=g.lista.map(function(l){
       var df=l.r-l.p;
       return '<tr><td>'+escAttr(l.nome)+'</td><td class="r mono">'+fmtBR(l.p)+'</td><td class="r mono"><b>'+fmtBR(l.r)+'</b></td>'+
-        '<td class="r mono" style="color:var('+(df<0?'--crit':(df>0?'--good':'--muted'))+')">'+repSinal(df)+fmtBR(Math.abs(df))+'</td></tr>';
+        '<td class="r mono" style="color:var('+(df<0?'--crit':(df>0?'--good':'--muted'))+')">'+repSinal(df)+fmtBR(Math.abs(df))+'</td>'+
+        '<td class="r mono" style="color:'+corIah(l.p,l.r)+'">'+repIahTxt(l.p,l.r)+'</td></tr>';
     }).join('');
     return '<div class="card" style="margin-bottom:12px"><div class="eyebrow" style="margin-bottom:6px">Histograma realizado — '+g.rot+'</div>'+
+      '<div class="kpis" style="margin-bottom:10px">'+
+        kpi(repIahCls(tp,tr),'IAH em '+d.labRef,repIahTxt(tp,tr),fmtBR(tr)+' realizado ÷ '+fmtBR(tp)+' previsto')+
+        kpi(repIahCls(g.janP,g.janR),'IAH no período',repIahTxt(g.janP,g.janR),n+' semana(s) da janela')+
+        kpi(repIahCls(g.acP,g.acR),'IAH acumulado da obra',repIahTxt(g.acP,g.acR),'da 1ª semana até '+d.labRef)+
+      '</div>'+
       '<div class="grid g2" style="gap:12px;align-items:start">'+
-        '<div><div class="note" style="margin:0 0 4px">Total de '+g.un+' por semana</div>'+
+        '<div><div class="note" style="margin:0 0 4px">Total de '+g.un+' por semana · IAH = realizado ÷ previsto</div>'+
           repBarrasSVG(d.janela.map(function(w){ return rotSem(mondayOf(w)); }),
-            [{nome:'Previsto',cor:REP_COR.prev,vals:g.totP},{nome:'Realizado',cor:REP_COR.real,vals:g.totR}],
-            {fmt:function(v){ return fmtBR(Math.round(v)); }})+'</div>'+
+            [{nome:'Previsto',cor:REP_COR.histPrev,vals:g.totP},{nome:'Realizado',cor:REP_COR.col,vals:g.totR}],
+            {fmt:function(v){ return fmtBR(Math.round(v)); },subRot:'IAH',
+             sub:g.totP.map(function(p,i){ return p>0?repIahTxt(p,g.totR[i]):''; }),
+             subCor:g.totP.map(function(p,i){ return corIah(p,g.totR[i]); })})+'</div>'+
         '<div><div class="note" style="margin:0 0 4px">Semana '+d.labRef+' — previsto '+fmtBR(tp)+', realizado '+fmtBR(tr)+'</div>'+
-          '<div class="tbl-wrap" style="max-height:300px"><table class="edtbl" style="min-width:0;font-size:12px"><thead><tr><th>Recurso</th><th class="r">Previsto</th><th class="r">Realizado</th><th class="r">Dif.</th></tr></thead><tbody>'+
-          linhas+'<tr style="font-weight:700;background:var(--elev)"><td>Total</td><td class="r mono">'+fmtBR(tp)+'</td><td class="r mono">'+fmtBR(tr)+'</td><td class="r mono">'+repSinal(tr-tp)+fmtBR(Math.abs(tr-tp))+'</td></tr></tbody></table></div></div>'+
+          '<div class="tbl-wrap" style="max-height:300px"><table class="edtbl" style="min-width:0;font-size:12px"><thead><tr><th>Recurso</th><th class="r">Previsto</th><th class="r">Realizado</th><th class="r">Dif.</th><th class="r">IAH</th></tr></thead><tbody>'+
+          linhas+'<tr style="font-weight:700;background:var(--elev)"><td>Total</td><td class="r mono">'+fmtBR(tp)+'</td><td class="r mono">'+fmtBR(tr)+'</td><td class="r mono">'+repSinal(tr-tp)+fmtBR(Math.abs(tr-tp))+'</td>'+
+          '<td class="r mono" style="color:'+corIah(tp,tr)+'">'+repIahTxt(tp,tr)+'</td></tr></tbody></table></div></div>'+
       '</div></div>';
   }
   function repHTML(){
@@ -13016,10 +13081,12 @@
     corpo+=pxGraficoFrame(id++,PXG.esqX,pxCm(5.71),PXG.esqW,pxCm(12.2),'rId'+(rels.length+1));
     corpo+=pxTituloBloco(id++,PXG.dirX,pxCm(4.94),PXG.dirW,'Previsto × realizado',' por semana ('+S.un+')'+(S.qtd?' · previsto do tempo-caminho':''));
     var n=S.sem.length, fmtN=S.qtd?'#,##0':'0.0';
-    var bs=repSeriesBarras(S).map(function(se){
-      return {nome:se.nome,cor:se.cor,vals:se.vals.map(function(v){ return v==null?null:(S.qtd?Math.round(v):Math.round(v*100)/100); }),
-              rotulo:n<=8,corRotulo:PXC.tinta,posRotulo:'outEnd',szRotulo:n<=6?900:750,fmtRotulo:fmtN};
-    });
+    var arr=function(v){ return v==null?null:(S.qtd?Math.round(v):Math.round(v*100)/100); };
+    var bs=[
+      {nome:'Realizado',cor:REP_COR.col,vals:S.sem.map(function(x){ return arr(x.real); }),
+       rotulo:n<=12,corRotulo:PXC.tinta,posRotulo:'outEnd',szRotulo:n<=6?900:750,fmtRotulo:fmtN},
+      {nome:'Previsto',tipo:'line',solida:true,marcador:true,cor:REP_COR.meta,vals:S.sem.map(function(x){ return arr(x.prev); })},
+      {nome:'Média do realizado ('+S.fmt(S.media)+')',tipo:'line',solida:true,cor:REP_COR.media,vals:S.sem.map(function(){ return arr(S.media); })}];
     rels.push({tipo:'chart',i:deck.chart({cats:S.sem.map(function(x){ return x.lab; }),series:bs,numFmt:fmtN,szLegenda:900,semGrade:true,aba:'Semanas'})});
     corpo+=pxGraficoFrame(id++,PXG.dirX,pxCm(5.71),PXG.dirW,pxCm(7.4),'rId'+(rels.length+1));
     // tabela: uma coluna por semana da janela
@@ -13036,7 +13103,8 @@
     corpo+=pxTabela(id++,PXG.dirX,pxCm(13.35),cols,linhas,{alt:pxCm(0.62),sz:sz,szCab:Math.min(700,sz),marH:18000,spcCab:0});
     corpo+=pxTexto(id++,PXG.esqX,pxCm(18.0),PXG.regW,pxCm(0.7),
       'Acumulado até '+d.labRef+': previsto '+repPct(S.prevAc)+(S.lbAc!=null?(' · linha de base '+repPct(S.lbAc)):'')+' · realizado '+repPct(S.realAc)+' ('+repPp(dif)+'). '+
-      'Na janela: previsto '+(S.qtd?(S.fmt(S.prevJan)+' '+S.un):repPct(S.prevJan))+', realizado '+(S.qtd?(S.fmt(S.realJan)+' '+S.un):repPct(S.realJan))+'.',{sz:850,cor:PXC.fraca,anchor:'ctr'});
+      'Na janela: previsto '+(S.qtd?(S.fmt(S.prevJan)+' '+S.un):repPct(S.prevJan))+', realizado '+(S.qtd?(S.fmt(S.realJan)+' '+S.un):repPct(S.realJan))+
+      ', média do realizado '+(S.qtd?(S.fmt(S.media)+' '+S.un):repPct(S.media))+' por semana.',{sz:850,cor:PXC.fraca,anchor:'ctr'});
     deck.add(corpo,rels);
   }
   function repSlideHist(deck,d,G,k){
@@ -13044,32 +13112,42 @@
     var n=d.janela.length, tp=g.totP[n-1], tr=g.totR[n-1], df=tr-tp;
     var titulo=g.rot+' em '+d.labRef+': '+fmtBR(tr)+' '+g.un+' no realizado'+
       (df===0?', em linha com o previsto':(', '+fmtBR(Math.abs(df))+(df<0?' abaixo':' acima')+' do previsto ('+fmtBR(tp)+')'));
-    var corpo=pxCabecalho('Report · Histograma realizado · '+g.rot,titulo,'Previsto = cronograma; realizado = apontado no histograma · intervalo de '+n+' semanas');
+    var corpo=pxCabecalho('Report · Histograma realizado · '+g.rot,titulo,
+      'IAH (realizado ÷ previsto): '+d.labRef+' '+repIahTxt(tp,tr)+' · período '+repIahTxt(g.janP,g.janR)+' · acumulado da obra '+repIahTxt(g.acP,g.acR)+' · intervalo de '+n+' semanas');
     var id=10, rels=[];
     corpo+=pxTituloBloco(id++,PXG.esqX,pxCm(4.94),PXG.esqW,g.rot,', '+g.un+' por semana, previsto × realizado');
     var szR=n<=6?1000:(n<=8?850:700);
     rels.push({tipo:'chart',i:deck.chart({cats:d.janela.map(function(w){ return rotSem(mondayOf(w)); }),semEixoY:true,semGrade:true,szLegenda:1000,aba:'Histograma',series:[
-      {nome:'Previsto',vals:g.totP,cor:REP_COR.prev,rotulo:true,corRotulo:PXC.tinta,posRotulo:'outEnd',szRotulo:szR,fmtRotulo:'#,##0;-#,##0;;'},
-      {nome:'Realizado',vals:g.totR,cor:REP_COR.real,rotulo:true,corRotulo:PXC.tinta,posRotulo:'outEnd',szRotulo:szR,fmtRotulo:'#,##0;-#,##0;;'}]})});
-    corpo+=pxGraficoFrame(id++,PXG.esqX,pxCm(5.71),PXG.esqW,pxCm(12.2),'rId2');
+      {nome:'Previsto',vals:g.totP,cor:REP_COR.histPrev,rotulo:true,corRotulo:PXC.tinta,posRotulo:'outEnd',szRotulo:szR,fmtRotulo:'#,##0;-#,##0;;'},
+      {nome:'Realizado',vals:g.totR,cor:REP_COR.col,rotulo:true,corRotulo:PXC.tinta,posRotulo:'outEnd',szRotulo:szR,fmtRotulo:'#,##0;-#,##0;;'}]})});
+    corpo+=pxGraficoFrame(id++,PXG.esqX,pxCm(5.71),PXG.esqW,pxCm(10.4),'rId2');
+    // IAH semana a semana, embaixo do gráfico
+    var iahCor=function(p,r){ var k=repIahCls(p,r); return k==='good'?PXC.verde:(k==='warn'?'9A6700':(k==='crit'?PXC.vermelho:PXC.fraca)); };
+    var cI0=pxCm(2.2), cIN=Math.floor((PXG.esqW-cI0)/n), colsI=[cI0]; d.janela.forEach(function(){ colsI.push(cIN); });
+    var szI=n>8?650:800;
+    corpo+=pxTabela(id++,PXG.esqX,pxCm(16.3),colsI,[
+      [{t:'SEMANA'}].concat(d.janela.map(function(w){ return {t:rotSem(mondayOf(w)),al:'ctr'}; })),
+      [{t:'IAH',al:'l',b:true}].concat(g.totP.map(function(p,i){ return {t:repIahTxt(p,g.totR[i]),al:'ctr',b:true,cor:iahCor(p,g.totR[i])}; }))],
+      {alt:pxCm(0.62),sz:szI,szCab:Math.min(700,szI),marH:18000,spcCab:0});
     var cardH=pxCm(13.1);
     corpo+=pxCard(id,PXG.dirX,PXG.corpoY,PXG.dirW,cardH,(g.rot+' · '+d.labRef).toUpperCase(),PXH.tarja,PXC.escuro); id+=3;
     var MAXL=22, lst=g.lista.slice(), resto=[];
     if(lst.length>MAXL){ resto=lst.slice(MAXL-1); lst=lst.slice(0,MAXL-1); }
     var lin=function(nome,p,r,o){
       o=o||{}; var c=pxDifCel(r-p,o.fundo||''); if(o.b)c.b=true;
-      return [{t:nome,al:'l',b:o.b,fundo:o.fundo},{t:fmtBR(p),b:o.b,fundo:o.fundo},{t:fmtBR(r),b:true,cor:PXC.azul,fundo:o.fundo},c];
+      return [{t:nome,al:'l',b:o.b,fundo:o.fundo},{t:fmtBR(p),b:o.b,fundo:o.fundo},{t:fmtBR(r),b:true,cor:PXC.azul,fundo:o.fundo},c,
+              {t:repIahTxt(p,r),b:o.b,cor:iahCor(p,r),fundo:o.fundo}];
     };
-    var linhas=[[{t:'RECURSO'},{t:'PREVISTO'},{t:'REALIZADO',cor:PXC.azul},{t:'DIF.'}]];
+    var linhas=[[{t:'RECURSO'},{t:'PREVISTO'},{t:'REALIZADO',cor:PXC.azul},{t:'DIF.'},{t:'IAH'}]];
     lst.forEach(function(l){ linhas.push(lin(l.nome.length>46?(l.nome.slice(0,44)+'…'):l.nome,l.p,l.r)); });
     if(resto.length){ var rp=0, rr=0; resto.forEach(function(l){ rp+=l.p; rr+=l.r; }); linhas.push(lin('outros ('+resto.length+')',rp,rr)); }
     linhas.push(lin('TOTAL',tp,tr,{b:true,fundo:PXC.cabec}));
-    var c0=Math.round(PXG.tabW*0.52), cN=Math.round((PXG.tabW-c0)/3);
+    var c0=Math.round(PXG.tabW*0.44), cN=Math.round((PXG.tabW-c0)/4);
     var nL=linhas.length-1, util=cardH-PXG.tabDY-pxCm(1.15);
     var alt=Math.max(pxCm(0.3),Math.min(pxCm(0.62),Math.round(util/(nL+1.6))));
     var oTab=nL>16?{alt:alt,sz:700,szCab:600,marV:0,marH:25400,spcCab:0}:{alt:alt,sz:900,szCab:700,marH:45720,spcCab:20};
-    corpo+=pxTabela(id++,PXG.dirX+PXG.tabDX,PXG.corpoY+PXG.tabDY,[c0,cN,cN,cN],linhas,oTab);
-    corpo+=pxTexto(id++,PXG.dirX+PXG.tabDX,PXG.corpoY+cardH-pxCm(0.9),PXG.tabW,pxCm(0.8),'Semana '+d.labRef+'. Dif. = realizado − previsto.',{sz:800,cor:PXC.fraca,anchor:'ctr'});
+    corpo+=pxTabela(id++,PXG.dirX+PXG.tabDX,PXG.corpoY+PXG.tabDY,[c0,cN,cN,cN,cN],linhas,oTab);
+    corpo+=pxTexto(id++,PXG.dirX+PXG.tabDX,PXG.corpoY+cardH-pxCm(0.9),PXG.tabW,pxCm(0.8),'Semana '+d.labRef+'. Dif. = realizado − previsto; IAH = realizado ÷ previsto.',{sz:800,cor:PXC.fraca,anchor:'ctr'});
     deck.add(corpo,rels);
   }
   /** Slide de indicador semanal em % (PPC, IRR): colunas coloridas pela faixa, a meta e a tabela. */
