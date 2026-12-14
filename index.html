@@ -14194,7 +14194,7 @@
         '<td class="note" style="white-space:nowrap">'+escAttr(r.responsavel||'—')+'</td>'+
         '<td class="mono" style="white-space:nowrap">'+brDate(r.data_identificacao)+'</td>'+
         '<td class="mono" style="white-space:nowrap">'+brDate(mpLimite(r))+'</td>'+
-        '<td class="mono" style="white-space:nowrap">'+brDate(r.data_prazo)+((r.revisoes||[]).length?' <span class="note" title="revisada '+(r.revisoes||[]).length+'x">↻'+(r.revisoes||[]).length+'</span>':'')+'</td>'+
+        '<td class="mono" style="white-space:nowrap">'+brDate(r.data_prazo)+(mpNRevDatas(r)?' <span class="note" title="revisada '+mpNRevDatas(r)+'x">↻'+mpNRevDatas(r)+'</span>':'')+'</td>'+
         '<td style="white-space:nowrap">'+mpPillSit(r)+'</td>'+
         '<td class="r"><button class="btn" data-mpdet="'+r.id+'" style="padding:4px 10px">'+(aberto?'Fechar':'Abrir')+'</button></td></tr>';
       return tr+(aberto?'<tr><td colspan="10" style="padding:0">'+mpDetalheHTML(r)+'</td></tr>':'');
@@ -14207,10 +14207,17 @@
       '</tbody></table></div>'+
       '<div class="note" style="margin-top:8px">'+lista.length+' de '+MP.length+' restrições.</div></div>';
   }
+  /** Revisões de DATA (impacto, prev. de remoção). A troca de responsável fica no mesmo
+   *  histórico, mas não é escorregão de prazo e não entra nesta conta. */
+  function mpNRevDatas(r){ return (Array.isArray(r.revisoes)?r.revisoes:[]).filter(function(v){ return v&&v.campo!=='responsavel'; }).length; }
   function mpDetalheHTML(r){
     var rev=(Array.isArray(r.revisoes)?r.revisoes:[]);
-    var hist=rev.length?('<div class="eyebrow" style="margin:14px 0 6px">Revisões de data</div>'+
+    var hist=rev.length?('<div class="eyebrow" style="margin:14px 0 6px">Histórico de revisões</div>'+
       '<ul class="mp-list">'+rev.map(function(v){
+        if(v.campo==='responsavel')
+          return '<li class="mp-li"><span class="note">responsável</span> <span>'+escAttr(v.de||'—')+' → <b>'+escAttr(v.para||'—')+'</b></span>'+
+            (v.motivo?(' <span class="note">'+escAttr(v.motivo)+'</span>'):'')+
+            '<span class="note" style="margin-left:auto">'+escAttr((v.por||'')+' · '+brDate((v.em||'').slice(0,10)))+'</span></li>';
         return '<li class="mp-li"><span class="note">'+(v.campo==='impacto'?'impacto':'prev. remoção')+'</span> <span class="mono">'+brDate(v.de)+' → '+brDate(v.para)+'</span> <span class="note">'+escAttr(v.motivo||'')+'</span>'+
           '<span class="note" style="margin-left:auto">'+escAttr((v.por||'')+' · '+brDate((v.em||'').slice(0,10)))+'</span></li>';
       }).join('')+'</ul>'):'';
@@ -14245,6 +14252,11 @@
         (r.pacote?'<span class="note">Pacote <b>'+escAttr(r.pacote)+'</b></span>':'')+
         (r.local?'<span class="note">Local <b>'+escAttr(r.local)+'</b></span>':'')+
         '<span class="note">Semana '+(r.semana||'—')+(r.equipe?' · Equipe '+r.equipe:'')+'</span></div>'+
+      '<div style="display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap;margin-bottom:10px">'+
+        '<div class="mpf" style="margin:0;min-width:240px;flex:0 1 320px"><label>Responsável</label>'+
+          '<input id="mpRespNovo" class="einp" style="width:100%" list="mpRespsDet" value="'+escAttr(r.responsavel||'')+'" placeholder="Nome do responsável"></div>'+
+        '<datalist id="mpRespsDet">'+mpResponsaveis().map(function(x){ return '<option value="'+escAttr(x)+'">'; }).join('')+'</datalist>'+
+        '<button class="btn" data-mpresp="'+r.id+'" title="Troca o responsável desta restrição; a troca fica no histórico">⇄ Trocar responsável</button></div>'+
       '<div class="mpf" style="margin-bottom:10px"><label>Observação</label>'+
         '<textarea id="mpObs" class="einp" data-mpobs="'+r.id+'" style="width:100%;height:46px;padding:8px;resize:vertical" placeholder="anotações do acompanhamento">'+escAttr(r.observacao||'')+'</textarea></div>'+
       acoes+hist+'</div>';
@@ -14340,7 +14352,7 @@
         r.data_conclusao||'',MP_SITS[mpSit(r)].lab,
         mpDias(r.data_identificacao,mpLimite(r)),
         (r.status==='removida'?mpDias(r.data_identificacao,r.data_conclusao):''),
-        (Array.isArray(r.revisoes)?r.revisoes.length:0), r.observacao||''];
+        mpNRevDatas(r), r.observacao||''];
     });
     var ws=XLSX.utils.aoa_to_sheet([cab].concat(linhas));
     var wb=XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb,ws,'Restrições');
@@ -14445,6 +14457,17 @@
         patch.data_prazo=nova; patch.data_prazo_original=r.data_prazo_original||r.data_prazo||nova; }
       patch.revisoes=rev;
       mpPatch(id,patch);
+    }); });
+    root.querySelectorAll('[data-mpresp]').forEach(function(b){ b.addEventListener('click',function(){
+      var id=b.getAttribute('data-mpresp'), r=mpAcharId(id); if(!r)return;
+      var novo=(mpVal('mpRespNovo')||'').trim(), antes=(r.responsavel||'').trim();
+      if(novo===antes){ alert(novo?'Esse já é o responsável.':'Escreva o nome do novo responsável.'); return; }
+      if(!novo&&!confirm('Deixar a restrição sem responsável?'))return;
+      var rev=(Array.isArray(r.revisoes)?r.revisoes:[]).slice();
+      rev.push({campo:'responsavel',de:antes||null,para:novo||null,em:new Date().toISOString(),por:window._MEU_EMAIL||''});
+      mpPatch(id,{responsavel:novo||null,revisoes:rev}).then(function(){
+        if((r.responsavel||'')===novo)toast('Responsável de '+(r.codigo||'restrição')+': '+(novo||'nenhum')+'.');
+      });
     }); });
     root.querySelectorAll('[data-mpdel]').forEach(function(b){ b.addEventListener('click',async function(){
       var id=b.getAttribute('data-mpdel');
