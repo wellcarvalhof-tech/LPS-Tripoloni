@@ -14210,7 +14210,73 @@
   /** Revisões de DATA (impacto, prev. de remoção). A troca de responsável fica no mesmo
    *  histórico, mas não é escorregão de prazo e não entra nesta conta. */
   function mpNRevDatas(r){ return (Array.isArray(r.revisoes)?r.revisoes:[]).filter(function(v){ return v&&v.campo!=='responsavel'; }).length; }
+  /* ---------- Editar a restrição inteira ----------
+   * Tudo que foi lançado pode ser corrigido: a ação (descrição), categoria, lote, serviço,
+   * pacote, local, setor, responsável e as datas. Data de impacto e previsão de remoção são as
+   * que medem o IRR: mudar qualquer uma delas pede o motivo e entra no histórico, igual ao
+   * "Revisar datas". A troca de responsável também fica no histórico. */
+  var MP_EDIT=null;
+  function mpEditHTML(r){
+    var lotes=(window._LOTIDS||[]).map(function(id,i){ return [id,LOTS[i]]; });
+    var servs=SERV.map(function(sv){ return [sv.id,sv.n]; });
+    var setores=mpSetores(); if(r.setor&&setores.indexOf(r.setor)<0)setores.push(r.setor);
+    var inp=function(id,val,o){ o=o||{}; return '<input id="'+id+'" class="einp" style="width:100%"'+(o.tipo?' type="'+o.tipo+'"':'')+
+      (o.list?' list="'+o.list+'"':'')+' value="'+escAttr(val||'')+'"'+(o.ph?' placeholder="'+escAttr(o.ph)+'"':'')+'>'; };
+    return '<div class="assign" style="margin:0;border-radius:0">'+
+      '<div class="eyebrow" style="margin:0 0 8px">Editar '+escAttr(r.codigo||'restrição')+'</div>'+
+      '<div class="mpf" style="margin-bottom:10px"><label>Ação / descrição</label>'+
+        '<textarea id="mpEDesc" class="einp" style="width:100%;height:60px;padding:8px;resize:vertical">'+escAttr(r.descricao||'')+'</textarea></div>'+
+      '<div class="mpgrid">'+
+        fwrap('Categoria','<select id="mpECat" class="einp" style="width:100%">'+mpOpts(MP_CATS.map(function(c){ return [c.id,c.label]; }),r.categoria||'outro')+'</select>')+
+        fwrap('Lote','<select id="mpELote" class="einp" style="width:100%">'+mpOpts(lotes,r.lote_id,'— sem lote —')+'</select>')+
+        fwrap('Serviço','<select id="mpEServ" class="einp" style="width:100%">'+mpOpts(servs,r.servico_id,'— sem serviço —')+'</select>')+
+        fwrap('Pacote de trabalho',inp('mpEPacote',r.pacote,{ph:'livre'}))+
+        fwrap('Local',inp('mpELocal',r.local,{ph:'livre'}))+
+        fwrap('Setor','<select id="mpESetor" class="einp" style="width:100%">'+mpOpts(setores.map(function(x){ return [x,x]; }),r.setor,'— sem setor —')+'</select>')+
+        fwrap('Responsável',inp('mpEResp',r.responsavel,{list:'mpRespsEd',ph:'Nome do responsável'}))+
+        fwrap('Data (identificação)',inp('mpEIdent',r.data_identificacao,{tipo:'date'}))+
+        fwrap('Data de impacto',inp('mpEImpacto',mpLimite(r),{tipo:'date'}))+
+        fwrap('Prev. de remoção',inp('mpEPrazo',r.data_prazo,{tipo:'date'}))+
+        (r.status==='removida'?fwrap('Removida em',inp('mpEConc',r.data_conclusao,{tipo:'date'})):'')+
+        fwrap('Motivo (se mudar impacto ou prev. de remoção)',inp('mpEMotivo','',{ph:'obrigatório só para mudar essas datas'}))+
+      '</div>'+
+      '<datalist id="mpRespsEd">'+mpResponsaveis().map(function(x){ return '<option value="'+escAttr(x)+'">'; }).join('')+'</datalist>'+
+      '<div style="display:flex;gap:8px;margin-top:12px;justify-content:flex-end">'+
+        '<button class="btn" data-mpeditcancel="1">Cancelar</button>'+
+        '<button class="btn primary" data-mpeditsave="'+r.id+'">✓ Salvar alterações</button></div></div>';
+  }
+  async function mpEditSalvar(id){
+    var r=mpAcharId(id); if(!r)return;
+    var desc=(mpVal('mpEDesc')||'').trim();
+    if(!desc){ alert('A ação (descrição) não pode ficar vazia.'); return; }
+    var txt=function(idc){ return (mpVal(idc)||'').trim()||null; };
+    var novo={descricao:desc,categoria:mpVal('mpECat')||'outro',lote_id:mpVal('mpELote')||null,servico_id:mpVal('mpEServ')||null,
+      pacote:txt('mpEPacote'),local:txt('mpELocal'),setor:mpVal('mpESetor')||null,responsavel:txt('mpEResp'),
+      data_identificacao:mpVal('mpEIdent')||r.data_identificacao||todayISO()};
+    if(r.status==='removida')novo.data_conclusao=mpVal('mpEConc')||r.data_conclusao||null;
+    var patch={};
+    Object.keys(novo).forEach(function(k){ if((novo[k]||null)!==(r[k]||null))patch[k]=novo[k]; });
+    var imp=mpVal('mpEImpacto')||'', prz=mpVal('mpEPrazo')||'';
+    var mudaImp=!!imp&&imp!==(mpLimite(r)||''), mudaPrazo=!!prz&&prz!==(r.data_prazo||'');
+    var mudaResp=('responsavel' in patch);
+    if(!Object.keys(patch).length&&!mudaImp&&!mudaPrazo){ MP_EDIT=null; renderMedio(); return; }
+    var motivo=(mpVal('mpEMotivo')||'').trim();
+    if((mudaImp||mudaPrazo)&&!motivo){ alert('Escreva o motivo: mudar a data de impacto ou a previsão de remoção entra no histórico e mexe no IRR.'); return; }
+    var agora=new Date().toISOString(), quem=window._MEU_EMAIL||'';
+    var rev=(Array.isArray(r.revisoes)?r.revisoes:[]).slice();
+    if(mudaImp){ rev.push({campo:'impacto',de:mpLimite(r)||null,para:imp,motivo:motivo,em:agora,por:quem}); patch.data_impacto=imp; }
+    if(mudaPrazo){ rev.push({campo:'prazo',de:r.data_prazo||null,para:prz,motivo:motivo,em:agora,por:quem});
+      patch.data_prazo=prz; patch.data_prazo_original=r.data_prazo_original||r.data_prazo||prz; }
+    if(mudaResp)rev.push({campo:'responsavel',de:r.responsavel||null,para:patch.responsavel||null,em:agora,por:quem});
+    if(mudaImp||mudaPrazo||mudaResp)patch.revisoes=rev;
+    /* Falhou: o formulário fica aberto com o que foi digitado, em vez de sumir com a edição. */
+    try{ await sbMPAtualizar(id,patch); Object.assign(r,patch); }
+    catch(e){ alert('Falha ao salvar: '+((e&&e.message)||e)); return; }
+    MP_EDIT=null; renderMedio();
+    toast((r.codigo||'Restrição')+' atualizada.');
+  }
   function mpDetalheHTML(r){
+    if(MP_EDIT===r.id)return mpEditHTML(r);
     var rev=(Array.isArray(r.revisoes)?r.revisoes:[]);
     var hist=rev.length?('<div class="eyebrow" style="margin:14px 0 6px">Histórico de revisões</div>'+
       '<ul class="mp-list">'+rev.map(function(v){
@@ -14252,11 +14318,10 @@
         (r.pacote?'<span class="note">Pacote <b>'+escAttr(r.pacote)+'</b></span>':'')+
         (r.local?'<span class="note">Local <b>'+escAttr(r.local)+'</b></span>':'')+
         '<span class="note">Semana '+(r.semana||'—')+(r.equipe?' · Equipe '+r.equipe:'')+'</span></div>'+
-      '<div style="display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap;margin-bottom:10px">'+
-        '<div class="mpf" style="margin:0;min-width:240px;flex:0 1 320px"><label>Responsável</label>'+
-          '<input id="mpRespNovo" class="einp" style="width:100%" list="mpRespsDet" value="'+escAttr(r.responsavel||'')+'" placeholder="Nome do responsável"></div>'+
-        '<datalist id="mpRespsDet">'+mpResponsaveis().map(function(x){ return '<option value="'+escAttr(x)+'">'; }).join('')+'</datalist>'+
-        '<button class="btn" data-mpresp="'+r.id+'" title="Troca o responsável desta restrição; a troca fica no histórico">⇄ Trocar responsável</button></div>'+
+      '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px">'+
+        '<span class="note">Responsável <b>'+escAttr(r.responsavel||'—')+'</b></span>'+
+        (r.setor?'<span class="note">Setor <b>'+escAttr(r.setor)+'</b></span>':'')+
+        '<button class="btn" data-mpedit="'+r.id+'" style="margin-left:auto" title="Corrigir a ação, categoria, lote, serviço, pacote, local, setor, responsável e datas">✎ Editar restrição</button></div>'+
       '<div class="mpf" style="margin-bottom:10px"><label>Observação</label>'+
         '<textarea id="mpObs" class="einp" data-mpobs="'+r.id+'" style="width:100%;height:46px;padding:8px;resize:vertical" placeholder="anotações do acompanhamento">'+escAttr(r.observacao||'')+'</textarea></div>'+
       acoes+hist+'</div>';
@@ -14431,7 +14496,7 @@
     var ex=document.getElementById('mpExport'); if(ex)ex.addEventListener('click',mpExportar);
     var im=document.getElementById('mpImport'); if(im)im.addEventListener('click',mpImportarArquivo);
     root.querySelectorAll('[data-mpdet]').forEach(function(b){ b.addEventListener('click',function(){
-      var id=b.getAttribute('data-mpdet'); MP_DET=(MP_DET===id)?null:id; renderMedio();
+      var id=b.getAttribute('data-mpdet'); MP_DET=(MP_DET===id)?null:id; MP_EDIT=null; renderMedio();
     }); });
     root.querySelectorAll('[data-mpresolver]').forEach(function(b){ b.addEventListener('click',function(){
       var data=mpVal('mpConcData')||todayISO();
@@ -14458,17 +14523,12 @@
       patch.revisoes=rev;
       mpPatch(id,patch);
     }); });
-    root.querySelectorAll('[data-mpresp]').forEach(function(b){ b.addEventListener('click',function(){
-      var id=b.getAttribute('data-mpresp'), r=mpAcharId(id); if(!r)return;
-      var novo=(mpVal('mpRespNovo')||'').trim(), antes=(r.responsavel||'').trim();
-      if(novo===antes){ alert(novo?'Esse já é o responsável.':'Escreva o nome do novo responsável.'); return; }
-      if(!novo&&!confirm('Deixar a restrição sem responsável?'))return;
-      var rev=(Array.isArray(r.revisoes)?r.revisoes:[]).slice();
-      rev.push({campo:'responsavel',de:antes||null,para:novo||null,em:new Date().toISOString(),por:window._MEU_EMAIL||''});
-      mpPatch(id,{responsavel:novo||null,revisoes:rev}).then(function(){
-        if((r.responsavel||'')===novo)toast('Responsável de '+(r.codigo||'restrição')+': '+(novo||'nenhum')+'.');
-      });
+    root.querySelectorAll('[data-mpedit]').forEach(function(b){ b.addEventListener('click',function(){
+      MP_EDIT=b.getAttribute('data-mpedit'); renderMedio();
+      var t=document.getElementById('mpEDesc'); if(t)t.focus();
     }); });
+    root.querySelectorAll('[data-mpeditcancel]').forEach(function(b){ b.addEventListener('click',function(){ MP_EDIT=null; renderMedio(); }); });
+    root.querySelectorAll('[data-mpeditsave]').forEach(function(b){ b.addEventListener('click',function(){ mpEditSalvar(b.getAttribute('data-mpeditsave')); }); });
     root.querySelectorAll('[data-mpdel]').forEach(function(b){ b.addEventListener('click',async function(){
       var id=b.getAttribute('data-mpdel');
       if(!confirm('Excluir esta restrição de vez? Isso tira ela do histórico e dos indicadores.'))return;
