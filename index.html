@@ -12798,15 +12798,21 @@
             abertas:ind.c.atrasada+ind.c.no_prazo+ind.c.sem_data,atrasadas:ind.c.atrasada};
   }
   /** Busca o que o report precisa e não vem no carregamento da obra (programação e restrições). */
-  async function repCarrega(){
+  /* Falhou uma vez nesta obra: NÃO tenta de novo sozinho. Cada tentativa redesenha a aba, o
+   * redesenho chamava a carga de novo e um erro do banco virava um laço de milhares de
+   * requisições por minuto. Só volta a tentar pelo botão "Tentar de novo", ao gerar a
+   * apresentação ou ao trocar de obra. */
+  async function repCarrega(forca){
     if(REP.carregando||!selectedObra||!SB||OFFLINE_MODE)return;
     if(PPC_DASH.lido&&MP_LIDO)return;
+    if(!forca&&REP.falhou===selectedObra.id)return;
     REP.carregando=true; REP.erro='';
     try{
-      if(!PPC_DASH.lido)await ppcCarrega();
+      if(!PPC_DASH.lido)await ppcCarrega(forca);
       if(PPC_DASH.erro)REP.erro=PPC_DASH.erro;
       if(!MP_LIDO){ MP=await sbMPListar(selectedObra.id); MP_LIDO=true; }
     }catch(e){ REP.erro=(e&&e.message)||String(e); }
+    REP.falhou=REP.erro?selectedObra.id:null;
     REP.carregando=false;
     if(current==='torre'&&window._torreTab==='report')renderTorreTab();
   }
@@ -12970,7 +12976,8 @@
         'Previsto: <b>'+escAttr(refRotulo())+'</b> (troque no seletor de cenário, no alto). '+
         'Janela: '+d.janela.length+' semana(s) até '+d.labRef+'. A escolha fica guardada neste navegador.</div></div>';
     var corpo='';
-    if(REP.erro)corpo+='<div class="banner" style="border-color:var(--warn);margin-bottom:12px">Parte dos dados não carregou: '+escAttr(REP.erro)+'</div>';
+    if(REP.erro)corpo+='<div class="banner" style="border-color:var(--warn);margin-bottom:12px">Parte dos dados não carregou: '+escAttr(REP.erro)+
+      ' <button class="btn" id="repRetry" style="margin-left:8px;padding:3px 10px;font-size:12px">↻ Tentar de novo</button></div>';
     if(c.blocos.curva)corpo+=repCurvaCard(d,'total','Curva S geral — ponderada pelo orçamento','repCurvaG');
     if(c.blocos.servicos){
       var sis=repServicos(d);
@@ -13040,6 +13047,8 @@
     document.querySelectorAll('[data-repsvc]').forEach(function(cb){
       cb.addEventListener('change',function(){ var id=cb.getAttribute('data-repsvc'); if(cb.checked)delete c.semServ[id]; else c.semServ[id]=true; re(); });
     });
+    var rt=document.getElementById('repRetry');
+    if(rt)rt.addEventListener('click',function(){ rt.disabled=true; repCarrega(true); });
     var b=document.getElementById('repPptx');
     if(b)b.addEventListener('click',function(){
       b.disabled=true; b.textContent='Gerando…';
@@ -13226,7 +13235,7 @@
     if(typeof JSZip==='undefined'){ alert('A biblioteca de compactação (JSZip) não carregou — recarregue a página.'); return; }
     var c=repCfg();
     if(!REP_BLOCOS.some(function(b){ return c.blocos[b[0]]; })){ alert('Marque ao menos um bloco do report.'); return; }
-    if((c.blocos.ppc||c.blocos.causas||c.blocos.irr)&&(!PPC_DASH.lido||!MP_LIDO))await repCarrega();
+    if((c.blocos.ppc||c.blocos.causas||c.blocos.irr)&&(!PPC_DASH.lido||!MP_LIDO))await repCarrega(true);
     var d=repCurva();
     var nome=(window._OBRA&&window._OBRA.nome)||(selectedObra&&selectedObra.nome)||'Obra';
     var deck=pxDeck(), lb=pxLogoB64();
