@@ -1535,7 +1535,9 @@
       REALIZADO_REC[k]=Number(r.quantidade)||0;
       REALIZADO_TERC[k]=Number(r.quantidade_terceiro)||0;
     });
-    CENARIOS=cen.map(function(r){return {id:r.id,nome:r.nome,tipo:r.tipo||'rascunho',revisao:r.revisao||null,ativo:!!r.ativo,snap:normalizeSnap(r.ajustes_manuais),ordem:r.ordem||0,congeladoEm:r.congelado_em,criadoPor:r.criado_por||null};});
+    CENARIOS=cen.map(function(r){return {id:r.id,nome:r.nome,tipo:r.tipo||'rascunho',revisao:r.revisao||null,ativo:!!r.ativo,snap:normalizeSnap(r.ajustes_manuais),ordem:r.ordem||0,congeladoEm:r.congelado_em,criadoPor:r.criado_por||null,prioritario:!!r.prioritario};});
+    /* Cenário prioritário (migração 60). Coluna ausente = a estrela avisa para rodar a 60. */
+    SEM_COL_CENPRIO=!!(cen.length&&!('prioritario' in cen[0]));
     window.PROD_LIST=prod.map(function(r){return {id:r.id,data:r.data,servId:r.servico_id,loteId:r.lote_id,qtd:Number(r.quantidade)||0,
       estIni:r.estaca_ini||'',estFim:r.estaca_fim||'',obs:r.observacao||'',criado:r.created_at||null};});
     /* Cabeçalho do dia, por data. Tabela ausente = migração 42 pendente: a tela avisa dentro do
@@ -10754,6 +10756,40 @@
       td.innerHTML=cnSalvoTexto(x&&x.em,x&&x.quem);
     });
   }
+  /* ================= Cenário prioritário =================
+   * O cenário marcado com ★ é o que a obra mostra ao ser aberta, para todo mundo: entra como
+   * "visto" (CENARIO_VISTA), o mesmo modo do botão Ver — a faixa avisa e o Sair volta à
+   * referência. Linha de base que já é a ativa não precisa: ela já é a referência. */
+  var SEM_COL_CENPRIO=false;
+  function cenPrioritario(){ return CENARIOS.filter(function(c){ return c.prioritario; })[0]||null; }
+  function cenPrioritarioAplica(){
+    var c=cenPrioritario();
+    if(!c||ACTIVE_CENARIO||(c.tipo==='baseline'&&c.ativo))return;
+    CENARIO_VISTA={id:c.id,nome:c.nome,snap:c.snap||null};
+  }
+  async function cenPrioritarioDefine(id){
+    if(OFFLINE_MODE){ alert('Sem conexão: a marca de prioritário fica no banco.'); return; }
+    if(SEM_COL_CENPRIO){ alert('Falta rodar a migração sql/60_cenario_prioritario.sql no Supabase para guardar o cenário prioritário.'); return; }
+    var atual=cenPrioritario(), novo=id?CENARIOS.filter(function(x){ return x.id===id; })[0]:null;
+    try{
+      /* Desmarca antes de marcar: o banco aceita um prioritário por obra. */
+      if(atual&&(!novo||atual.id!==novo.id)){ await sbUpdateVerificado('cenarios',atual.id,{prioritario:false},'o cenário'); atual.prioritario=false; }
+      if(novo&&!novo.prioritario){ await sbUpdateVerificado('cenarios',novo.id,{prioritario:true},'o cenário'); novo.prioritario=true; }
+    }catch(e){
+      var m=(e&&e.message)||String(e);
+      if(/prioritario/i.test(m)&&/column|coluna|schema/i.test(m)){ SEM_COL_CENPRIO=true; m='falta rodar a migração sql/60_cenario_prioritario.sql no Supabase.'; }
+      alert('Não deu para marcar o cenário prioritário: '+m); go('cr-cenarios'); return;
+    }
+    toast(novo?('"'+novo.nome+'" é o cenário prioritário: a obra abre mostrando ele, para todos.')
+              :'Sem cenário prioritário: a obra abre na '+(activeBaseline()?('linha de base '+(activeBaseline().revisao||'')):'referência')+'.');
+    go('cr-cenarios');
+  }
+  function cenPrioritarioBotao(c){
+    var on=!!c.prioritario;
+    return '<button class="iconbtn" data-cnprio="'+escAttr(c.id)+'" style="font-size:15px;'+(on?'color:var(--warn)':'opacity:.55')+'" title="'+
+      escAttr(on?'Cenário prioritário: a obra abre mostrando este cenário, para todos. Clique para desmarcar.'
+                :'Marcar como prioritário: a obra passa a abrir mostrando este cenário, para todos.')+'">'+(on?'★':'☆')+'</button>';
+  }
   VIEWS['cr-cenarios']=function(){
     var liveStats=scenarioStats(null);
     var editingLive=!ACTIVE_CENARIO;
@@ -10766,7 +10802,7 @@
       var isActive=ACTIVE_CENARIO&&ACTIVE_CENARIO.id===c.id;
       var estado=c.tipo==='baseline'?('<span class="pill '+(c.ativo?'good':'mut')+'">'+c.revisao+(c.ativo?' · ativa':'')+'</span>'):'<span class="pill '+(isActive?'warn':'mut')+'">'+(isActive?'✏ editando agora':'rascunho')+'</span>';
       var vendo=!!(CENARIO_VISTA&&CENARIO_VISTA.id===c.id);
-      var acoes='<button class="btn'+(vendo?' primary':'')+'" data-cnver="'+c.id+'" title="Mostra este cenário na matriz e nos relatórios sem alterar nada da obra">'+(vendo?'● Vendo':'👁 Ver')+'</button>'+
+      var acoes=cenPrioritarioBotao(c)+'<button class="btn'+(vendo?' primary':'')+'" data-cnver="'+c.id+'" title="Mostra este cenário na matriz e nos relatórios sem alterar nada da obra">'+(vendo?'● Vendo':'👁 Ver')+'</button>'+
         '<button class="btn" data-cnload="'+c.id+'" title="Abre o cenário no editor — o que você salvar vai pra ele, não pra obra">✎ Editar</button><button class="btn" data-cndup="'+c.id+'" title="Cria uma cópia independente deste cenário">⧉ Duplicar</button>'+
         '<button class="btn" style="color:var(--crit)" data-cnapply="'+c.id+'" title="Aplicar ao cronograma ao vivo: substitui o cronograma da obra por este cenário">⬆ Aplicar</button>'+
         (c.tipo==='rascunho'?'<button class="btn primary" data-cnbase="'+c.id+'" title="Gera uma nova revisão da linha de base a partir deste cenário">❄ Linha de base</button>':'')+
@@ -18612,6 +18648,13 @@
       if(liveBase)liveBase.addEventListener('click',function(){ gerarLinhaDeBase(captureLiveSnapshot(),null); });
       var backLive=document.getElementById('cnBackLive');
       if(backLive)backLive.addEventListener('click',exitCenarioEdit);
+      document.querySelectorAll('[data-cnprio]').forEach(function(b){
+        b.addEventListener('click',function(){
+          var id=b.getAttribute('data-cnprio'), c=CENARIOS.filter(function(x){ return x.id===id; })[0];
+          b.disabled=true;
+          cenPrioritarioDefine(c&&c.prioritario?null:id);
+        });
+      });
       document.querySelectorAll('[data-cnver]').forEach(function(b){
         b.addEventListener('click',function(){
           var id=b.getAttribute('data-cnver');
@@ -44798,6 +44841,7 @@
       if(!silent)alert('Você não tem acesso às telas desta obra — só ao painel gerencial.');
       showLanding(); renderLanding(); return;
     }
+    cenPrioritarioAplica();
     buildNav();
     loadLotView();
     document.getElementById('landing').classList.remove('show');
