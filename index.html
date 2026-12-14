@@ -2969,7 +2969,7 @@
 
   VIEWS.torre=function(){
     window._torreTab=window._torreTab||'painel';
-    var tabs=[['painel','Painel'],['curva','Curva S'],['prod','Indicadores de produção']].map(function(t){return '<button class="subtab'+(window._torreTab===t[0]?' active':'')+'" data-torretab="'+t[0]+'">'+t[1]+'</button>';}).join('');
+    var tabs=[['painel','Painel'],['curva','Curva S'],['prod','Indicadores de produção'],['report','Report']].map(function(t){return '<button class="subtab'+(window._torreTab===t[0]?' active':'')+'" data-torretab="'+t[0]+'">'+t[1]+'</button>';}).join('');
     return head('Resumo do planejamento','Curva S e indicadores de produção da obra.', '<button class="btn" id="torreExecRep" style="padding:7px 11px">📄 Relatório de planejamento executivo</button>'+impBtn())+
     '<div id="torreKpis">'+torreKpisHTML()+'</div>'+
     '<div class="subtabs" id="torreTabs" style="margin-bottom:14px">'+tabs+'</div>'+
@@ -3447,7 +3447,7 @@
     o=o||{};
     /* numFmt antes de tudo: é a ordem do esquema, e é o que faz o rótulo sair 28.800 em vez
      * de 28800 — o mesmo separador do eixo, senão o slide tem dois jeitos de escrever número. */
-    return '<c:dLbls><c:numFmt formatCode="'+(o.fmt||'#,##0')+'" sourceLinked="0"/>'+
+    return '<c:dLbls><c:numFmt formatCode="'+pxEsc(o.fmt||'#,##0')+'" sourceLinked="0"/>'+
       '<c:spPr><a:noFill/><a:ln><a:noFill/></a:ln></c:spPr>'+
       '<c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="'+(o.sz||800)+'" b="1">'+
       '<a:solidFill><a:srgbClr val="'+(cor||PXC.tinta)+'"/></a:solidFill><a:latin typeface="Arial"/></a:defRPr></a:pPr>'+
@@ -3484,7 +3484,7 @@
       (s.tipo==='line'?linhas:barras).push(ser);
     });
     var corpo='';
-    if(barras.length)corpo+='<c:barChart><c:barDir val="col"/><c:grouping val="'+(cfg.empilhado?'stacked':'clustered')+'"/>'+
+    if(barras.length)corpo+='<c:barChart><c:barDir val="'+(cfg.horiz?'bar':'col')+'"/><c:grouping val="'+(cfg.empilhado?'stacked':'clustered')+'"/>'+
       '<c:varyColors val="0"/>'+barras.join('')+
       '<c:gapWidth val="'+(cfg.empilhado?60:40)+'"/><c:overlap val="'+(cfg.empilhado?100:-10)+'"/>'+
       '<c:axId val="'+ax1+'"/><c:axId val="'+ax2+'"/></c:barChart>';
@@ -3501,14 +3501,15 @@
       ' xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'+
       '<c:chart><c:autoTitleDeleted val="1"/>'+
       '<c:plotArea><c:layout/>'+corpo+
-        '<c:catAx><c:axId val="'+ax1+'"/><c:scaling><c:orientation val="minMax"/></c:scaling>'+
-          '<c:delete val="0"/><c:axPos val="b"/>'+
+        '<c:catAx><c:axId val="'+ax1+'"/><c:scaling><c:orientation val="'+(cfg.horiz?'maxMin':'minMax')+'"/></c:scaling>'+
+          '<c:delete val="0"/><c:axPos val="'+(cfg.horiz?'l':'b')+'"/>'+
           '<c:spPr><a:ln><a:solidFill><a:srgbClr val="'+PXC.linha+'"/></a:solidFill></a:ln></c:spPr>'+
           txPr(800)+
           '<c:crossAx val="'+ax2+'"/><c:crosses val="autoZero"/><c:auto val="1"/>'+
           '<c:lblAlgn val="ctr"/><c:lblOffset val="100"/><c:noMultiLvlLbl val="0"/></c:catAx>'+
-        '<c:valAx><c:axId val="'+ax2+'"/><c:scaling><c:orientation val="minMax"/></c:scaling>'+
-          '<c:delete val="'+(cfg.semEixoY?'1':'0')+'"/><c:axPos val="l"/>'+
+        '<c:valAx><c:axId val="'+ax2+'"/><c:scaling><c:orientation val="minMax"/>'+
+          (cfg.yMax!=null?('<c:max val="'+cfg.yMax+'"/>'):'')+(cfg.yMin!=null?('<c:min val="'+cfg.yMin+'"/>'):'')+'</c:scaling>'+
+          '<c:delete val="'+(cfg.semEixoY?'1':'0')+'"/><c:axPos val="'+(cfg.horiz?'b':'l')+'"/>'+
           (cfg.semGrade?'':'<c:majorGridlines><c:spPr><a:ln><a:solidFill><a:srgbClr val="F1F3F7"/></a:solidFill></a:ln></c:spPr></c:majorGridlines>')+
           '<c:numFmt formatCode="'+pxEsc(cfg.numFmt||'#,##0')+'" sourceLinked="0"/>'+
           txPr(800)+
@@ -12556,6 +12557,13 @@
   function renderTorreTab(){
     var c=document.getElementById('torreContent'); if(!c)return;
     var abaAtual=window._torreTab||'painel';
+    if(abaAtual==='report'){
+      c.innerHTML=repHTML();
+      repDesenha(); repLiga();
+      var cr=repCfg();
+      if((cr.blocos.ppc||cr.blocos.causas||cr.blocos.irr)&&(!PPC_DASH.lido||!MP_LIDO)&&!REP.carregando)repCarrega();
+      return;
+    }
     if(abaAtual==='painel'){
       c.innerHTML=torrePainelHTML();
       torrePainelDraw();
@@ -12587,6 +12595,521 @@
       sc.addEventListener('change',function(){window._torreScope=sc.value;renderTorreCurva();});
       renderTorreCurva();
     }
+  }
+  /* ================= Report (Resumo do planejamento) =================
+   * Uma aba para montar o report da semana: escolhe-se o que entra (curva S geral, curva S de
+   * cada serviço, histograma realizado, PPC, causas de não cumprimento e IRR), o intervalo
+   * (4, 6, 8 ou 12 semanas) e a semana de referência. A tela é o próprio dashboard: o que se
+   * vê aqui é o que vai para a apresentação, slide a slide.
+   *
+   * A curva S do report é SEMPRE ponderada pelo orçamento (cada serviço pesa o dinheiro dele),
+   * seja qual for a escolha na tela de Curva S. Sem orçamento vinculado não há como pesar em
+   * dinheiro: aí ela cai na quantidade e a tela e o slide dizem isso.
+   *
+   * A escolha fica guardada neste navegador, por obra. */
+  var REP_BLOCOS=[
+    ['curva','Curva S geral','ponderada pelo orçamento, com o previsto × realizado por semana'],
+    ['servicos','Curva S por serviço','um slide por serviço, com o previsto × realizado por semana'],
+    ['hist','Histograma realizado','previsto × realizado por semana e a lista por recurso'],
+    ['ppc','PPC','percentual do programado concluído, semana a semana'],
+    ['causas','Causas de não cumprimento','as que mais pesaram no período'],
+    ['irr','IRR','restrições removidas no prazo, semana a semana']];
+  var REP_JANELAS=[4,6,8,12];
+  var REP_COR={prev:'C98A2B',lb:'B42318',real:'2E9E6B'};
+  var REP={carregando:false,erro:'',cfg:null,cfgObra:null};
+  function repChave(){ return 'lps-tripoloni-report-'+((selectedObra&&selectedObra.id)||'x'); }
+  function repCfg(){
+    var ob=selectedObra&&selectedObra.id;
+    if(REP.cfg&&REP.cfgObra===ob)return REP.cfg;
+    var c={}; try{ c=JSON.parse(safeStore.getItem(repChave())||'{}')||{}; }catch(e){ c={}; }
+    c.janela=REP_JANELAS.indexOf(+c.janela)<0?6:+c.janela;
+    c.ref=+c.ref||0;
+    c.blocos=c.blocos||{}; REP_BLOCOS.forEach(function(b){ if(c.blocos[b[0]]==null)c.blocos[b[0]]=true; });
+    if(['ambos','mo','equip'].indexOf(c.hist)<0)c.hist='ambos';
+    c.semServ=c.semServ||{};   // serviços DESMARCADOS: serviço novo entra marcado
+    REP.cfg=c; REP.cfgObra=ob;
+    return c;
+  }
+  function repGrava(){ try{ safeStore.setItem(repChave(),JSON.stringify(REP.cfg)); }catch(e){} }
+  /** A curva S do report: ponderada pelo orçamento, obra inteira (sem pacote), com a semana de
+   *  referência e a janela já resolvidas. */
+  function repCurva(){
+    var aP=window._curvaSPeso, aPac=window._curvaSPacote, d;
+    window._curvaSPeso='orcamento'; window._curvaSPacote='';
+    try{ d=curvaSData(); } finally{ window._curvaSPeso=aP; window._curvaSPacote=aPac; }
+    var orc=null; try{ orc=orcPesoPorServico(orcAtual()); }catch(e){ orc=null; }
+    d.pondOrc=!!orc;
+    var c=repCfg();
+    d.hw=Math.max(1,Math.min(d.hojeW||1,d.tw));
+    d.wRef=(c.ref>=1&&c.ref<=d.tw)?c.ref:d.hw;
+    var w0=Math.max(1,d.wRef-c.janela+1);
+    d.janela=[]; for(var w=w0;w<=d.wRef;w++)d.janela.push(w);
+    d.labRef=rotSem(mondayOf(d.wRef));
+    return d;
+  }
+  /** Uma curva (a geral ou a de um serviço) pronta para a tela e para o slide. */
+  function repSerie(d,sel){
+    var ex=curveSeries(d.executivo,sel), lb=d.cliente?curveSeries(d.cliente,sel):null, re=curveSeries(d.real,sel);
+    if(!ex)return null;
+    var reC=re?re.map(function(v,i){ return i<=d.wRef?v:null; }):null;
+    var sem=d.janela.map(function(w){
+      return {w:w,lab:rotSem(mondayOf(w)),prev:weeklyDelta(ex,w)||0,
+              lb:lb?(weeklyDelta(lb,w)||0):null,real:re?(weeklyDelta(re,w)||0):0};
+    });
+    var at=function(a){ return (a&&a[d.wRef]!=null)?a[d.wRef]:null; };
+    var sp=0, sr=0; sem.forEach(function(s){ sp+=s.prev; sr+=s.real; });
+    return {ex:ex,lb:lb,re:reC,sem:sem,prevAc:at(ex)||0,lbAc:at(lb),realAc:at(re)||0,prevJan:sp,realJan:sr};
+  }
+  /** Serviços com curva (têm quantidade no recorte), na ordem do cadastro. */
+  function repServicos(d){
+    var out=[];
+    SERV.forEach(function(sv,si){
+      var s=d.executivo&&d.executivo.series&&d.executivo.series[si];
+      if(s&&s.some(function(v){ return v>0; }))out.push(si);
+    });
+    return out;
+  }
+  /** Histograma da janela: previsto (cronograma) × realizado (apontado), semana a semana, por
+   *  recurso, separado em mão de obra e equipamentos. A lista é a da semana de referência. */
+  function repHist(d){
+    var h=computeHistogram(HIST_MODO);
+    var iso=function(w){ return calWeekDate(w).toISOString().slice(0,10); };
+    var G={mo:{rot:'Mão de obra',un:'pessoas',linhas:{},ord:[]},equip:{rot:'Equipamentos',un:'equipamentos',linhas:{},ord:[]}};
+    RECURSOS.forEach(function(r){
+      var g=G[r.tipo==='equipamento'?'equip':'mo'];
+      var pv=h.byResource[r.id]||[];
+      var sem=d.janela.map(function(w){ return {p:+pv[w-1]||0,r:+REALIZADO_REC[r.id+'::'+iso(w)]||0}; });
+      if(!sem.some(function(x){ return x.p>0||x.r>0; }))return;
+      var nome=pxNomeRec(r), l=g.linhas[nome];
+      if(!l){ l=g.linhas[nome]={nome:nome,sem:d.janela.map(function(){ return {p:0,r:0}; })}; g.ord.push(l); }
+      sem.forEach(function(x,i){ l.sem[i].p+=x.p; l.sem[i].r+=x.r; });
+    });
+    ['mo','equip'].forEach(function(k){
+      var g=G[k], n=d.janela.length;
+      g.lista=g.ord.map(function(l){ var u=l.sem[n-1]; return {nome:l.nome,p:Math.round(u.p),r:Math.round(u.r)}; })
+        .filter(function(l){ return l.p>0||l.r>0; })
+        .sort(function(a,b){ return (b.p-a.p)||(b.r-a.r)||a.nome.localeCompare(b.nome,'pt-BR'); });
+      g.totP=d.janela.map(function(_,i){ var t=0; g.ord.forEach(function(l){ t+=l.sem[i].p; }); return Math.round(t); });
+      g.totR=d.janela.map(function(_,i){ var t=0; g.ord.forEach(function(l){ t+=l.sem[i].r; }); return Math.round(t); });
+      g.tem=g.ord.length>0;
+    });
+    return G;
+  }
+  function repPpc(){
+    var c=repCfg(), a=PPC_JANELA, D;
+    PPC_JANELA=c.janela;
+    try{ D=ppcDados(); } finally{ PPC_JANELA=a; }
+    /* Semana no mesmo formato do resto do report (S14-26), pela data de início do plano. */
+    var ini={}; PPC_DASH.planos.forEach(function(pl){ ini[pl.id]=pl.data_inicio; });
+    D.semanas.forEach(function(sm){ var di=ini[sm.id]; if(di)sm.lab=rotSem(new Date(di+'T00:00:00')); });
+    return D;
+  }
+  /** IRR por semana do prazo (a mesma conta da tela de restrições), últimas N semanas. */
+  function repIrr(){
+    var c=repCfg(), por={};
+    (MP||[]).forEach(function(r){
+      var s=mpSit(r); if(s!=='rem_prazo'&&s!=='rem_atraso'&&s!=='atrasada')return;
+      var lim=mpLimite(r); if(!lim)return;
+      var dt=new Date(lim+'T00:00:00'), k=isoAno(dt)+'-'+('0'+isoWeek(dt)).slice(-2);
+      var g=por[k]||(por[k]={lab:rotSem(dt),prazo:0,tot:0});
+      g.tot++; if(s==='rem_prazo')g.prazo++;
+    });
+    var sem=Object.keys(por).sort().slice(-c.janela).map(function(k){
+      var g=por[k]; g.pct=g.tot?Math.round(100*g.prazo/g.tot):0; return g;
+    });
+    var ind=mpIndicadores(MP||[]);
+    var tp=0, tt=0; sem.forEach(function(g){ tp+=g.prazo; tt+=g.tot; });
+    return {sem:sem,periodo:tt?Math.round(100*tp/tt):null,geral:ind.irr,
+            abertas:ind.c.atrasada+ind.c.no_prazo+ind.c.sem_data,atrasadas:ind.c.atrasada};
+  }
+  /** Busca o que o report precisa e não vem no carregamento da obra (programação e restrições). */
+  async function repCarrega(){
+    if(REP.carregando||!selectedObra||!SB||OFFLINE_MODE)return;
+    if(PPC_DASH.lido&&MP_LIDO)return;
+    REP.carregando=true; REP.erro='';
+    try{
+      if(!PPC_DASH.lido)await ppcCarrega();
+      if(PPC_DASH.erro)REP.erro=PPC_DASH.erro;
+      if(!MP_LIDO){ MP=await sbMPListar(selectedObra.id); MP_LIDO=true; }
+    }catch(e){ REP.erro=(e&&e.message)||String(e); }
+    REP.carregando=false;
+    if(current==='torre'&&window._torreTab==='report')renderTorreTab();
+  }
+  /* ---------- desenho da tela ---------- */
+  function repBarrasSVG(cats,series,o){
+    o=o||{};
+    var W=o.W||560,H=o.H||210,pl=36,pr=8,pt=18,pb=24,iw=W-pl-pr,ih=H-pt-pb,n=cats.length||1;
+    var fmt=o.fmt||function(v){ return fmtDec(v,1); };
+    var mx=0; series.forEach(function(s){ s.vals.forEach(function(v){ if(v!=null)mx=Math.max(mx,v); }); });
+    if(!(mx>0))mx=1; mx*=1.15;
+    var s='';
+    for(var g=0;g<=4;g++){
+      var y=pt+ih-ih*g/4;
+      s+='<line x1="'+pl+'" y1="'+y.toFixed(1)+'" x2="'+(W-pr)+'" y2="'+y.toFixed(1)+'" stroke="var(--line)"/>'+
+         '<text class="axm" style="font-size:9px" x="'+(pl-5)+'" y="'+(y+3).toFixed(1)+'" text-anchor="end">'+fmt(mx*g/4)+'</text>';
+    }
+    var gw=iw/n, bw=Math.min(30,gw*0.84/series.length);
+    cats.forEach(function(cat,i){
+      var x0=pl+gw*i+(gw-bw*series.length)/2;
+      series.forEach(function(se,k){
+        var v=se.vals[i]; if(v==null)return;
+        var h=ih*Math.max(0,v)/mx, x=x0+k*bw;
+        s+='<rect x="'+x.toFixed(1)+'" y="'+(pt+ih-h).toFixed(1)+'" width="'+Math.max(1,bw-2).toFixed(1)+'" height="'+Math.max(0,h).toFixed(1)+'" rx="2" fill="#'+se.cor+'">'+
+           '<title>'+escAttr(se.nome+' · '+cat+': '+fmt(v))+'</title></rect>';
+        if(v>0)s+='<text x="'+(x+(bw-2)/2).toFixed(1)+'" y="'+(pt+ih-h-3).toFixed(1)+'" text-anchor="middle" font-size="'+(n>8?7:8.5)+'" fill="var(--ink-2)">'+fmt(v)+'</text>';
+      });
+      s+='<text class="axm" style="font-size:9px" x="'+(pl+gw*(i+0.5)).toFixed(1)+'" y="'+(H-7)+'" text-anchor="middle">'+escAttr(cat)+'</text>';
+    });
+    var leg='<div class="legend" style="margin-top:2px">'+series.map(function(se){
+      return '<span><span class="swatch" style="background:#'+se.cor+'"></span>'+escAttr(se.nome)+'</span>'; }).join('')+'</div>';
+    return '<svg class="chart" viewBox="0 0 '+W+' '+H+'" style="width:100%;height:auto">'+s+'</svg>'+leg;
+  }
+  function repSeriesBarras(S){
+    var se=[{nome:'Previsto',cor:REP_COR.prev,vals:S.sem.map(function(x){ return x.prev; })}];
+    if(S.lb)se.push({nome:'Linha de base',cor:REP_COR.lb,vals:S.sem.map(function(x){ return x.lb; })});
+    se.push({nome:'Realizado',cor:REP_COR.real,vals:S.sem.map(function(x){ return x.real; })});
+    return se;
+  }
+  function repKpisCurva(S,d){
+    var dif=S.realAc-S.prevAc, difJ=S.realJan-S.prevJan;
+    return '<div class="kpis" style="margin-bottom:10px">'+
+      kpi('warn','Previsto até '+d.labRef,fmtDec(S.prevAc,1)+'%','cronograma atual (acumulado)')+
+      kpi(dif<-5?'crit':(dif<0?'warn':'good'),'Realizado até '+d.labRef,fmtDec(S.realAc,1)+'%',(dif>=0?'+':'')+fmtDec(dif,1)+' pp do previsto')+
+      kpi('info','Previsto na janela',fmtDec(S.prevJan,1)+'%',d.janela.length+' semana(s)')+
+      kpi(difJ>=0?'good':'crit','Realizado na janela',fmtDec(S.realJan,1)+'%',(difJ>=0?'+':'')+fmtDec(difJ,1)+' pp')+
+      (S.lbAc!=null?kpi('crit','Linha de base até '+d.labRef,fmtDec(S.lbAc,1)+'%','cenário de referência'):'')+
+      '</div>';
+  }
+  function repCurvaCard(d,sel,titulo,idSvg,compacto){
+    var S=repSerie(d,sel); if(!S)return '';
+    return '<div class="card" style="margin-bottom:12px"><div class="eyebrow" style="margin-bottom:6px">'+escAttr(titulo)+'</div>'+
+      (compacto?'':repKpisCurva(S,d))+
+      '<div class="grid g2" style="gap:12px;align-items:start">'+
+        '<div><div class="note" style="margin:0 0 4px">Avanço acumulado (%) — realizado até '+d.labRef+
+          (compacto?(': previsto '+fmtDec(S.prevAc,1)+'%, realizado '+fmtDec(S.realAc,1)+'%'):'')+'</div>'+
+          '<svg class="chart" id="'+idSvg+'" viewBox="0 0 620 230" style="width:100%;height:auto"></svg>'+
+          '<div class="legend" style="margin-top:2px"><span><span class="swatch" style="background:#'+REP_COR.prev+'"></span>Previsto</span>'+
+          (S.lb?'<span><span class="swatch" style="background:#'+REP_COR.lb+'"></span>Linha de base</span>':'')+
+          '<span><span class="swatch" style="background:#'+REP_COR.real+'"></span>Realizado</span></div></div>'+
+        '<div><div class="note" style="margin:0 0 4px">Previsto × realizado por semana (%)</div>'+
+          repBarrasSVG(S.sem.map(function(x){ return x.lab; }),repSeriesBarras(S))+'</div>'+
+      '</div></div>';
+  }
+  function repSinal(v){ return v>0?'+':(v<0?'−':''); }
+  function repHistCard(G,k,d){
+    var g=G[k];
+    if(!g.tem)return '<div class="card" style="margin-bottom:12px"><div class="eyebrow">Histograma realizado — '+g.rot+'</div><div class="note">Sem previsto nem realizado na janela.</div></div>';
+    var n=d.janela.length, tp=g.totP[n-1], tr=g.totR[n-1];
+    var linhas=g.lista.map(function(l){
+      var df=l.r-l.p;
+      return '<tr><td>'+escAttr(l.nome)+'</td><td class="r mono">'+fmtBR(l.p)+'</td><td class="r mono"><b>'+fmtBR(l.r)+'</b></td>'+
+        '<td class="r mono" style="color:var('+(df<0?'--crit':(df>0?'--good':'--muted'))+')">'+repSinal(df)+fmtBR(Math.abs(df))+'</td></tr>';
+    }).join('');
+    return '<div class="card" style="margin-bottom:12px"><div class="eyebrow" style="margin-bottom:6px">Histograma realizado — '+g.rot+'</div>'+
+      '<div class="grid g2" style="gap:12px;align-items:start">'+
+        '<div><div class="note" style="margin:0 0 4px">Total de '+g.un+' por semana</div>'+
+          repBarrasSVG(d.janela.map(function(w){ return rotSem(mondayOf(w)); }),
+            [{nome:'Previsto',cor:REP_COR.prev,vals:g.totP},{nome:'Realizado',cor:REP_COR.real,vals:g.totR}],
+            {fmt:function(v){ return fmtBR(Math.round(v)); }})+'</div>'+
+        '<div><div class="note" style="margin:0 0 4px">Semana '+d.labRef+' — previsto '+fmtBR(tp)+', realizado '+fmtBR(tr)+'</div>'+
+          '<div class="tbl-wrap" style="max-height:300px"><table class="edtbl" style="min-width:0;font-size:12px"><thead><tr><th>Recurso</th><th class="r">Previsto</th><th class="r">Realizado</th><th class="r">Dif.</th></tr></thead><tbody>'+
+          linhas+'<tr style="font-weight:700;background:var(--elev)"><td>Total</td><td class="r mono">'+fmtBR(tp)+'</td><td class="r mono">'+fmtBR(tr)+'</td><td class="r mono">'+repSinal(tr-tp)+fmtBR(Math.abs(tr-tp))+'</td></tr></tbody></table></div></div>'+
+      '</div></div>';
+  }
+  function repHTML(){
+    if(!SERV.length||!LOTS.length)return '<div class="card"><div class="note">Cadastre serviços, lotes e quantidades para montar o report.</div></div>';
+    var c=repCfg(), d=null, erroD='';
+    try{ d=repCurva(); }catch(e){ erroD=(e&&e.message)||String(e); }
+    if(!d)return '<div class="banner" style="border-color:var(--crit)">Não deu para calcular a curva S: '+escAttr(erroD)+'</div>';
+    var opWk='<option value="0"'+(c.ref?'':' selected')+'>Hoje ('+rotSem(mondayOf(d.hw))+')</option>';
+    for(var w=d.tw;w>=1;w--)opWk+='<option value="'+w+'"'+(c.ref===w?' selected':'')+'>'+rotSem(mondayOf(w))+(w===d.hw?' (hoje)':'')+'</option>';
+    var cfgCard='<div class="card" style="margin-bottom:12px"><div style="display:flex;gap:14px;align-items:flex-end;flex-wrap:wrap">'+
+      '<div class="field" style="margin:0"><label>Intervalo</label><select class="inp" id="repJanela" style="width:140px">'+
+        REP_JANELAS.map(function(n){ return '<option value="'+n+'"'+(c.janela===n?' selected':'')+'>'+n+' semanas</option>'; }).join('')+'</select></div>'+
+      '<div class="field" style="margin:0"><label>Semana de referência</label><select class="inp" id="repRef" style="width:170px">'+opWk+'</select></div>'+
+      '<div class="field" style="margin:0"><label>Histograma</label><select class="inp" id="repHistSel" style="width:230px">'+
+        [['ambos','Mão de obra e equipamentos'],['mo','Só mão de obra'],['equip','Só equipamentos']].map(function(o){
+          return '<option value="'+o[0]+'"'+(c.hist===o[0]?' selected':'')+'>'+o[1]+'</option>'; }).join('')+'</select></div>'+
+      '<button class="btn primary" id="repPptx" style="margin-left:auto">📊 Gerar apresentação (.pptx)</button></div>'+
+      '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:12px">'+REP_BLOCOS.map(function(b){
+        var on=!!c.blocos[b[0]];
+        return '<label class="lotchip'+(on?' on':' other')+'" title="'+escAttr(b[2])+'" style="cursor:pointer"><input type="checkbox" data-repbloco="'+b[0]+'"'+(on?' checked':'')+'> '+escAttr(b[1])+'</label>';
+      }).join('')+'</div>'+
+      '<div class="note" style="margin-top:8px">Marque o que entra no report: a tela abaixo é o dashboard e cada bloco vira slide(s) na apresentação. '+
+        'A curva S é sempre ponderada pelo orçamento'+(d.pondOrc?'':' — <b style="color:var(--warn)">mas este orçamento não tem itens vinculados a serviços, então ela está ponderada pela quantidade</b>')+'. '+
+        'Janela: '+d.janela.length+' semana(s) até '+d.labRef+'. A escolha fica guardada neste navegador.</div></div>';
+    var corpo='';
+    if(REP.erro)corpo+='<div class="banner" style="border-color:var(--warn);margin-bottom:12px">Parte dos dados não carregou: '+escAttr(REP.erro)+'</div>';
+    if(c.blocos.curva)corpo+=repCurvaCard(d,'total','Curva S geral — ponderada pelo orçamento','repCurvaG');
+    if(c.blocos.servicos){
+      var sis=repServicos(d);
+      corpo+='<div class="card" style="margin-bottom:12px"><div class="eyebrow" style="margin-bottom:6px">Curva S por serviço — um slide para cada serviço marcado</div>'+
+        '<div style="display:flex;gap:6px;flex-wrap:wrap">'+sis.map(function(si){
+          var sv=SERV[si], on=!c.semServ[sv.id];
+          return '<label class="lotchip'+(on?' on':' other')+'" style="cursor:pointer"><input type="checkbox" data-repsvc="'+escAttr(sv.id)+'"'+(on?' checked':'')+'> '+
+            '<span class="swatch" style="background:'+svcColor(sv)+'"></span>'+escAttr(sv.n)+'</label>';
+        }).join('')+'</div></div>';
+      sis.forEach(function(si){ if(!c.semServ[SERV[si].id])corpo+=repCurvaCard(d,si,'Curva S — '+SERV[si].n,'repCurvaS'+si,true); });
+    }
+    if(c.blocos.hist){
+      var G=repHist(d);
+      if(c.hist!=='equip')corpo+=repHistCard(G,'mo',d);
+      if(c.hist!=='mo')corpo+=repHistCard(G,'equip',d);
+    }
+    var esperando=(REP.carregando||!SB||OFFLINE_MODE)?'<div class="note">'+(REP.carregando?'Carregando a programação e as restrições…':'Sem conexão: estes dados vêm do banco.')+'</div>':'<div class="note">Carregando…</div>';
+    if(c.blocos.ppc||c.blocos.causas){
+      var P=PPC_DASH.lido?repPpc():null;
+      if(c.blocos.ppc){
+        corpo+='<div class="card" style="margin-bottom:12px"><div class="eyebrow" style="margin-bottom:6px">PPC — últimas '+c.janela+' semanas programadas</div>'+
+          (P?(P.semanas.length
+            ? ppcColunasSVG(P.semanas.map(function(s){ return {lab:s.lab,sub:s.data,pct:s.pct,dica:s.lab+': '+s.ok+' de '+s.t}; }),{W:Math.max(560,P.semanas.length*80),H:210})+
+              '<div class="note" style="margin-top:4px">Período: '+(P.total?Math.round(100*P.ok/P.total):0)+'% ('+P.ok+' de '+P.total+' compromissos). Meta ≥ '+PPC_VERDE+'%.</div>'
+            : '<div class="note">Nenhuma semana programada.</div>'):esperando)+'</div>';
+      }
+      if(c.blocos.causas){
+        corpo+='<div class="card" style="margin-bottom:12px"><div class="eyebrow" style="margin-bottom:6px">Causas de não cumprimento — últimas '+c.janela+' semanas programadas</div>'+
+          (P?(P.topAcum.length
+            ? '<div class="note" style="margin:0 0 6px">'+P.totalNC+' compromisso(s) não cumprido(s).</div>'+ppcBarrasHTML(P.topAcum.slice(0,10))
+            : '<div class="note">Nenhum não cumprimento no período.</div>'):esperando)+'</div>';
+      }
+    }
+    if(c.blocos.irr){
+      var I=MP_LIDO?repIrr():null;
+      corpo+='<div class="card" style="margin-bottom:12px"><div class="eyebrow" style="margin-bottom:6px">IRR — restrições removidas no prazo, últimas '+c.janela+' semanas com prazo vencido</div>'+
+        (I?(I.sem.length
+          ? ppcColunasSVG(I.sem.map(function(g){ return {lab:g.lab,pct:g.pct,dica:g.lab+': '+g.prazo+' de '+g.tot+' no prazo'}; }),{W:Math.max(560,I.sem.length*80),H:200,meta:IRR_VERDE,piso:ATEND_AMARELO})+
+            '<div class="note" style="margin-top:4px">Período: '+(I.periodo==null?'—':(I.periodo+'%'))+' · obra inteira: '+(I.geral==null?'—':(I.geral+'%'))+' · '+I.abertas+' em aberto ('+I.atrasadas+' com prazo vencido). Meta ≥ '+IRR_VERDE+'%.</div>'
+          : '<div class="note">Nenhuma restrição com prazo vencido.</div>'):esperando)+'</div>';
+    }
+    if(!corpo)corpo='<div class="card"><div class="note">Marque ao menos um bloco acima.</div></div>';
+    return cfgCard+corpo;
+  }
+  function repDesenha(){
+    var d; try{ d=repCurva(); }catch(e){ return; }
+    var desenha=function(id,sel){
+      var el=document.getElementById(id); if(!el)return;
+      var S=repSerie(d,sel); if(!S)return;
+      var se=[{values:S.ex.slice(1),color:'#'+REP_COR.prev,dashed:true}];
+      if(S.lb)se.push({values:S.lb.slice(1),color:'#'+REP_COR.lb,dashed:true});
+      if(S.re)se.push({values:S.re.slice(1),color:'#'+REP_COR.real});
+      lineChartSVG(el,se,{W:620,H:230,ymax:100,fmt:function(v){ return Math.round(v)+'%'; }});
+    };
+    desenha('repCurvaG','total');
+    SERV.forEach(function(_,si){ desenha('repCurvaS'+si,si); });
+  }
+  function repLiga(){
+    var c=repCfg();
+    var re=function(){ repGrava(); renderTorreTab(); };
+    var j=document.getElementById('repJanela'); if(j)j.addEventListener('change',function(){ c.janela=+j.value||6; re(); });
+    var r=document.getElementById('repRef'); if(r)r.addEventListener('change',function(){ c.ref=+r.value||0; re(); });
+    var h=document.getElementById('repHistSel'); if(h)h.addEventListener('change',function(){ c.hist=h.value; re(); });
+    document.querySelectorAll('[data-repbloco]').forEach(function(cb){
+      cb.addEventListener('change',function(){ c.blocos[cb.getAttribute('data-repbloco')]=cb.checked; re(); });
+    });
+    document.querySelectorAll('[data-repsvc]').forEach(function(cb){
+      cb.addEventListener('change',function(){ var id=cb.getAttribute('data-repsvc'); if(cb.checked)delete c.semServ[id]; else c.semServ[id]=true; re(); });
+    });
+    var b=document.getElementById('repPptx');
+    if(b)b.addEventListener('click',function(){
+      b.disabled=true; b.textContent='Gerando…';
+      comCarga(repGerarPPTX).catch(function(e){ alert('Não deu para gerar a apresentação: '+((e&&e.message)||e)); })
+        .then(function(){ b.disabled=false; b.textContent='📊 Gerar apresentação (.pptx)'; });
+    });
+  }
+  /* ---------- a apresentação ---------- */
+  function repPct(v){ return fmtDec(v||0,1)+'%'; }
+  function repPp(v){ return repSinal(v)+fmtDec(Math.abs(v||0),1)+' pp'; }
+  function repSlideCapa(deck,d){
+    var nome=(window._OBRA&&window._OBRA.nome)||(selectedObra&&selectedObra.nome)||'Obra';
+    var seg=mondayOf(d.wRef), sex=new Date(seg.getTime()); sex.setDate(sex.getDate()+4);
+    var corpo=pxRet(2,0,0,PX_W,PX_H,PXC.escuro,{grad:PXC.azul})+
+      pxTexto(3,pxCm(2.2),pxCm(6.4),pxCm(26),pxCm(0.8),'REPORT DE PLANEJAMENTO',{sz:1300,b:true,cor:PXC.cinza,spc:220,anchor:'ctr'})+
+      pxTexto(4,pxCm(2.2),pxCm(7.4),pxCm(29),pxCm(2.2),nome,{sz:4000,b:true,cor:PXC.branco,anchor:'ctr'})+
+      pxTexto(5,pxCm(2.2),pxCm(10.1),pxCm(29),pxCm(0.9),'Semana de referência '+d.labRef+' ('+fmtDate(seg)+' a '+fmtDate(sex)+') · intervalo de '+d.janela.length+' semanas',
+        {sz:1400,cor:PXC.branco,anchor:'ctr'})+
+      pxTexto(6,pxCm(2.2),pxCm(11.2),pxCm(29),pxCm(0.8),'Gerado em '+fmtDate(new Date())+' pelo LPS Tripoloni',{sz:1100,cor:PXC.cinza,anchor:'ctr'})+
+      pxLogoNoSlide(7,deck);
+    deck.add(corpo,[],PXC.escuro,deck.logo?[{tipo:'logo'}]:[]);
+  }
+  function repArred1(a){ return (a||[]).slice(1).map(function(v){ return v==null?null:Math.round(v*10)/10; }); }
+  /** Curva S (geral ou de um serviço): curva acumulada à esquerda; barras da janela e a tabela
+   *  semana a semana à direita. */
+  function repSlideCurva(deck,d,sel,nome,olho,sub){
+    var S=repSerie(d,sel); if(!S)return;
+    var dif=S.realAc-S.prevAc;
+    var titulo=nome+': realizado '+repPct(S.realAc)+' até '+d.labRef+', '+
+      (Math.abs(dif)<0.05?'em linha com o previsto':(fmtDec(Math.abs(dif),1)+' pp '+(dif<0?'abaixo':'acima')+' do previsto ('+repPct(S.prevAc)+')'));
+    var corpo=pxCabecalho(olho,titulo,sub);
+    var id=10, rels=[];
+    var cats=[]; for(var w=1;w<=d.tw;w++)cats.push(rotSem(mondayOf(w)));
+    var series=[{nome:'Previsto',vals:repArred1(S.ex),tipo:'line',cor:REP_COR.prev}];
+    if(S.lb)series.push({nome:'Linha de base',vals:repArred1(S.lb),tipo:'line',cor:REP_COR.lb});
+    if(S.re)series.push({nome:'Realizado',vals:repArred1(S.re),tipo:'line',cor:REP_COR.real,solida:true});
+    corpo+=pxTituloBloco(id++,PXG.esqX,pxCm(4.94),PXG.esqW,'Curva S',' — avanço acumulado (%)');
+    rels.push({tipo:'chart',i:deck.chart({cats:cats,series:series,numFmt:'0"%"',yMax:100,yMin:0,szLegenda:1000,aba:'Curva S'})});
+    corpo+=pxGraficoFrame(id++,PXG.esqX,pxCm(5.71),PXG.esqW,pxCm(12.2),'rId'+(rels.length+1));
+    corpo+=pxTituloBloco(id++,PXG.dirX,pxCm(4.94),PXG.dirW,'Previsto × realizado',' por semana (%)');
+    var n=S.sem.length;
+    var bs=repSeriesBarras(S).map(function(se){
+      return {nome:se.nome,cor:se.cor,vals:se.vals.map(function(v){ return v==null?null:Math.round(v*100)/100; }),
+              rotulo:n<=8,corRotulo:PXC.tinta,posRotulo:'outEnd',szRotulo:n<=6?900:750,fmtRotulo:'0.0'};
+    });
+    rels.push({tipo:'chart',i:deck.chart({cats:S.sem.map(function(x){ return x.lab; }),series:bs,numFmt:'0.0',szLegenda:900,semGrade:true,aba:'Semanas'})});
+    corpo+=pxGraficoFrame(id++,PXG.dirX,pxCm(5.71),PXG.dirW,pxCm(7.4),'rId'+(rels.length+1));
+    // tabela: uma coluna por semana da janela
+    var c0=pxCm(2.6), cN=Math.floor((PXG.dirW-c0)/n), cols=[c0]; S.sem.forEach(function(){ cols.push(cN); });
+    var sz=n>8?600:800;
+    var linhas=[[{t:'SEMANA'}].concat(S.sem.map(function(x){ return {t:x.lab,al:'ctr'}; })),
+      [{t:'Previsto',al:'l'}].concat(S.sem.map(function(x){ return {t:fmtDec(x.prev,1),al:'ctr'}; }))];
+    if(S.lb)linhas.push([{t:'Linha de base',al:'l'}].concat(S.sem.map(function(x){ return {t:fmtDec(x.lb,1),al:'ctr'}; })));
+    linhas.push([{t:'Realizado',al:'l',b:true,cor:PXC.azul}].concat(S.sem.map(function(x){ return {t:fmtDec(x.real,1),al:'ctr',b:true,cor:PXC.azul}; })));
+    linhas.push([{t:'Dif. (pp)',al:'l'}].concat(S.sem.map(function(x){
+      var v=x.real-x.prev, z=Math.abs(v)<0.05;
+      return {t:z?'0,0':(repSinal(v)+fmtDec(Math.abs(v),1)),al:'ctr',b:!z,cor:z?PXC.fraca:(v<0?PXC.vermelho:PXC.verde)};
+    })));
+    corpo+=pxTabela(id++,PXG.dirX,pxCm(13.35),cols,linhas,{alt:pxCm(0.62),sz:sz,szCab:Math.min(700,sz),marH:18000,spcCab:0});
+    corpo+=pxTexto(id++,PXG.esqX,pxCm(18.0),PXG.regW,pxCm(0.7),
+      'Acumulado até '+d.labRef+': previsto '+repPct(S.prevAc)+(S.lbAc!=null?(' · linha de base '+repPct(S.lbAc)):'')+' · realizado '+repPct(S.realAc)+' ('+repPp(dif)+'). '+
+      'Na janela: previsto '+repPct(S.prevJan)+', realizado '+repPct(S.realJan)+'.',{sz:850,cor:PXC.fraca,anchor:'ctr'});
+    deck.add(corpo,rels);
+  }
+  function repSlideHist(deck,d,G,k){
+    var g=G[k]; if(!g.tem)return;
+    var n=d.janela.length, tp=g.totP[n-1], tr=g.totR[n-1], df=tr-tp;
+    var titulo=g.rot+' em '+d.labRef+': '+fmtBR(tr)+' '+g.un+' no realizado'+
+      (df===0?', em linha com o previsto':(', '+fmtBR(Math.abs(df))+(df<0?' abaixo':' acima')+' do previsto ('+fmtBR(tp)+')'));
+    var corpo=pxCabecalho('Report · Histograma realizado · '+g.rot,titulo,'Previsto = cronograma; realizado = apontado no histograma · intervalo de '+n+' semanas');
+    var id=10, rels=[];
+    corpo+=pxTituloBloco(id++,PXG.esqX,pxCm(4.94),PXG.esqW,g.rot,', '+g.un+' por semana, previsto × realizado');
+    var szR=n<=6?1000:(n<=8?850:700);
+    rels.push({tipo:'chart',i:deck.chart({cats:d.janela.map(function(w){ return rotSem(mondayOf(w)); }),semEixoY:true,semGrade:true,szLegenda:1000,aba:'Histograma',series:[
+      {nome:'Previsto',vals:g.totP,cor:REP_COR.prev,rotulo:true,corRotulo:PXC.tinta,posRotulo:'outEnd',szRotulo:szR,fmtRotulo:'#,##0;-#,##0;;'},
+      {nome:'Realizado',vals:g.totR,cor:REP_COR.real,rotulo:true,corRotulo:PXC.tinta,posRotulo:'outEnd',szRotulo:szR,fmtRotulo:'#,##0;-#,##0;;'}]})});
+    corpo+=pxGraficoFrame(id++,PXG.esqX,pxCm(5.71),PXG.esqW,pxCm(12.2),'rId2');
+    var cardH=pxCm(13.1);
+    corpo+=pxCard(id,PXG.dirX,PXG.corpoY,PXG.dirW,cardH,(g.rot+' · '+d.labRef).toUpperCase(),PXH.tarja,PXC.escuro); id+=3;
+    var MAXL=22, lst=g.lista.slice(), resto=[];
+    if(lst.length>MAXL){ resto=lst.slice(MAXL-1); lst=lst.slice(0,MAXL-1); }
+    var lin=function(nome,p,r,o){
+      o=o||{}; var c=pxDifCel(r-p,o.fundo||''); if(o.b)c.b=true;
+      return [{t:nome,al:'l',b:o.b,fundo:o.fundo},{t:fmtBR(p),b:o.b,fundo:o.fundo},{t:fmtBR(r),b:true,cor:PXC.azul,fundo:o.fundo},c];
+    };
+    var linhas=[[{t:'RECURSO'},{t:'PREVISTO'},{t:'REALIZADO',cor:PXC.azul},{t:'DIF.'}]];
+    lst.forEach(function(l){ linhas.push(lin(l.nome.length>46?(l.nome.slice(0,44)+'…'):l.nome,l.p,l.r)); });
+    if(resto.length){ var rp=0, rr=0; resto.forEach(function(l){ rp+=l.p; rr+=l.r; }); linhas.push(lin('outros ('+resto.length+')',rp,rr)); }
+    linhas.push(lin('TOTAL',tp,tr,{b:true,fundo:PXC.cabec}));
+    var c0=Math.round(PXG.tabW*0.52), cN=Math.round((PXG.tabW-c0)/3);
+    var nL=linhas.length-1, util=cardH-PXG.tabDY-pxCm(1.15);
+    var alt=Math.max(pxCm(0.3),Math.min(pxCm(0.62),Math.round(util/(nL+1.6))));
+    var oTab=nL>16?{alt:alt,sz:700,szCab:600,marV:0,marH:25400,spcCab:0}:{alt:alt,sz:900,szCab:700,marH:45720,spcCab:20};
+    corpo+=pxTabela(id++,PXG.dirX+PXG.tabDX,PXG.corpoY+PXG.tabDY,[c0,cN,cN,cN],linhas,oTab);
+    corpo+=pxTexto(id++,PXG.dirX+PXG.tabDX,PXG.corpoY+cardH-pxCm(0.9),PXG.tabW,pxCm(0.8),'Semana '+d.labRef+'. Dif. = realizado − previsto.',{sz:800,cor:PXC.fraca,anchor:'ctr'});
+    deck.add(corpo,rels);
+  }
+  /** Slide de indicador semanal em % (PPC, IRR): colunas coloridas pela faixa, a meta e a tabela. */
+  function repSlideIndicador(deck,o){
+    var corpo=pxCabecalho(o.olho,o.titulo,o.sub), id=10, rels=[];
+    corpo+=pxTituloBloco(id++,PXG.esqX,pxCm(4.94),PXG.esqW,o.blocoForte,o.blocoResto);
+    var hex=function(p){ return p>=o.meta?'22A55B':(p>=o.piso?'E0A800':'D64545'); };
+    rels.push({tipo:'chart',i:deck.chart({cats:o.itens.map(function(x){ return x.lab; }),numFmt:'0"%"',yMax:100,yMin:0,szLegenda:900,aba:o.aba,series:[
+      {nome:o.aba,vals:o.itens.map(function(x){ return x.pct; }),cor:'22A55B',rotulo:true,corRotulo:PXC.tinta,posRotulo:'outEnd',
+       szRotulo:o.itens.length<=8?1000:800,fmtRotulo:'0"%"',pontos:o.itens.map(function(x,i){ return {idx:i,cor:hex(x.pct)}; })},
+      {nome:'Meta ('+o.meta+'%)',vals:o.itens.map(function(){ return o.meta; }),tipo:'line',cor:'0F7B3F'}]})});
+    corpo+=pxGraficoFrame(id++,PXG.esqX,pxCm(5.71),PXG.esqW,pxCm(12.2),'rId2');
+    var cardH=pxCm(13.1);
+    corpo+=pxCard(id,PXG.dirX,PXG.corpoY,PXG.dirW,cardH,o.tituloTab,PXH.tarja,PXC.escuro); id+=3;
+    var linhas=[o.cab.map(function(t){ return {t:t}; })].concat(o.linhas);
+    var nC=o.cab.length, c0=Math.round(PXG.tabW*0.34), cN=Math.round((PXG.tabW-c0)/(nC-1)), cols=[c0];
+    for(var i=1;i<nC;i++)cols.push(cN);
+    var nL=linhas.length-1, util=cardH-PXG.tabDY-pxCm(1.15);
+    var alt=Math.max(pxCm(0.34),Math.min(pxCm(0.75),Math.round(util/(nL+1.6))));
+    corpo+=pxTabela(id++,PXG.dirX+PXG.tabDX,PXG.corpoY+PXG.tabDY,cols,linhas,{alt:alt,sz:nL>12?800:950,szCab:700});
+    corpo+=pxTexto(id++,PXG.dirX+PXG.tabDX,PXG.corpoY+cardH-pxCm(0.9),PXG.tabW,pxCm(0.8),o.nota,{sz:800,cor:PXC.fraca,anchor:'ctr'});
+    deck.add(corpo,rels);
+  }
+  function repCorPct(p,meta,piso){ return p>=meta?PXC.verde:(p>=piso?'8A6500':PXC.vermelho); }
+  function repSlidePpc(deck,P){
+    if(!P||!P.semanas.length)return;
+    var ult=P.semanas[P.semanas.length-1], ger=P.total?Math.round(100*P.ok/P.total):0;
+    var tot=[{t:'PERÍODO',al:'l',b:true,fundo:PXC.cabec},{t:fmtBR(P.total),b:true,fundo:PXC.cabec},{t:fmtBR(P.ok),b:true,fundo:PXC.cabec},
+             {t:ger+'%',b:true,fundo:PXC.cabec,cor:repCorPct(ger,PPC_VERDE,PPC_AMARELO)}];
+    repSlideIndicador(deck,{olho:'Report · Last Planner · PPC',aba:'PPC',meta:PPC_VERDE,piso:PPC_AMARELO,
+      titulo:'PPC de '+ult.pct+'% na semana '+ult.lab+'; '+ger+'% nas últimas '+P.semanas.length+' semanas programadas',
+      sub:'Percentual do planejado concluído: compromissos concluídos ÷ programados · meta ≥ '+PPC_VERDE+'%',
+      blocoForte:'PPC',blocoResto:' semanal (%)',tituloTab:'PPC POR SEMANA',
+      itens:P.semanas.map(function(s){ return {lab:s.lab,pct:s.pct}; }),
+      cab:['SEMANA','PROGRAMADOS','CONCLUÍDOS','PPC'],
+      linhas:P.semanas.map(function(s){
+        return [{t:s.lab+(s.data?(' · '+s.data):''),al:'l'},{t:fmtBR(s.t)},{t:fmtBR(s.ok)},{t:s.pct+'%',b:true,cor:repCorPct(s.pct,PPC_VERDE,PPC_AMARELO)}];
+      }).concat([tot]),
+      nota:'Verde ≥ '+PPC_VERDE+'%, amarelo '+PPC_AMARELO+'–'+PPC_VERDE+'%, vermelho < '+PPC_AMARELO+'%.'});
+  }
+  function repSlideCausas(deck,P){
+    if(!P||!P.topAcum.length)return;
+    var top=P.topAcum.slice(0,10);
+    var corpo=pxCabecalho('Report · Last Planner · Causas de não cumprimento',
+      'Maior causa: '+top[0].nome+' — '+top[0].pct+'% dos '+P.totalNC+' compromissos não cumpridos',
+      'Últimas '+P.semanas.length+' semanas programadas');
+    var id=10, rels=[];
+    corpo+=pxTituloBloco(id++,PXG.esqX,pxCm(4.94),PXG.esqW,'Causas',' — % dos não cumpridos');
+    rels.push({tipo:'chart',i:deck.chart({cats:top.map(function(x){ return x.nome.length>40?(x.nome.slice(0,38)+'…'):x.nome; }),horiz:true,semLegenda:true,semEixoY:true,semGrade:true,aba:'Causas',series:[
+      {nome:'% dos não cumpridos',vals:top.map(function(x){ return x.pct; }),cor:'D64545',rotulo:true,corRotulo:PXC.tinta,posRotulo:'outEnd',szRotulo:1000,fmtRotulo:'0"%"'}]})});
+    corpo+=pxGraficoFrame(id++,PXG.esqX,pxCm(5.71),PXG.esqW,pxCm(12.2),'rId2');
+    var cardH=pxCm(13.1);
+    corpo+=pxCard(id,PXG.dirX,PXG.corpoY,PXG.dirW,cardH,'CAUSAS NO PERÍODO',PXH.tarja,PXC.escuro); id+=3;
+    var linhas=[[{t:'CAUSA'},{t:'OCORRÊNCIAS'},{t:'%'}]].concat(P.topAcum.slice(0,16).map(function(x){ return [{t:x.nome,al:'l'},{t:fmtBR(x.n)},{t:x.pct+'%',b:true}]; }))
+      .concat([[{t:'TOTAL',al:'l',b:true,fundo:PXC.cabec},{t:fmtBR(P.totalNC),b:true,fundo:PXC.cabec},{t:'100%',b:true,fundo:PXC.cabec}]]);
+    var c0=Math.round(PXG.tabW*0.6), cN=Math.round((PXG.tabW-c0)/2);
+    var nL=linhas.length-1, util=cardH-PXG.tabDY-pxCm(1.15);
+    var alt=Math.max(pxCm(0.34),Math.min(pxCm(0.75),Math.round(util/(nL+1.6))));
+    corpo+=pxTabela(id++,PXG.dirX+PXG.tabDX,PXG.corpoY+PXG.tabDY,[c0,cN,cN],linhas,{alt:alt,sz:nL>12?800:950,szCab:700});
+    corpo+=pxTexto(id++,PXG.dirX+PXG.tabDX,PXG.corpoY+cardH-pxCm(0.9),PXG.tabW,pxCm(0.8),'% sobre os compromissos não cumpridos do período.',{sz:800,cor:PXC.fraca,anchor:'ctr'});
+    deck.add(corpo,rels);
+  }
+  function repSlideIrr(deck,I){
+    if(!I||!I.sem.length)return;
+    var ult=I.sem[I.sem.length-1];
+    repSlideIndicador(deck,{olho:'Report · Restrições · IRR',aba:'IRR',meta:IRR_VERDE,piso:ATEND_AMARELO,
+      titulo:'IRR de '+(I.periodo==null?'—':(I.periodo+'%'))+' nas últimas '+I.sem.length+' semanas; '+ult.pct+'% na semana '+ult.lab,
+      sub:'Restrições removidas no prazo ÷ restrições com prazo vencido, pela semana do prazo · meta ≥ '+IRR_VERDE+'%',
+      blocoForte:'IRR',blocoResto:' semanal (%)',tituloTab:'IRR POR SEMANA DO PRAZO',
+      itens:I.sem.map(function(g){ return {lab:g.lab,pct:g.pct}; }),
+      cab:['SEMANA','VENCIAM','NO PRAZO','IRR'],
+      linhas:I.sem.map(function(g){ return [{t:g.lab,al:'l'},{t:fmtBR(g.tot)},{t:fmtBR(g.prazo)},{t:g.pct+'%',b:true,cor:repCorPct(g.pct,IRR_VERDE,ATEND_AMARELO)}]; }),
+      nota:'Obra inteira: IRR '+(I.geral==null?'—':(I.geral+'%'))+' · '+I.abertas+' restrição(ões) em aberto, '+I.atrasadas+' com prazo vencido.'});
+  }
+  async function repGerarPPTX(){
+    if(typeof JSZip==='undefined'){ alert('A biblioteca de compactação (JSZip) não carregou — recarregue a página.'); return; }
+    var c=repCfg();
+    if(!REP_BLOCOS.some(function(b){ return c.blocos[b[0]]; })){ alert('Marque ao menos um bloco do report.'); return; }
+    if((c.blocos.ppc||c.blocos.causas||c.blocos.irr)&&(!PPC_DASH.lido||!MP_LIDO))await repCarrega();
+    var d=repCurva();
+    var nome=(window._OBRA&&window._OBRA.nome)||(selectedObra&&selectedObra.nome)||'Obra';
+    var deck=pxDeck(), lb=pxLogoB64();
+    if(lb)deck.logo={b64:lb,w:304,h:90};
+    repSlideCapa(deck,d);
+    var pond=d.pondOrc?'Ponderada pelo orçamento':'Ponderada pela quantidade (o orçamento não tem itens vinculados)';
+    if(c.blocos.curva)repSlideCurva(deck,d,'total','Curva S geral','Report · Curva S geral',pond+' · semana de referência '+d.labRef+' · intervalo de '+d.janela.length+' semanas');
+    if(c.blocos.servicos)repServicos(d).forEach(function(si){
+      if(c.semServ[SERV[si].id])return;
+      repSlideCurva(deck,d,si,SERV[si].n,'Report · Curva S por serviço','Avanço físico do serviço'+(SERV[si].u?(' ('+SERV[si].u+')'):'')+' · semana de referência '+d.labRef+' · intervalo de '+d.janela.length+' semanas');
+    });
+    if(c.blocos.hist){
+      var G=repHist(d);
+      if(c.hist!=='equip')repSlideHist(deck,d,G,'mo');
+      if(c.hist!=='mo')repSlideHist(deck,d,G,'equip');
+    }
+    var P=((c.blocos.ppc||c.blocos.causas)&&PPC_DASH.lido)?repPpc():null;
+    if(c.blocos.ppc)repSlidePpc(deck,P);
+    if(c.blocos.causas)repSlideCausas(deck,P);
+    if(c.blocos.irr&&MP_LIDO)repSlideIrr(deck,repIrr());
+    if(deck.slides.length<2){ alert('Nada para apresentar com os blocos marcados: não há dados na janela escolhida.'); return; }
+    var blob=await pxZip(deck,nome);
+    var url=URL.createObjectURL(blob), a=document.createElement('a'); a.href=url;
+    a.download=(nome.replace(/[\\/:*?"<>|]+/g,'_').trim()||'obra')+'_report_'+d.labRef+'.pptx';
+    document.body.appendChild(a); a.click(); document.body.removeChild(a);
+    setTimeout(function(){ URL.revokeObjectURL(url); },2000);
+    toast('Report gerado: '+deck.slides.length+' slides, semana '+d.labRef+'.');
   }
   /* ================= Painel do Resumo do planejamento =================
    * Quatro leituras da obra lado a lado, todas de dados reais: onde o avanço está (Curva S), se
