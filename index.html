@@ -10784,6 +10784,26 @@
               :'Sem cenário prioritário: a obra abre na '+(activeBaseline()?('linha de base '+(activeBaseline().revisao||'')):'referência')+'.');
     go('cr-cenarios');
   }
+  /** Renomeia o cenário (ou a linha de base). Só o nome muda: o retrato e o carimbo de
+   *  "último salvamento" ficam como estão. */
+  async function cenarioRenomear(id){
+    var c=CENARIOS.filter(function(x){ return x.id===id; })[0]; if(!c)return;
+    if(OFFLINE_MODE){ alert('Sem conexão: o nome fica no banco.'); return; }
+    var novo=prompt('Novo nome do '+(c.tipo==='baseline'?('cenário da linha de base '+(c.revisao||'')):'cenário')+':',c.nome);
+    if(novo===null)return;
+    novo=novo.replace(/\s+/g,' ').trim();
+    if(!novo){ alert('O nome não pode ficar vazio.'); return; }
+    if(novo===c.nome)return;
+    if(CENARIOS.some(function(x){ return x.id!==id&&(x.nome||'').trim().toLowerCase()===novo.toLowerCase(); })&&
+       !confirm('Já existe um cenário chamado "'+novo+'". Usar o mesmo nome mesmo assim?'))return;
+    try{ await sbUpdateVerificado('cenarios',id,{nome:novo},'o nome do cenário'); }
+    catch(e){ alert('Não deu para renomear: '+((e&&e.message)||e)); return; }
+    var antes=c.nome; c.nome=novo;
+    if(CENARIO_VISTA&&CENARIO_VISTA.id===id)CENARIO_VISTA.nome=novo;
+    if(ACTIVE_CENARIO&&ACTIVE_CENARIO.id===id)ACTIVE_CENARIO.nome=novo;
+    toast('"'+antes+'" agora se chama "'+novo+'".');
+    go(current||'cr-cenarios');
+  }
   function cenPrioritarioBotao(c){
     var on=!!c.prioritario;
     return '<button class="iconbtn" data-cnprio="'+escAttr(c.id)+'" style="font-size:15px;'+(on?'color:var(--warn)':'opacity:.55')+'" title="'+
@@ -10811,7 +10831,7 @@
         (podeApagarCenario(c)
           ?('<button class="iconbtn" data-cndel="'+c.id+'" title="Apagar '+(c.tipo==='baseline'?('a linha de base '+escAttr(c.revisao||'')):'este cenário')+'">✕</button>')
           :('<button class="iconbtn" disabled title="'+escAttr(motivoNaoApaga(c))+'" style="opacity:.4;cursor:not-allowed">✕</button>'));
-      return '<tr'+(isActive?' style="outline:2px solid var(--accent);outline-offset:-2px"':'')+'><td style="white-space:nowrap"><b>'+escAttr(c.nome)+'</b></td><td style="white-space:nowrap">'+estado+'</td>'+cnSalvoCelula(c.id)+'<td class="r mono" style="white-space:nowrap">'+st.tw+' sem</td><td class="r mono" style="white-space:nowrap">'+st.peak+' equipes</td><td><div style="display:flex;gap:6px;flex-wrap:nowrap">'+acoes+'</div></td></tr>';
+      return '<tr'+(isActive?' style="outline:2px solid var(--accent);outline-offset:-2px"':'')+'><td style="white-space:nowrap"><b>'+escAttr(c.nome)+'</b> <button class="iconbtn" data-cnren="'+escAttr(c.id)+'" title="Renomear" style="font-size:12px;opacity:.7">✏</button></td><td style="white-space:nowrap">'+estado+'</td>'+cnSalvoCelula(c.id)+'<td class="r mono" style="white-space:nowrap">'+st.tw+' sem</td><td class="r mono" style="white-space:nowrap">'+st.peak+' equipes</td><td><div style="display:flex;gap:6px;flex-wrap:nowrap">'+acoes+'</div></td></tr>';
     }).join('');
     return head('Cenários','Salve alternativas completas (calendário, chuvas, produtividade, número de equipes e ajustes manuais), compare prazo e pico de recursos, e gere linhas de base (REV00, REV01...) ao longo da obra.',impBtn()+'<button class="btn primary" id="cnNovo">+ Cenário</button>')+
     (ACTIVE_CENARIO?('<div class="banner" style="margin-bottom:14px;background:var(--accent-soft);border-color:var(--accent)">Você está editando o cenário <b>"'+escAttr(ACTIVE_CENARIO.nome)+'"</b> — mexa no Calendário, nos Serviços ou no Tempo-Caminho à vontade, e volte aqui pra salvar ou trocar de cenário.'+
@@ -14169,6 +14189,147 @@
     toast('Matriz do médio prazo exportada.');
   }
 
+  /* ---------- Plano de ação (Excel) ----------
+   * A lista de restrições virada em plano: o que tem de ser resolvido, por quem, até quando e em
+   * que pé está. Sai das restrições que a aba Acompanhamento está mostrando (os filtros valem),
+   * com as colunas que a pessoa escolher — a escolha fica guardada neste navegador. */
+  var MP_PA_COLS=[
+    {k:'codigo',lab:'Código',w:10,v:function(r){ return r.codigo||''; }},
+    {k:'descricao',lab:'Restrição / ação',w:52,wrap:true,v:function(r){ return r.descricao||''; }},
+    {k:'categoria',lab:'Categoria',w:16,v:function(r){ return catMeta(r.categoria).label; }},
+    {k:'lote',lab:'Lote',w:14,v:function(r){ return mpLoteNome(r.lote_id)||''; }},
+    {k:'servico',lab:'Serviço',w:22,v:function(r){ return mpServNome(r.servico_id)||''; }},
+    {k:'pacote',lab:'Pacote de trabalho',w:18,v:function(r){ return r.pacote||''; }},
+    {k:'local',lab:'Local',w:16,v:function(r){ return r.local||''; }},
+    {k:'setor',lab:'Setor',w:16,v:function(r){ return r.setor||''; }},
+    {k:'responsavel',lab:'Responsável',w:22,v:function(r){ return r.responsavel||''; }},
+    {k:'ident',lab:'Identificada em',w:13,data:true,v:function(r){ return r.data_identificacao||''; }},
+    {k:'impacto',lab:'Data de impacto',w:13,data:true,v:function(r){ return mpLimite(r)||''; }},
+    {k:'prazo',lab:'Prev. de remoção',w:13,data:true,v:function(r){ return r.data_prazo||''; }},
+    {k:'conclusao',lab:'Removida em',w:13,data:true,v:function(r){ return r.status==='removida'?(r.data_conclusao||''):''; }},
+    {k:'situacao',lab:'Situação',w:20,sit:true,v:function(r){ return MP_SITS[mpSit(r)].lab; }},
+    {k:'atraso',lab:'Dias de atraso',w:10,num:true,v:function(r){ var a=mpAtraso(r); return a>0?a:''; }},
+    {k:'observacao',lab:'Observação',w:40,wrap:true,v:function(r){ return r.observacao||''; }}];
+  var MP_PA_PADRAO=['codigo','descricao','responsavel','prazo','situacao'];
+  function mpPaCfg(){
+    var c=null; try{ c=JSON.parse(safeStore.getItem('lps-tripoloni-plano-acao')||'null'); }catch(e){ c=null; }
+    c=c||{};
+    var ok=MP_PA_COLS.map(function(x){ return x.k; });
+    c.cols=(Array.isArray(c.cols)?c.cols:MP_PA_PADRAO).filter(function(k){ return ok.indexOf(k)>=0; });
+    if(!c.cols.length)c.cols=MP_PA_PADRAO.slice();
+    if(c.abertas==null)c.abertas=true;
+    if(['prazo','responsavel','situacao','codigo'].indexOf(c.ordem)<0)c.ordem='prazo';
+    return c;
+  }
+  var MP_PA_SIT_ORD={atrasada:0,sem_data:1,no_prazo:2,rem_atraso:3,rem_prazo:4,cancelada:5};
+  function mpPaLista(c){
+    var l=mpFiltrada().filter(function(r){ return !c.abertas||(r.status!=='removida'&&r.status!=='cancelada'); });
+    var cmp={
+      prazo:function(a,b){ return (a.data_prazo||'9999')<(b.data_prazo||'9999')?-1:((a.data_prazo||'9999')>(b.data_prazo||'9999')?1:0); },
+      responsavel:function(a,b){ return (a.responsavel||'~').localeCompare(b.responsavel||'~','pt-BR')||cmp.prazo(a,b); },
+      situacao:function(a,b){ return (MP_PA_SIT_ORD[mpSit(a)]-MP_PA_SIT_ORD[mpSit(b)])||cmp.prazo(a,b); },
+      codigo:function(a,b){ return String(a.codigo||'').localeCompare(String(b.codigo||''),'pt-BR',{numeric:true}); }};
+    return l.slice().sort(cmp[c.ordem]);
+  }
+  function mpPlanoAcaoDialogo(){
+    var c=mpPaCfg();
+    var back=document.createElement('div'); back.className='segmenu-backdrop';
+    var cont=function(){ return mpPaLista({abertas:back.querySelector('#mpPaAbertas').checked,ordem:'prazo'}).length; };
+    back.innerHTML='<div class="segmenu-panel card" style="max-width:600px;max-height:86vh;overflow:auto">'+
+      '<div class="eyebrow" style="margin-bottom:2px">Exportar plano de ação</div>'+
+      '<div class="note" style="margin-bottom:12px">Sai das restrições que a aba Acompanhamento está mostrando — os filtros de situação, categoria, setor, responsável e a busca valem aqui.</div>'+
+      '<div class="eyebrow" style="margin:0 0 6px">Colunas do plano</div>'+
+      '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:6px 12px;margin-bottom:8px">'+
+        MP_PA_COLS.map(function(x){
+          return '<label style="display:flex;align-items:center;gap:6px;font-size:13px;cursor:pointer"><input type="checkbox" data-pacol="'+x.k+'"'+(c.cols.indexOf(x.k)>=0?' checked':'')+'> '+x.lab+'</label>';
+        }).join('')+'</div>'+
+      '<div style="display:flex;gap:10px;margin-bottom:12px"><button class="btn" id="mpPaTodas" style="padding:3px 10px;font-size:12px">Todas</button>'+
+        '<button class="btn" id="mpPaPadrao" style="padding:3px 10px;font-size:12px">Padrão (restrição, responsável, data e situação)</button></div>'+
+      '<div style="display:flex;gap:16px;flex-wrap:wrap;align-items:center">'+
+        '<label style="display:flex;align-items:center;gap:6px;font-size:13px"><input type="checkbox" id="mpPaAbertas"'+(c.abertas?' checked':'')+'> Só as que ainda estão em aberto</label>'+
+        '<label style="font-size:13px">Ordenar por <select class="esel" id="mpPaOrdem">'+
+          [['prazo','Prev. de remoção'],['responsavel','Responsável'],['situacao','Situação (atrasadas primeiro)'],['codigo','Código']].map(function(o){
+            return '<option value="'+o[0]+'"'+(c.ordem===o[0]?' selected':'')+'>'+o[1]+'</option>'; }).join('')+'</select></label></div>'+
+      '<div class="note" id="mpPaConta" style="margin-top:10px"></div>'+
+      '<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px">'+
+        '<button class="btn" id="mpPaCancel">Cancelar</button><button class="btn primary" id="mpPaOk">↧ Exportar plano (.xlsx)</button></div></div>';
+    document.body.appendChild(back);
+    var atual=function(){ document.getElementById('mpPaConta').textContent=cont()+' restrição(ões) vão para o plano.'; };
+    atual();
+    var marca=function(lista){ back.querySelectorAll('[data-pacol]').forEach(function(cb){ cb.checked=lista.indexOf(cb.getAttribute('data-pacol'))>=0; }); };
+    back.querySelector('#mpPaTodas').addEventListener('click',function(){ marca(MP_PA_COLS.map(function(x){ return x.k; })); });
+    back.querySelector('#mpPaPadrao').addEventListener('click',function(){ marca(MP_PA_PADRAO); });
+    back.querySelector('#mpPaAbertas').addEventListener('change',atual);
+    var fim=function(){ back.remove(); };
+    back.addEventListener('pointerdown',function(e){ if(e.target===back)fim(); });
+    back.querySelector('#mpPaCancel').addEventListener('click',fim);
+    back.querySelector('#mpPaOk').addEventListener('click',function(){
+      var cols=[]; back.querySelectorAll('[data-pacol]').forEach(function(cb){ if(cb.checked)cols.push(cb.getAttribute('data-pacol')); });
+      if(!cols.length){ alert('Escolha ao menos uma coluna.'); return; }
+      var cfg={cols:cols,abertas:back.querySelector('#mpPaAbertas').checked,ordem:back.querySelector('#mpPaOrdem').value};
+      try{ safeStore.setItem('lps-tripoloni-plano-acao',JSON.stringify(cfg)); }catch(e){}
+      fim();
+      mpPlanoAcaoExportar(cfg).catch(function(e){ alert('Não deu para gerar o plano: '+((e&&e.message)||e)); });
+    });
+  }
+  async function mpPlanoAcaoExportar(c){
+    if(typeof ExcelJS==='undefined'){ alert('Biblioteca de planilha (ExcelJS) não carregou — recarregue a página.'); return; }
+    var lista=mpPaLista(c);
+    if(!lista.length){ alert('Nenhuma restrição para o plano com esses filtros.'); return; }
+    var cols=MP_PA_COLS.filter(function(x){ return c.cols.indexOf(x.k)>=0; });
+    var nome=(window._OBRA&&window._OBRA.nome)||(selectedObra&&selectedObra.nome)||'Obra';
+    var wb=new ExcelJS.Workbook(); wb.creator='LPS Tripoloni'; wb.created=new Date();
+    var ws=wb.addWorksheet('Plano de ação',{pageSetup:{orientation:'landscape',fitToPage:true,fitToWidth:1,fitToHeight:0,paperSize:9},
+      views:[{state:'frozen',ySplit:4}]});
+    ws.columns=cols.map(function(x){ return {width:x.w}; });
+    var t=ws.addRow(['Plano de ação — '+nome]); t.font={bold:true,size:14,color:{argb:'FF0E1A4A'}};
+    var filtros=[];
+    if(c.abertas)filtros.push('só em aberto');
+    if(MP_F.sit&&MP_F.sit!=='todas')filtros.push('situação: '+MP_SITS[MP_F.sit].lab);
+    if(MP_F.cat)filtros.push('categoria: '+catMeta(MP_F.cat).label);
+    if(MP_F.setor)filtros.push('setor: '+MP_F.setor);
+    if(MP_F.resp)filtros.push('responsável: '+MP_F.resp);
+    if(MP_F.q)filtros.push('busca: "'+MP_F.q+'"');
+    var sub=ws.addRow(['Gerado em '+fmtDate(new Date())+' · '+lista.length+' restrição(ões)'+(filtros.length?(' · '+filtros.join(' · ')):'')]);
+    sub.font={size:10,color:{argb:'FF5A6472'}};
+    ws.addRow([]);
+    var cab=ws.addRow(cols.map(function(x){ return x.lab; }));
+    cab.height=24;
+    cab.eachCell(function(cel){
+      cel.fill={type:'pattern',pattern:'solid',fgColor:{argb:'FF1F3A4D'}};
+      cel.font={bold:true,size:10,color:{argb:'FFFFFFFF'}};
+      cel.alignment={vertical:'middle',wrapText:true};
+    });
+    lista.forEach(function(r){
+      var vals=cols.map(function(x){
+        var v=x.v(r);
+        if(x.data)return v?new Date(v+'T12:00:00'):null;
+        return v;
+      });
+      var row=ws.addRow(vals);
+      row.alignment={vertical:'top'};
+      cols.forEach(function(x,i){
+        var cel=row.getCell(i+1);
+        cel.border={bottom:{style:'thin',color:{argb:'FFE2E6EC'}}};
+        if(x.wrap)cel.alignment={vertical:'top',wrapText:true};
+        if(x.data){ cel.numFmt='dd/mm/yyyy'; cel.alignment={vertical:'top',horizontal:'center'}; }
+        if(x.num)cel.alignment={vertical:'top',horizontal:'center'};
+        if(x.sit){
+          var cor=MP_SITS[mpSit(r)].cor.replace('#','').toUpperCase();
+          cel.fill={type:'pattern',pattern:'solid',fgColor:{argb:'FF'+cor}};
+          cel.font={bold:true,size:10,color:{argb:pickFont('#'+cor)==='#ffffff'?'FFFFFFFF':'FF0A0A0A'}};
+        }
+      });
+    });
+    ws.autoFilter={from:{row:4,column:1},to:{row:4,column:cols.length}};
+    var buf=await wb.xlsx.writeBuffer();
+    var blob=new Blob([buf],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
+    var url=URL.createObjectURL(blob), a=document.createElement('a'); a.href=url;
+    a.download='plano_de_acao_'+(nome.replace(/[\\/:*?"<>|]+/g,'_').trim()||'obra')+'_'+new Date().toISOString().slice(0,10)+'.xlsx';
+    document.body.appendChild(a); a.click(); document.body.removeChild(a);
+    setTimeout(function(){ URL.revokeObjectURL(url); },2000);
+    toast('Plano de ação exportado: '+lista.length+' restrição(ões), '+cols.length+' coluna(s).');
+  }
   /* ---------- Aba 2: Acompanhamento ---------- */
   function mpAcompHTML(){
     if(!MP.length)return '<div class="card"><div class="note">Nenhuma restrição registrada ainda. Lance a primeira na aba <b>Janela</b>.</div></div>';
@@ -14182,7 +14343,8 @@
       '<select class="esel" id="mpFSetor">'+mpOpts(Object.keys(setores).sort().map(function(x){return [x,x];}),MP_F.setor,'Todos os setores')+'</select>'+
       '<select class="esel" id="mpFResp">'+mpOpts(Object.keys(resps).sort().map(function(x){return [x,x];}),MP_F.resp,'Todos os responsáveis')+'</select>'+
       '<button class="btn" id="mpImport" style="margin-left:auto">↥ Importar Excel</button>'+
-      '<button class="btn" id="mpExport">↧ Exportar Excel</button></div>';
+      '<button class="btn" id="mpExport">↧ Exportar Excel</button>'+
+      '<button class="btn primary" id="mpPlanoAcao" title="Plano de ação em Excel: escolha as colunas (restrição, responsável, datas, situação…)">📋 Plano de ação</button></div>';
     var lista=mpFiltrada();
     var linhas=lista.map(function(r){
       var aberto=(MP_DET===r.id);
@@ -14494,6 +14656,7 @@
       if(el)el.addEventListener('change',function(){ MP_F[p[1]]=el.value; renderMedio(); });
     });
     var ex=document.getElementById('mpExport'); if(ex)ex.addEventListener('click',mpExportar);
+    var pa=document.getElementById('mpPlanoAcao'); if(pa)pa.addEventListener('click',mpPlanoAcaoDialogo);
     var im=document.getElementById('mpImport'); if(im)im.addEventListener('click',mpImportarArquivo);
     root.querySelectorAll('[data-mpdet]').forEach(function(b){ b.addEventListener('click',function(){
       var id=b.getAttribute('data-mpdet'); MP_DET=(MP_DET===id)?null:id; MP_EDIT=null; renderMedio();
@@ -18731,6 +18894,9 @@
       if(liveBase)liveBase.addEventListener('click',function(){ gerarLinhaDeBase(captureLiveSnapshot(),null); });
       var backLive=document.getElementById('cnBackLive');
       if(backLive)backLive.addEventListener('click',exitCenarioEdit);
+      document.querySelectorAll('[data-cnren]').forEach(function(b){
+        b.addEventListener('click',function(){ cenarioRenomear(b.getAttribute('data-cnren')); });
+      });
       document.querySelectorAll('[data-cnprio]').forEach(function(b){
         b.addEventListener('click',function(){
           var id=b.getAttribute('data-cnprio'), c=CENARIOS.filter(function(x){ return x.id===id; })[0];
