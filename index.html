@@ -606,6 +606,7 @@
   .mp-lotebtn{background:none;border:0;font:inherit;font-weight:700;color:inherit;cursor:pointer;padding:0;width:100%}
   .mp-lotebtn:hover{color:var(--accent);text-decoration:underline}
   .mp-vazia{display:block;width:100%;min-height:34px;background:none;border:0;cursor:pointer;border-radius:5px}
+  .mp-fora{flex:0 0 auto;background:none;border:1px dashed;border-radius:5px;padding:0 5px;margin:1px;font-size:11px;font-weight:700;cursor:pointer}
   .mp-vazia:hover{background:var(--elev);box-shadow:inset 0 0 0 1px var(--line)}
   /* Quebra por categoria/setor/responsável: tudo numa linha só, sem rolagem lateral. */
   .mpq{display:flex;align-items:center;gap:8px;padding:5px 0;font-size:12px;border-top:1px solid var(--line-2)}
@@ -1516,9 +1517,9 @@
   /* Os serviços da obra como estão no banco, guardados quando um cenário é aberto no editor
    * (o SERV passa a ser o do cenário). Serve para comparar a equipe típica do cenário com a
    * da obra. Recarregar a obra zera. */
-  var SERV_OBRA_VIVO=null, OBRA_MACRO_VIVO=null;
+  var SERV_OBRA_VIVO=null, OBRA_MACRO_VIVO=null, QTY_OBRA_VIVO=null;
   function aplicarCadastro(d){
-    SERV_OBRA_VIVO=null; EAP_MACRO_SNAP=null; OBRA_MACRO_VIVO=null;
+    SERV_OBRA_VIVO=null; EAP_MACRO_SNAP=null; OBRA_MACRO_VIVO=null; QTY_OBRA_VIVO=null;
     var obra=d.obra, svc=d.svc||[], lot=d.lot||[], q=d.q||[], rec=d.rec||[], apr=d.apr||[], cen=d.cen||[], prod=d.prod||[], apo=d.apo||[];
     SERV=svc.map(function(r,i){return {id:r.id,n:r.nome,u:r.unidade||'un',c:PALVARS[i%6],hex:r.cor||'#64748b',eq:r.teams||1,p:String(r.produtividade||0),lag:r.lag_semanas||0,cfg:r.config||{},codigo:r.codigo||'',eap:r.eap||'',grupo:r.grupo||''};});
     LOTS=lot.map(function(r){return r.nome;});
@@ -2038,7 +2039,9 @@
     document.body.classList.toggle('vendo',vendo);
     var chip=document.getElementById('vendoChipNome');
     if(chip)chip.textContent=vendo?CENARIO_VISTA.nome:'';
-    if(!isReadOnly()&&!vendo)return;
+    /* Nas telas da obra (produção, restrições, programação, PPC) não há essa confusão: o que se
+     * lança ali é da obra em qualquer cenário. Quem está vendo um continua podendo lançar. */
+    if(!isReadOnly()&&(!vendo||VIEWS_DA_OBRA[current]))return;
     var c=document.getElementById('content'); if(!c)return;
     c.querySelectorAll('input.einp,input.inp,textarea,input[type=color],input[data-cfgbool],input[data-teamprod],input[data-crewres],input[data-apoiocrewres],input[data-realres],input[data-svcvis],select:not([id])').forEach(function(el){ el.disabled=true; });
     var rx=/salvar|importar|adicionar|excluir|gerar linha|carregar|duplicar|aplicar|remover|limpar|modelo|exportar equipes|reiniciar|\+ /i;
@@ -11025,7 +11028,7 @@
     var g=(it.grupo||'').trim();
     if(g)return g;
     var sv=null;
-    SERV.forEach(function(s){ if(s.id===it.servico_id)sv=s; });
+    svcsOp().forEach(function(s){ if(s.id===it.servico_id)sv=s; });
     if(sv){
       var e=(typeof retiEtapaDe==='function')?retiEtapaDe(sv.id):null;
       if(e&&e.nome)return e.nome;
@@ -13556,7 +13559,9 @@
   window.MP_WIN=window.MP_WIN||6;
   window.MP_START=window.MP_START||HOJE_W;
   function mpWindowCells(){
-    var segsTodos=buildSchedule(); var tw=1; segsTodos.forEach(function(s){tw=Math.max(tw,s.start+s.dur-1);});
+    var segsTodos=segsObra(); var tw=1; segsTodos.forEach(function(s){tw=Math.max(tw,s.start+s.dur-1);});
+    // a janela alcança toda restrição lançada, mesmo que o cenário aberto termine antes dela
+    MP.forEach(function(r){ if(r.semana!=null&&(window._LOTIDS||[]).indexOf(r.lote_id)>=0)tw=Math.max(tw,+r.semana||0); });
     var segs=viewSegs(segsTodos);   // filtro global de lotes; o horizonte continua o da obra inteira
     var win=window.MP_WIN;
     var start,end;
@@ -13631,7 +13636,7 @@
     return 0;
   }
   function mpLoteNome(id){ var i=(window._LOTIDS||[]).indexOf(id); return i>=0?LOTS[i]:''; }
-  function mpServNome(id){ var s=SERV.filter(function(x){return x.id===id;})[0]; return s?s.n:''; }
+  function mpServNome(id){ var s=svcsOp().filter(function(x){return x.id===id;})[0]; return s?s.n:''; }
   function mpProxCodigo(){
     var max=0;
     MP.forEach(function(r){ var m=/(\d+)\s*$/.exec(r.codigo||''); if(m)max=Math.max(max,+m[1]); });
@@ -14008,7 +14013,7 @@
     };
     // de-para de pacote -> serviço e local -> lote, só quando o nome bate
     var semSigla=function(x){ return x.replace(/^[A-Z0-9]{1,5}\s*[-–]\s*/,''); };
-    var servPorNome={}; SERV.forEach(function(sv){ var k=mpNorm(sv.n); servPorNome[k]=sv.id; servPorNome[semSigla(k)]=sv.id; });
+    var servPorNome={}; svcsOp().forEach(function(sv){ var k=mpNorm(sv.n); servPorNome[k]=sv.id; servPorNome[semSigla(k)]=sv.id; });
     var lotePorNome={}; (window._LOTIDS||[]).forEach(function(id,i){ lotePorNome[mpNorm(LOTS[i])]=id; });
 
     var novas=[], divergencias=[], semData=0, casouServ=0, casouLote=0, ignoradas=0;
@@ -14147,7 +14152,7 @@
   function mpFormHTML(){
     var f=MP_FORM;
     var lotes=(window._LOTIDS||[]).map(function(id,i){return [id,LOTS[i]];});
-    var servs=SERV.map(function(s){return [s.id,s.n];});
+    var servs=svcsOp().map(function(s){return [s.id,s.n];});
     var catChips=MP_CATS.map(function(c){
       var on=(f.cat||'mao_de_obra')===c.id;
       return '<button class="mp-catchip" data-mpcat="'+c.id+'" style="border-color:'+c.color+';'+(on?'background:'+c.color+';color:'+pickFont(c.color):'color:var(--ink)')+'">'+c.label+'</button>';
@@ -14204,13 +14209,28 @@
   }
 
   /* ---------- Aba 1: Janela ---------- */
+  /** Restrições desta semana e lote que não têm bloco onde aparecer: o cenário aberto não prevê
+   *  aquele serviço (ou equipe) ali, ou ela foi lançada só no lote. A restrição é da obra, então
+   *  aparece do mesmo jeito. Devolve [{key,rs}]. */
+  function mpForaDosBlocos(porCelula,subs,w,li){
+    var tem={}, pre=w+'::'+li+'::'; (subs||[]).forEach(function(sc){ tem[sc.key]=1; });
+    return Object.keys(porCelula).filter(function(k){ return k.indexOf(pre)===0&&!tem[k]; })
+      .map(function(k){ return {key:k,rs:porCelula[k]}; });
+  }
+  function mpForaHTML(x){
+    var pend=x.rs.filter(function(r){ return r.status!=='removida'&&r.status!=='cancelada'; });
+    var cor=catMeta((pend[0]||x.rs[0]).categoria).color;
+    return '<button class="mp-fora" data-mpnova="'+x.key+'" style="border-color:'+cor+';color:'+cor+'" title="'+
+      escAttr(x.rs.map(function(r){ return (r.codigo||'')+' '+(mpServNome(r.servico_id)||'sem serviço')+' — '+(r.descricao||''); }).join('\n')+
+        '\n\nSem bloco previsto neste cronograma para esta semana.')+'">▲'+x.rs.length+'</button>';
+  }
   function mpJanelaHTML(){
     var wc=mpWindowCells();
     var porCelula={};
     MP.forEach(function(r){
       if(r.semana==null||!r.lote_id)return;
       var li=(window._LOTIDS||[]).indexOf(r.lote_id); if(li<0)return;
-      var si=SERV.map(function(s){return s.id;}).indexOf(r.servico_id);
+      var si=svcsOp().map(function(s){return s.id;}).indexOf(r.servico_id);
       var k=r.semana+'::'+li+'::'+si+'::'+(r.equipe||1);
       (porCelula[k]||(porCelula[k]=[])).push(r);
     });
@@ -14251,6 +14271,8 @@
       for(var ci=0;ci<wc.lotIdxs.length;ci++){
         var li=wc.lotIdxs[ci];
         var subs=wc.cell[w+'::'+li];
+        var fora=mpForaDosBlocos(porCelula,subs,w,li).map(mpForaHTML).join('');
+        if(!subs&&fora){ tds+='<td class="cell"><div class="tcm-row" style="min-height:34px">'+fora+'<button class="mp-vazia" data-mpnova="'+w+'::'+li+'::-1::1" title="Nova restrição" style="flex:1;width:auto"></button></div></td>'; continue; }
         if(!subs){ tds+='<td class="cell"><button class="mp-vazia" data-mpnova="'+w+'::'+li+'::-1::1" title="Nova restrição"></button></td>'; continue; }
         var inner=subs.map(function(sc,i){
           var rs=porCelula[sc.key]||[];
@@ -14259,7 +14281,7 @@
           var badge=rs.length?'<span class="mp-badge" style="background:'+ring+'">'+rs.length+'</span>':'';
           return '<button class="tcm-seg mp-cell" data-mpnova="'+sc.key+'" style="flex:'+Math.max(sc.qty,1)+' 1 0;background:'+sc.color+';color:'+pickFont(sc.color)+(i>0?';border-left:1px dashed rgba(255,255,255,.6)':'')+(ring?';box-shadow:inset 0 0 0 3px '+ring:'')+'">'+fmtBR(sc.qty)+badge+'</button>';
         }).join('');
-        tds+='<td class="cell"><div class="tcm-row" style="min-height:34px">'+inner+'</div></td>';
+        tds+='<td class="cell"><div class="tcm-row" style="min-height:34px">'+inner+fora+'</div></td>';
       }
       body+='<tr><td class="dt">'+fmtDate(d)+'</td><td class="wk">'+rotSem(d)+'</td>'+tds+'</tr>';
     }
@@ -14283,7 +14305,7 @@
     MP.forEach(function(r){
       if(r.semana==null||!r.lote_id)return;
       var li=lotIds.indexOf(r.lote_id); if(li<0)return;
-      var si=-1; SERV.forEach(function(x,i){ if(x.id===r.servico_id)si=i; });
+      var si=-1; svcsOp().forEach(function(x,i){ if(x.id===r.servico_id)si=i; });
       var k=r.semana+'::'+li+'::'+si+'::'+(r.equipe||1);
       (porCelula[k]||(porCelula[k]=[])).push(r);
     });
@@ -14300,7 +14322,8 @@
       for(var ci=0;ci<wc.lotIdxs.length;ci++){
         var li=wc.lotIdxs[ci];
         var subs=wc.cell[w+'::'+li]||[];
-        if(!subs.length){ linha.push(''); marca.push(null); continue; }
+        var fora=mpForaDosBlocos(porCelula,subs,w,li);
+        if(!subs.length&&!fora.length){ linha.push(''); marca.push(null); continue; }
         var txt=[], rs=[];
         subs.forEach(function(sc){
           var lista=porCelula[sc.key]||[];
@@ -14308,8 +14331,16 @@
           rs=rs.concat(pend);
           txt.push(relSigla(SERV[sc.si])+' '+fmtBR(sc.qty)+(pend.length?(' ▲'+pend.length):''));
         });
+        fora.forEach(function(x){
+          var pend=x.rs.filter(function(r){ return r.status!=='removida'&&r.status!=='cancelada'; });
+          if(!pend.length)return;
+          rs=rs.concat(pend);
+          var svF=svcsOp()[+x.key.split('::')[2]];
+          txt.push((svF?relSigla(svF)+' ':'')+'▲'+pend.length);
+        });
         linha.push(txt.join(' | '));
-        marca.push({n:rs.length,cat:rs.length?catMeta(rs[0].categoria).color:'',cor:subs[0].color,
+        if(!txt.length){ marca.push(null); continue; }
+        marca.push({n:rs.length,cat:rs.length?catMeta(rs[0].categoria).color:'',cor:(subs[0]||{color:'#ffffff'}).color,
           dica:rs.map(function(r){ return (r.codigo||'')+' '+(r.descricao||''); }).join(' / ')});
       }
       var row=ws.addRow(linha);
@@ -14333,7 +14364,7 @@
       if(r.semana==null||r.semana<wc.start||r.semana>wc.end)return;
       var li=lotIds.indexOf(r.lote_id);
       if(li>=0&&wc.lotIdxs.indexOf(li)<0)return;   // fora dos lotes em exibição
-      var sv=SERV.filter(function(x){ return x.id===r.servico_id; })[0];
+      var sv=svcsOp().filter(function(x){ return x.id===r.servico_id; })[0];
       var sit=MP_SITS[mpSit(r)]||{lab:''};
       var lin=wsR.addRow([r.semana,rotSem(mondayOf(r.semana)),fmtDate(mondayOf(r.semana)),
         li>=0?LOTS[li]:'',sv?sv.n:'',r.equipe||'',r.codigo||'',r.descricao||'',
@@ -14547,7 +14578,7 @@
   var MP_EDIT=null;
   function mpEditHTML(r){
     var lotes=(window._LOTIDS||[]).map(function(id,i){ return [id,LOTS[i]]; });
-    var servs=SERV.map(function(sv){ return [sv.id,sv.n]; });
+    var servs=svcsOp().map(function(sv){ return [sv.id,sv.n]; });
     var setores=mpSetores(); if(r.setor&&setores.indexOf(r.setor)<0)setores.push(r.setor);
     var inp=function(id,val,o){ o=o||{}; return '<input id="'+id+'" class="einp" style="width:100%"'+(o.tipo?' type="'+o.tipo+'"':'')+
       (o.list?' list="'+o.list+'"':'')+' value="'+escAttr(val||'')+'"'+(o.ph?' placeholder="'+escAttr(o.ph)+'"':'')+'>'; };
@@ -14797,7 +14828,7 @@
     root.querySelectorAll('[data-mpnova]').forEach(function(b){ b.addEventListener('click',function(){
       var p=b.getAttribute('data-mpnova').split('::'), li=+p[1], si=+p[2];
       MP_FORM={cat:'mao_de_obra', semana:+p[0], equipe:+p[3]||null,
-        loteId:(window._LOTIDS||[])[li]||'', servicoId:(si>=0&&SERV[si])?SERV[si].id:''};
+        loteId:(window._LOTIDS||[])[li]||'', servicoId:(si>=0&&svcsOp()[si])?svcsOp()[si].id:''};
       renderMedio();
       var d=document.getElementById('mpDesc'); if(d)d.focus();
     }); });
@@ -15000,7 +15031,7 @@
   function progSugestoes(w){
     var sug=[], ids=window._LOTIDS||[];
     // --- Tempo-Caminho: serviços ativos na semana, agrupados por trecho de lotes ---
-    var segs=viewSegs(buildSchedule());
+    var segs=viewSegs(segsObra());
     var porSvc={};
     segs.forEach(function(sg){
       var i=w-sg.start; if(i<0||i>=sg.dur)return;
@@ -15056,7 +15087,7 @@
   }
   function progNomeItem(it){
     if(it.etapa)return it.etapa;
-    var s=SERV.filter(function(x){return x.id===it.servico_id;})[0];
+    var s=svcsOp().filter(function(x){return x.id===it.servico_id;})[0];
     return (s&&s.n)||it.descricao||'—';
   }
   function progLoteSel(it,campo){
@@ -15099,7 +15130,7 @@
       });
       grupos.sort(function(a,b){ if(a==='(sem grupo)')return 1; if(b==='(sem grupo)')return -1; return a.localeCompare(b); });
       var linhaDoItem=function(it){
-        var svcOpts='<option value="">— livre —</option>'+SERV.map(function(s){ return '<option value="'+escAttr(s.id||'')+'"'+(s.id===it.servico_id?' selected':'')+'>'+escAttr(s.n)+'</option>'; }).join('');
+        var svcOpts='<option value="">— livre —</option>'+svcsOp().map(function(s){ return '<option value="'+escAttr(s.id||'')+'"'+(s.id===it.servico_id?' selected':'')+'>'+escAttr(s.n)+'</option>'; }).join('');
         var mostraCausa=(it.status==='nao_concluido'||it.status==='parcial');
         var causaSel='<select class="esel" data-pitem="'+it.id+'" data-pcampo="causa_id" style="width:160px"'+(mostraCausa?'':' disabled')+'><option value="">— causa —</option>'+
           PROG_CAUSAS.map(function(cz){ return '<option value="'+cz.id+'"'+(cz.id===it.causa_id?' selected':'')+'>'+escAttr(cz.nome)+'</option>'; }).join('')+'</select>';
@@ -15182,7 +15213,7 @@
     return n;
   }
   function progNomeServico(it){
-    var s=SERV.filter(function(x){ return x.id===it.servico_id; })[0];
+    var s=svcsOp().filter(function(x){ return x.id===it.servico_id; })[0];
     var n=s?s.n:(it.etapa||it.descricao||'(livre)');
     return it.etapa?(n+' · '+it.etapa):n;
   }
@@ -15194,7 +15225,7 @@
     return (LOTS[a]||'')+' → '+(LOTS[b]||'');
   }
   function progUnidade(it){
-    var s=SERV.filter(function(x){ return x.id===it.servico_id; })[0];
+    var s=svcsOp().filter(function(x){ return x.id===it.servico_id; })[0];
     return s?s.u:'';
   }
   /** Exporta a semana aberta pros encarregados, em duas leituras no mesmo arquivo:
@@ -15690,7 +15721,7 @@
     });
     var servDe={}, servSemPar=[];
     var svcPorCodigo={}, svcPorNome={};
-    SERV.forEach(function(s){ if(s.codigo)svcPorCodigo[estNorm(s.codigo)]=s.id; svcPorNome[estNorm(s.n)]=s.id; });
+    svcsOp().forEach(function(s){ if(s.codigo)svcPorCodigo[estNorm(s.codigo)]=s.id; svcPorNome[estNorm(s.n)]=s.id; });
     // O código da EAP é mais grosso que o item: na planilha, T04 cobre "2.2.1 CFT 01" e
     // "2.2.2 CFT 02" ao mesmo tempo. Então o nome manda, e o código só vale quando aparece
     // uma única vez — senão dois serviços diferentes cairiam no mesmo do app.
@@ -15800,7 +15831,7 @@
       // o serviço do app selecionado e marcado com ✓ — e dá pra corrigir ali mesmo se o
       // casamento automático errou.
       var opt=function(sel){
-        return '<option value="">— ignorar —</option>'+SERV.map(function(s){
+        return '<option value="">— ignorar —</option>'+svcsOp().map(function(s){
           return '<option value="'+s.id+'"'+(s.id===sel?' selected':'')+'>'+escAttr(s.n)+'</option>';
         }).join('');
       };
@@ -15907,7 +15938,7 @@
     if(!carregados.length)return '<div class="card" style="margin-bottom:10px">'+cab+
       '<div class="note" style="margin-top:10px">Abra um lote abaixo, ou carregue todos, pra ver o resumo.</div></div>';
     var espac=LOTE_ESPAC[0]||20;
-    var linhas=SERV.map(function(sv){
+    var linhas=svcsOp().map(function(sv){
       var nTot=0,nFim=0,proj=0,real=0,nAnd=0;
       carregados.forEach(function(loteId){
         var vol=ESTACA_VOL[loteId]||{}, ap=ESTACA_AVANCO[loteId]||{};
@@ -16040,8 +16071,8 @@
   /** Preenchimento em massa: escolhe um trecho (de/até, em metros) + serviço + campo (início/
    * término) + data, e aplica a mesma data a todas as estacas do trecho de uma vez. */
   function estBulkFillHTML(li){
-    if(!SERV.length)return '';
-    var svcOpts=SERV.map(function(s,i){return '<option value="'+i+'">'+s.n+'</option>';}).join('');
+    if(!svcsOp().length)return '';
+    var svcOpts=svcsOp().map(function(s,i){return '<option value="'+i+'">'+s.n+'</option>';}).join('');
     return '<div style="background:var(--elev);border-radius:8px;padding:10px 12px;margin-bottom:10px">'+
       '<div style="font-size:11.5px;color:var(--muted);margin-bottom:6px">Preencher um trecho de uma vez</div>'+
       '<div style="display:flex;gap:10px;align-items:end;flex-wrap:wrap">'+
@@ -16054,13 +16085,13 @@
       '</div></div>';
   }
   function estMatrizHTML(li,loteId,estacas){
-    if(!SERV.length)return '<div class="note">Cadastre serviços antes de lançar quantidades/avanço.</div>';
+    if(!svcsOp().length)return '<div class="note">Cadastre serviços antes de lançar quantidades/avanço.</div>';
     var qtyMap=ESTACA_QTY[loteId]||{}, apMap=ESTACA_AVANCO[loteId]||{};
-    var totals=SERV.map(function(){return 0;});
-    var groupHead=SERV.map(function(s){var hex=svcColor(s);return '<th colspan="3" class="estgrp" style="background:'+hex+';color:'+pickFont(hex)+'">'+s.n+'</th>';}).join('');
-    var subHead=SERV.map(function(){return '<th class="r">Qtd</th><th>Início</th><th>Término</th>';}).join('');
+    var totals=svcsOp().map(function(){return 0;});
+    var groupHead=svcsOp().map(function(s){var hex=svcColor(s);return '<th colspan="3" class="estgrp" style="background:'+hex+';color:'+pickFont(hex)+'">'+s.n+'</th>';}).join('');
+    var subHead=svcsOp().map(function(){return '<th class="r">Qtd</th><th>Início</th><th>Término</th>';}).join('');
     var body=estacas.map(function(e){
-      var cells=SERV.map(function(s,si){
+      var cells=svcsOp().map(function(s,si){
         var kq=e.id+'::'+s.id, qval=ESTACA_QTY_DIRTY.hasOwnProperty(kq)?ESTACA_QTY_DIRTY[kq]:(qtyMap[kq]||0);
         totals[si]+=(+qval||0);
         var ap=apMap[kq]||{inicio:'',fim:''};
@@ -16070,7 +16101,7 @@
       }).join('');
       return '<tr><td class="mono">'+estLabel(escAttr(LOTS[li]),e.dist)+'</td>'+cells+'<td><button class="iconbtn" data-delest="'+e.id+'" data-lote="'+loteId+'" title="Remover estaca">✕</button></td></tr>';
     }).join('');
-    var totRow='<tr style="font-weight:700"><td>Total</td>'+SERV.map(function(s,si){return '<td class="r num">'+fmtBR(totals[si])+'</td><td></td><td></td>';}).join('')+'<td></td></tr>';
+    var totRow='<tr style="font-weight:700"><td>Total</td>'+svcsOp().map(function(s,si){return '<td class="r num">'+fmtBR(totals[si])+'</td><td></td><td></td>';}).join('')+'<td></td></tr>';
     return '<div class="tbl-wrap est-compact"><table class="edtbl compact"><thead><tr><th rowspan="2">Estaca</th>'+groupHead+'<th rowspan="2"></th></tr><tr>'+subHead+'</tr></thead><tbody>'+body+totRow+'</tbody></table></div>';
   }
   async function syncEstacasComprimento(li,loteId){
@@ -16115,11 +16146,11 @@
       var tks=Object.keys(touched);
       for(var j=0;j<tks.length;j++){
         var tp=tks[j].split('::'), loteId2=tp[0], sid=tp[1];
-        var li2=(window._LOTIDS||[]).indexOf(loteId2), si2=-1; SERV.forEach(function(s,idx){if(s.id===sid)si2=idx;});
+        var li2=(window._LOTIDS||[]).indexOf(loteId2), si2=-1; svcsOp().forEach(function(s,idx){if(s.id===sid)si2=idx;});
         if(li2<0||si2<0)continue;
         var sum=0; (ESTACAS[loteId2]||[]).forEach(function(e){sum+=(ESTACA_QTY[loteId2]||{})[e.id+'::'+sid]||0;});
-        await sbUpsertQuantidade(selectedObra.id,loteId2,sid,sum,SERV[si2].u);
-        QTY[li2][si2]=sum;
+        await sbUpsertQuantidade(selectedObra.id,loteId2,sid,sum,svcsOp()[si2].u);
+        QTY[li2][si2]=sum; if(QTY_OBRA_VIVO)QTY_OBRA_VIVO[loteId2+'::'+sid]=sum;
       }
       renderProd(); toast('Quantidades por estaca salvas — total do(s) lote(s) atualizado.');
     }catch(e){ alert('Falha ao salvar: '+((e&&e.message)||e)); }
@@ -16272,8 +16303,8 @@
           if(qtyM[k]>0){ qtd=qtyM[k]; fonte='cadastrada'; }
         } else {
           var li=(window._LOTIDS||[]).indexOf(loteId), si=-1;
-          SERV.forEach(function(sv,ix){ if(sv.id===servicoId)si=ix; });
-          var plan=(li>=0&&si>=0)?orcNum((QTY[li]||[])[si]):0;
+          svcsOp().forEach(function(sv,ix){ if(sv.id===servicoId)si=ix; });
+          var plan=(li>=0&&si>=0)?qtdObra(li,si):0;
           var R=rateioCache[ck];
           if(R===undefined)R=rateioCache[ck]=estPesosDoServico(loteId,servicoId);
           var peso=R.peso[k]||0;
@@ -16460,7 +16491,7 @@
   }
   function cargasAchaServico(palavra){
     var alvo=estNorm(palavra), achou=-1;
-    SERV.forEach(function(s,i){ if(achou<0&&estNorm(s.n).indexOf(alvo)>=0)achou=i; });
+    svcsOp().forEach(function(s,i){ if(achou<0&&estNorm(s.n).indexOf(alvo)>=0)achou=i; });
     return achou;
   }
   /** Lê as linhas e devolve o que seria gravado, sem gravar nada. */
@@ -16527,7 +16558,7 @@
   function cargasDialogo(linhas,nomeArq){
     var back=document.createElement('div'); back.className='segmenu-backdrop';
     var svcOpts=function(sel){
-      return SERV.map(function(s,i){
+      return svcsOp().map(function(s,i){
         return '<option value="'+i+'"'+(i===sel?' selected':'')+'>'+escAttr(s.n)+' ('+escAttr(s.u)+')</option>';
       }).join('');
     };
@@ -16560,8 +16591,8 @@
         ok.disabled=true; return;
       }
       var siC=+back.querySelector('#cgCorte').value, siA=+back.querySelector('#cgAterro').value;
-      var nomeC=SERV[siC]?SERV[siC].n:'—', nomeA=SERV[siA]?SERV[siA].n:'—';
-      var ids=[SERV[siC]&&SERV[siC].id,SERV[siA]&&SERV[siA].id].filter(Boolean);
+      var nomeC=svcsOp()[siC]?svcsOp()[siC].n:'—', nomeA=svcsOp()[siA]?svcsOp()[siA].n:'—';
+      var ids=[svcsOp()[siC]&&svcsOp()[siC].id,svcsOp()[siA]&&svcsOp()[siA].id].filter(Boolean);
       var apagar=(window.PROD_LIST||[]).filter(function(r){ return ids.indexOf(r.servId)>=0; }).length;
       var nao=Object.keys(prev.semLote).sort(function(a,b){ return prev.semLote[b]-prev.semLote[a]; });
       /* As cargas mostradas aqui sao as que VIRAM volume. Somar o total do arquivo deixaria
@@ -16579,8 +16610,8 @@
       };
       alvo.innerHTML=
         lin('Período',prev.semanas+' semana(s) · '+brDate(prev.ini)+' a '+brDate(prev.fim))+
-        lin(escAttr(nomeC),fmtBR(cC)+' cargas → <b>'+fmtBR(vC)+'</b> '+escAttr(SERV[siC]?SERV[siC].u:''))+
-        lin(escAttr(nomeA),fmtBR(cA)+' cargas → <b>'+fmtBR(vA)+'</b> '+escAttr(SERV[siA]?SERV[siA].u:''))+
+        lin(escAttr(nomeC),fmtBR(cC)+' cargas → <b>'+fmtBR(vC)+'</b> '+escAttr(svcsOp()[siC]?svcsOp()[siC].u:''))+
+        lin(escAttr(nomeA),fmtBR(cA)+' cargas → <b>'+fmtBR(vA)+'</b> '+escAttr(svcsOp()[siA]?svcsOp()[siA].u:''))+
         lin('Bota-fora em espera e outros destinos (não entram)',fmtBR(prev.cargas.bf)+' + '+fmtBR(prev.cargas.outros)+' cargas','nota')+
         lin('Lançamentos a gravar','<b>'+prev.itens.length+'</b>')+
         (nao.length?('<div class="banner" style="margin-top:10px;color:var(--warn)"><div>Sem lote correspondente — estas linhas <b>não</b> serão gravadas: '+
@@ -16613,7 +16644,7 @@
     pinta();
   }
   async function cargasGravar(prev,m3,siCorte,siAterro){
-    var idDe={corte:SERV[siCorte]&&SERV[siCorte].id, aterro:SERV[siAterro]&&SERV[siAterro].id};
+    var idDe={corte:svcsOp()[siCorte]&&svcsOp()[siCorte].id, aterro:svcsOp()[siAterro]&&svcsOp()[siAterro].id};
     var ids=[idDe.corte,idDe.aterro].filter(Boolean);
     if(!ids.length)throw new Error('Serviço de corte ou aterro não encontrado.');
     var ups=[];
@@ -16800,7 +16831,7 @@
       cols.push({ano:isoAno(dp),sem:isoWeek(dp),iso:dp.toISOString().slice(0,10),mes:dp.getMonth(),plano:true});
     }
     var MESES=['Janeiro','Fevereiro','Março','Abril','Maio','Junho','Julho','Agosto','Setembro','Outubro','Novembro','Dezembro'];
-    var serv=(typeof SERV!=='undefined'?SERV:[]);
+    var serv=(svcsOp()||[]);
     var wb=XLSX.utils.book_new();
     [['CContratual','CONTRATUAL — previsto do contrato (linha de base vendida)'],
      ['CExecutivo','EXECUTIVO — previsto replanejado'],
@@ -17234,7 +17265,7 @@
   function importarBancosArquivo(){
     if(!selectedObra){ alert('Abra uma obra primeiro.'); return; }
     if(isReadOnly()){ toast('Seu perfil é só de visualização.'); return; }
-    if(!SERV.length){ alert('Cadastre os serviços antes de importar a produção.'); return; }
+    if(!svcsOp().length){ alert('Cadastre os serviços antes de importar a produção.'); return; }
     pickExcelFile(function(file){
       readWorkbookFile(file).then(function(wb){
         var abas=bdpLer(wb);
@@ -17264,7 +17295,7 @@
     });
     var opts=function(k){
       return '<option value="-1"'+(k<0?' selected':'')+'>— não importar —</option>'+
-        SERV.map(function(s,i){ return '<option value="'+i+'"'+(i===k?' selected':'')+'>'+escAttr(s.n)+'</option>'; }).join('');
+        svcsOp().map(function(s,i){ return '<option value="'+i+'"'+(i===k?' selected':'')+'>'+escAttr(s.n)+'</option>'; }).join('');
     };
     var blocos=abas.map(function(A,ai){
       var medOpts=BDP_MEDIDAS.filter(function(m){ return A.tem[m[0]]; })
@@ -17343,12 +17374,12 @@
         });
       });
       var ids={};
-      Object.keys(R.porServ).forEach(function(si){ if(SERV[si])ids[SERV[si].id]=1; });
+      Object.keys(R.porServ).forEach(function(si){ if(svcsOp()[si])ids[svcsOp()[si].id]=1; });
       var apagar=(window.PROD_LIST||[]).filter(function(r){ return ids[r.servId]; }).length;
       var nao=Object.keys(R.semLote).sort(function(a,b){ return R.semLote[b]-R.semLote[a]; });
       var listaServ=Object.keys(R.porServ).map(function(si){
         return '<div style="display:flex;justify-content:space-between;gap:14px;padding:5px 0;border-bottom:1px solid var(--line-2)">'+
-          '<span>'+escAttr(SERV[si].n)+'</span><span class="mono"><b>'+fmtBR(R.porServ[si])+'</b> '+escAttr(SERV[si].u)+'</span></div>';
+          '<span>'+escAttr(svcsOp()[si].n)+'</span><span class="mono"><b>'+fmtBR(R.porServ[si])+'</b> '+escAttr(svcsOp()[si].u)+'</span></div>';
       }).join('');
       back.querySelector('#bdpResumo').innerHTML=
         (listaServ||'<div class="note">Nenhum serviço ligado ainda.</div>')+
@@ -17400,7 +17431,7 @@
   }
   async function bdpGravar(R){
     var ids=[];
-    Object.keys(R.porServ).forEach(function(si){ if(SERV[si])ids.push(SERV[si].id); });
+    Object.keys(R.porServ).forEach(function(si){ if(svcsOp()[si])ids.push(svcsOp()[si].id); });
     if(!ids.length)throw new Error('Nenhum serviço ligado.');
     /* Uma linha de produção por dia × lote × serviço: o banco tem uma linha por viagem, e
      * gravar cada viagem encheria a produção de milhares de registros que dizem a mesma coisa. */
@@ -17411,7 +17442,7 @@
     });
     var ups=Object.keys(acc).map(function(k){
       var pr=k.split('::');
-      return {id:newUuid(),obra_id:selectedObra.id,servico_id:SERV[+pr[2]].id,
+      return {id:newUuid(),obra_id:selectedObra.id,servico_id:svcsOp()[+pr[2]].id,
               lote_id:(window._LOTIDS||[])[+pr[1]],data:pr[0],quantidade:acc[k],
               observacao:'Bancos da planilha de acompanhamento'};
     }).filter(function(u){ return u.lote_id; });
@@ -17452,7 +17483,7 @@
    *   servicos:[si…], maxPorServico:{si→qtd}, totalSemana:{segunda::si→qtd},
    *   totalLote:{li::si→qtd}} */
   function realizadoQuadro(){
-    var idxS={}; SERV.forEach(function(sv,i){ idxS[sv.id]=i; });
+    var idxS={}; svcsOp().forEach(function(sv,i){ idxS[sv.id]=i; });
     var lotIds=window._LOTIDS||[];
     var dados={}, usaLote={}, usaSvc={}, maxS={}, totSem={}, totLote={}, ini='', fim='';
     (window.PROD_LIST||[]).forEach(function(r){
@@ -17490,7 +17521,7 @@
     }
     var hoje=todayISO();
     function faixa(si,q,titulo){
-      var sv=SERV[si], mx=Q.maxPorServico[si]||1;
+      var sv=svcsOp()[si], mx=Q.maxPorServico[si]||1;
       var a=0.25+0.75*Math.min(1,q/mx);
       var cor=corComAlfa(svcColor(sv),a);
       return '<div class="rq-faixa" style="background:'+cor+';color:'+(a>0.55?pickFont(svcColor(sv)):'var(--ink)')+'" title="'+escAttr(titulo)+'">'+fmtBR(q)+'</div>';
@@ -17501,12 +17532,12 @@
     var topo='<tr class="rq-topo"><td class="wk">Total do período</td>'+
       '<td class="rq-tot">'+Q.servicos.map(function(si){
         var t=0; Q.lotes.forEach(function(li){ t+=Q.totalLote[li+'::'+si]||0; });
-        return t>0?faixa(si,t,SERV[si].n+' — total do período'):'';
+        return t>0?faixa(si,t,svcsOp()[si].n+' — total do período'):'';
       }).join('')+'</td>'+
       Q.lotes.map(function(li){
         return '<td>'+Q.servicos.map(function(si){
           var t=Q.totalLote[li+'::'+si]||0;
-          return t>0?faixa(si,t,SERV[si].n+' · '+LOTS[li]+' — total do período'):'';
+          return t>0?faixa(si,t,svcsOp()[si].n+' · '+LOTS[li]+' — total do período'):'';
         }).join('')+'</td>';
       }).join('')+'</tr>';
     var corpo=Q.semanas.map(function(seg){
@@ -17517,17 +17548,17 @@
         '<span class="rq-sem">'+rot+(atual?' · atual':'')+'</span></td>'+
         '<td class="rq-tot">'+Q.servicos.map(function(si){
           var t=Q.totalSemana[seg+'::'+si]||0;
-          return t>0?faixa(si,t,SERV[si].n+' — total da semana '+rot):'';
+          return t>0?faixa(si,t,svcsOp()[si].n+' — total da semana '+rot):'';
         }).join('')+'</td>'+
         Q.lotes.map(function(li){
           return '<td>'+Q.servicos.map(function(si){
             var q=Q.dados[seg+'::'+li+'::'+si]||0;
-            return q>0?faixa(si,q,SERV[si].n+' · '+LOTS[li]+' · '+rot+' — '+fmtBR(q)+' '+SERV[si].u):'';
+            return q>0?faixa(si,q,svcsOp()[si].n+' · '+LOTS[li]+' · '+rot+' — '+fmtBR(q)+' '+svcsOp()[si].u):'';
           }).join('')+'</td>';
         }).join('')+'</tr>';
     }).join('');
     var legenda='<div class="rq-leg">'+Q.servicos.map(function(si){
-      return '<span class="rq-legit"><i style="background:'+svcColor(SERV[si])+'"></i>'+escAttr(SERV[si].n)+'</span>';
+      return '<span class="rq-legit"><i style="background:'+svcColor(svcsOp()[si])+'"></i>'+escAttr(svcsOp()[si].n)+'</span>';
     }).join('')+'<span class="note" style="margin:0">Quanto mais forte a cor, maior o volume na semana.</span></div>';
     return legenda+'<div class="tc-wrap" style="max-height:72vh"><table class="rq"><thead><tr>'+th+'</tr></thead>'+
       '<tbody>'+topo+corpo+'</tbody></table></div>';
@@ -17541,7 +17572,7 @@
     var to=(toInp&&toInp.value!=='')?+toInp.value:Infinity;
     var estacas=(ESTACAS[loteId]||[]).filter(function(e){return e.dist>=from&&e.dist<=to;});
     if(!estacas.length){alert('Nenhuma estaca nesse trecho.');return;}
-    var sv=SERV[+svcSel.value]; if(!sv)return;
+    var sv=svcsOp()[+svcSel.value]; if(!sv)return;
     var field=fieldSel.value, val=(dateInp&&dateInp.value)||'';
     if(!val&&!confirm('Data em branco vai LIMPAR o campo "'+(field==='fim'?'Término':'Início')+'" de '+estacas.length+' estaca(s) do serviço "'+sv.n+'". Continuar?'))return;
     else if(val&&!confirm('Aplicar '+(field==='fim'?'Término':'Início')+' = '+brDate(val)+' em '+estacas.length+' estaca(s) do serviço "'+sv.n+'"?'))return;
@@ -17556,11 +17587,11 @@
    * coluna de quantidade por serviço cadastrado. */
   function exportEstacasModelo(){
     if(typeof XLSX==='undefined'){alert('Biblioteca de planilha não carregou.');return;}
-    var header=['Lote','Estaca (m)'].concat(SERV.map(function(s){return s.n+' ('+s.u+')';}));
+    var header=['Lote','Estaca (m)'].concat(svcsOp().map(function(s){return s.n+' ('+s.u+')';}));
     var rows=[header];
-    if(LOTS.length&&SERV.length){
-      rows.push([LOTS[0],0].concat(SERV.map(function(){return '';})));
-      rows.push([LOTS[0],20].concat(SERV.map(function(){return '';})));
+    if(LOTS.length&&svcsOp().length){
+      rows.push([LOTS[0],0].concat(svcsOp().map(function(){return '';})));
+      rows.push([LOTS[0],20].concat(svcsOp().map(function(){return '';})));
     }
     var wb=XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet(rows),'Estacas');
@@ -17577,7 +17608,7 @@
     if(aoa.length<2){alert('Planilha vazia.');return;}
     if(!confirm('Importar esse estaqueamento? Lotes/estacas com o mesmo nome/distância são atualizados; novos são criados. Isso não apaga o que já existe.'))return;
     var header=aoa[0], svcCols=header.slice(2).map(function(n){return String(n||'').trim().replace(/\s*\([^)]*\)\s*$/,'');});
-    var svcIdxByName={}; SERV.forEach(function(s,si){svcIdxByName[s.n.trim().toLowerCase()]=si;});
+    var svcIdxByName={}; svcsOp().forEach(function(s,si){svcIdxByName[s.n.trim().toLowerCase()]=si;});
     var lotByName={}; LOTS.forEach(function(l,li){lotByName[l.trim().toLowerCase()]=li;});
     var createdLot=0, createdEst=0, qtyCount=0;
     var rows=aoa.slice(1).filter(function(r){return r&&r[0]!=null&&r[0]!==''&&r[1]!=null&&r[1]!=='';});
@@ -17612,18 +17643,18 @@
         var si=svcIdxByName[svcCols[c].toLowerCase()]; if(si==null)continue;
         var val=row[c+2]; if(val==null||val===''||!isFinite(+val))continue;
         val=Math.max(0,+val);
-        await sbUpsertEstacaQtd(loteId,est.id,SERV[si].id,val);
-        ESTACA_QTY[loteId]=ESTACA_QTY[loteId]||{}; ESTACA_QTY[loteId][est.id+'::'+SERV[si].id]=val;
-        touched[loteId+'::'+SERV[si].id]=true; qtyCount++;
+        await sbUpsertEstacaQtd(loteId,est.id,svcsOp()[si].id,val);
+        ESTACA_QTY[loteId]=ESTACA_QTY[loteId]||{}; ESTACA_QTY[loteId][est.id+'::'+svcsOp()[si].id]=val;
+        touched[loteId+'::'+svcsOp()[si].id]=true; qtyCount++;
       }
     }
     var tks=Object.keys(touched);
     for(var t=0;t<tks.length;t++){
       var tp=tks[t].split('::'), loteId2=tp[0], sid=tp[1];
-      var li2=(window._LOTIDS||[]).indexOf(loteId2), si2=-1; SERV.forEach(function(s,idx){if(s.id===sid)si2=idx;});
+      var li2=(window._LOTIDS||[]).indexOf(loteId2), si2=-1; svcsOp().forEach(function(s,idx){if(s.id===sid)si2=idx;});
       if(li2<0||si2<0)continue;
       var sum=0; (ESTACAS[loteId2]||[]).forEach(function(e){sum+=(ESTACA_QTY[loteId2]||{})[e.id+'::'+sid]||0;});
-      await sbUpsertQuantidade(selectedObra.id,loteId2,sid,sum,SERV[si2].u);
+      await sbUpsertQuantidade(selectedObra.id,loteId2,sid,sum,svcsOp()[si2].u);
       QTY[li2][si2]=sum;
     }
     renderProd();
@@ -17634,20 +17665,20 @@
    *  que já foi lançado ali, pra conferir sem sair da tela. */
   function prodDialogoCelula(w,li,si,prevMap){
     if(isReadOnly()){ toast('Seu perfil é só de visualização.'); return; }
-    if(!SERV.length)return;
+    if(!svcsOp().length)return;
     prevMap=prevMap||{};
     // si null = célula sem nada planejado: o serviço se escolhe aqui. Mesmo numa célula com
     // barra dá pra trocar, porque apontar o que não estava previsto é rotina de obra.
-    if(si==null||!SERV[si])si=0;
-    var sv=SERV[si];
+    if(si==null||!svcsOp()[si])si=0;
+    var sv=svcsOp()[si];
     var seg=mondayOf(w), fim=new Date(seg.getTime()); fim.setDate(fim.getDate()+6);
     var isoSeg=seg.toISOString().slice(0,10), isoFim=fim.toISOString().slice(0,10);
     var hoje=todayISO();
     var padrao=(hoje>=isoSeg&&hoje<=isoFim)?hoje:isoSeg;
     var loteId=(window._LOTIDS||[])[li];
     var back=document.createElement('div'); back.className='segmenu-backdrop';
-    var svcOpts=SERV.map(function(x,i){
-      var temQtd=((QTY[li]||[])[i]||0)>0;
+    var svcOpts=svcsOp().map(function(x,i){
+      var temQtd=qtdObra(li,i)>0;
       return '<option value="'+i+'"'+(i===si?' selected':'')+'>'+escAttr(x.n)+(temQtd?'':' (sem quantidade neste lote)')+'</option>';
     }).join('');
     back.innerHTML='<div class="segmenu-panel card" style="max-width:420px">'+
@@ -17665,7 +17696,7 @@
       '</div></div>';
     document.body.appendChild(back);
     var selServ=back.querySelector('#pcServ');
-    function svAtual(){ return SERV[+selServ.value]||SERV[0]; }
+    function svAtual(){ return svcsOp()[+selServ.value]||svcsOp()[0]; }
     function pinta(){
       var x=svAtual();
       var daSem=(window.PROD_LIST||[]).filter(function(r){
@@ -17735,13 +17766,13 @@
     var inpQ=document.getElementById('pdQtd'), un=document.getElementById('pdUn');
     if(!selS||!selL)return;
     var servId=selS.value, loteId=selL.value;
-    var si=-1; SERV.forEach(function(sv,i){ if(sv.id===servId)si=i; });
+    var si=-1; svcsOp().forEach(function(sv,i){ if(sv.id===servId)si=i; });
     var li=(window._LOTIDS||[]).indexOf(loteId);
-    var sv=SERV[si];
+    var sv=svcsOp()[si];
     if(un)un.textContent=sv?('('+sv.u+')'):'';
     if(si<0||li<0){ alvo.innerHTML='<span class="note" style="margin:0">Escolha o serviço e o lote.</span>'; return; }
 
-    var cadastrado=orcNum((QTY[li]||[])[si]);
+    var cadastrado=qtdObra(li,si);
     var apontado=0;
     (window.PROD_LIST||[]).forEach(function(r){
       if(r.servId===servId&&r.loteId===loteId)apontado+=+r.qtd||0;
@@ -17819,7 +17850,7 @@
     Object.keys(RDO_DIA).forEach(function(d){ set[d]=1; });
     return Object.keys(set).sort().reverse();
   }
-  function servPorId(id){ return SERV.filter(function(s){ return s.id===id; })[0]||null; }
+  function servPorId(id){ return svcsOp().filter(function(s){ return s.id===id; })[0]||null; }
   function loteNomeDe(loteId){
     var li=(window._LOTIDS||[]).indexOf(loteId);
     return li>=0?LOTS[li]:'—';
@@ -17951,7 +17982,7 @@
     });
     var apagar=[];   // ids que existiam e saíram
     var svcOpts=function(sel){
-      return SERV.map(function(s){ return '<option value="'+s.id+'"'+(s.id===sel?' selected':'')+'>'+escAttr(s.n)+'</option>'; }).join('');
+      return svcsOp().map(function(s){ return '<option value="'+s.id+'"'+(s.id===sel?' selected':'')+'>'+escAttr(s.n)+'</option>'; }).join('');
     };
     var lotOpts=function(sel){
       return LOTS.map(function(l,i){
@@ -18057,7 +18088,7 @@
     if(bAdd)bAdd.addEventListener('click',function(){
       leDom();
       var ult=linhas[linhas.length-1];
-      linhas.push({id:null,servId:(SERV[0]||{}).id||'',
+      linhas.push({id:null,servId:(svcsOp()[0]||{}).id||'',
                    loteId:(ult?ult.loteId:((window._LOTIDS||[])[0]||'')),
                    estIni:'',estFim:'',qtd:0,obs:''});
       pintaLinhas();
@@ -18119,7 +18150,7 @@
                    'Equipamentos','Ocorrências do dia'];
   async function prodModeloExcel(){
     if(typeof ExcelJS==='undefined'){ alert('Biblioteca de planilha (ExcelJS) não carregou.'); return; }
-    if(!SERV.length||!LOTS.length){ alert('Cadastre serviços e lotes antes de baixar o modelo.'); return; }
+    if(!svcsOp().length||!LOTS.length){ alert('Cadastre serviços e lotes antes de baixar o modelo.'); return; }
     var wb=new ExcelJS.Workbook();
     wb.creator='LPS Tripoloni'; wb.created=new Date();
     var azul='FF002674', cinza='FFEEF1F6';
@@ -18128,9 +18159,9 @@
     wl.columns=[{header:'Serviços desta obra',width:34},{header:'Unidade',width:12},
                 {header:'Lotes desta obra',width:22}];
     wl.getRow(1).font={bold:true};
-    var n=Math.max(SERV.length,LOTS.length);
+    var n=Math.max(svcsOp().length,LOTS.length);
     for(var i=0;i<n;i++){
-      wl.addRow([SERV[i]?SERV[i].n:'',SERV[i]?SERV[i].u:'',LOTS[i]||'']);
+      wl.addRow([svcsOp()[i]?svcsOp()[i].n:'',svcsOp()[i]?svcsOp()[i].u:'',LOTS[i]||'']);
     }
     /* As listas do cabeçalho do dia moram aqui também — é delas que sai a validação. */
     RDO_CLIMA.forEach(function(p,i){ wl.getCell('E'+(i+2)).value=p[1]; });
@@ -18161,7 +18192,7 @@
     cab.height=22;
     /* Duas linhas de exemplo, com dados desta obra — exemplo com nome inventado é o que faz a
      * pessoa digitar o nome inventado. */
-    var hoje=todayISO().split('-'), sv=SERV[0], lo=LOTS[0];
+    var hoje=todayISO().split('-'), sv=svcsOp()[0], lo=LOTS[0];
     /* Meia-noite em UTC: com meia-noite local, o Excel grava a data com três horas sobrando e
      * a célula mostra 30/11/2026 03:00. */
     var dEx=new Date(Date.UTC(+hoje[0],+hoje[1]-1,+hoje[2]));
@@ -18190,7 +18221,7 @@
         lin.getCell(c).border={bottom:{style:'hair',color:{argb:'FFD9DEE7'}}};
       });
     }
-    var ultS=SERV.length+1, ultL=LOTS.length+1;
+    var ultS=svcsOp().length+1, ultL=LOTS.length+1;
     for(var l=2;l<=LINHAS;l++){
       var li=ws.getRow(l);
       li.getCell(1).numFmt='dd/mm/yyyy';
@@ -18363,7 +18394,7 @@
       return;
     }
     var svcPorNome={}, lotPorNome={};
-    SERV.forEach(function(s,si){
+    svcsOp().forEach(function(s,si){
       svcPorNome[chaveNomeServ(s.n)]=si;
       if(s.codigo)svcPorNome[chaveNomeServ(s.codigo)]=si;
     });
@@ -18393,7 +18424,7 @@
       else if(!(qtd>0))erro='quantidade inválida';
       else if(!ids[li])erro='lote sem identificador no banco';
       if(erro){ ruins.push({linha:linha,erro:erro}); return; }
-      bons.push({data:data,si:si,li:li,servId:SERV[si].id,loteId:ids[li],qtd:qtd,
+      bons.push({data:data,si:si,li:li,servId:svcsOp()[si].id,loteId:ids[li],qtd:qtd,
         estIni:(cEi>=0?String(row[cEi]==null?'':row[cEi]).trim():''),
         estFim:(cEf>=0?String(row[cEf]==null?'':row[cEf]).trim():''),
         obs:(cO>=0?String(row[cO]==null?'':row[cO]).trim():'')});
@@ -18448,7 +18479,7 @@
      * digitou é que mostra, antes de gravar, se a leitura bateu. */
     var fq=function(n){ return (+n||0).toLocaleString('pt-BR',{maximumFractionDigits:3}); };
     var exemplos=bons.slice(0,3).map(function(b){
-      return '   '+b.data.split('-').reverse().join('/')+' · '+SERV[b.si].n+' · '+LOTS[b.li]+' · '+fq(b.qtd)+' '+(SERV[b.si].u||'');
+      return '   '+b.data.split('-').reverse().join('/')+' · '+svcsOp()[b.si].n+' · '+LOTS[b.li]+' · '+fq(b.qtd)+' '+(svcsOp()[b.si].u||'');
     });
     if(!confirm('Importar '+oque.join(' e ')+'?'+NL+NL+
       (bons.length?(Object.keys(dias).length+' dia(s) com produção · '+fq(total)+' em quantidade somada.'+NL):'')+
@@ -18520,7 +18551,7 @@
       '</div>';
     var content='';
     if(window._prodMode==='lista'){
-      var svcOpts=SERV.map(function(s){return '<option value="'+s.id+'">'+s.n+'</option>';}).join('');
+      var svcOpts=svcsOp().map(function(s){return '<option value="'+s.id+'">'+s.n+'</option>';}).join('');
       var lotOpts=LOTS.map(function(l,i){var id=(window._LOTIDS||[])[i]||''; return '<option value="'+id+'">'+l+'</option>';}).join('');
       /* O lançamento rápido continua existindo para o caso de uma linha só; o dia inteiro se
        * edita abrindo o RDO logo abaixo. Estaca e detalhes são opcionais — exigir trecho em toda
@@ -18541,11 +18572,11 @@
       content=(SEM_TAB_RDO?'<div class="banner" style="margin-bottom:12px;border-color:var(--crit)">A migração <b>sql/42_rdo.sql</b> ainda não rodou no Supabase. O lançamento funciona, mas o <b>intervalo de estacas</b> e o <b>cabeçalho do dia</b> (clima, condição, efetivo, ocorrências) não têm onde ser gravados.</div>':'')+
         form+rdoListaHTML();
     } else if(window._prodMode==='tc'){
-      var realSem=realizadoPorSemana();
+      var realSem=realizadoPorSemana(svcsOp());
       content='<div class="banner" style="margin-bottom:12px">Modo <b>Tempo-Caminho</b>: a matriz vem pintada igual ao planejado, mas com os valores em branco — '+
         'o número que aparece na célula é o que já foi <b>apontado</b>, não o previsto. Clique numa célula pra lançar — inclusive nas <b>vazias</b>, pra registrar produção que não estava planejada; '+
         'numa célula que já tem barra, o <b>+</b> na borda abre o lançamento de outro serviço.</div>'+
-        matrixTableHTML(false,null,{apontar:true,real:realSem});
+        matrixTableHTML(false,segsObra(),{apontar:true,real:realSem});
     } else if(window._prodMode==='realizado'){
       content='<div class="banner" style="margin-bottom:12px"><div>Quadro do <b>realizado</b>: linha é a semana, coluna é o lote, e a célula existe porque houve produção — '+
         'não porque estava planejada. Cada faixa é um serviço; a cor fica mais forte quanto maior o volume da semana. '+
@@ -18554,7 +18585,7 @@
     root.innerHTML=tabs+content;
     if(window._prodMode==='tc'){
       wireMatrixZoom();
-      var segsAp=buildSchedule();
+      var segsAp=segsObra();
       var prevCel={};
       segsAp.forEach(function(sg){ for(var i=0;i<sg.dur;i++){ var k=(sg.start+i)+'::'+sg.li+'::'+sg.si; prevCel[k]=(prevCel[k]||0)+(sg.wq[i]||0); } });
       root.querySelectorAll('[data-apont]').forEach(function(el){
@@ -22472,6 +22503,44 @@
     var b=activeBaseline();
     return b?('linha de base '+(b.revisao||'')).trim():'cronograma ao vivo';
   }
+  /* ================= Telas da obra, e não do cenário =================
+   * Produção Diária, Médio Prazo, Programação Semanal e PPC são o que ACONTECE na obra: gravam
+   * por obra e valem para todos os cenários. Do cenário aberto elas só aproveitam o previsto
+   * que serve de fundo. Três cuidados saem daí:
+   *  - svcsOp(): com um cenário no editor, SERV é a lista DELE. O serviço que a obra tem e o
+   *    cenário não tem entra no fim da lista (os índices do SERV continuam valendo), senão o
+   *    lançamento dele vira "—" e o RDO, ao salvar, o regravaria no primeiro serviço da lista;
+   *  - qtdObra(): o saldo a produzir é contra a quantidade da obra, não a do cenário;
+   *  - segsObra(): num retrato (linha de base, cenário visto) `si` é posição na lista do
+   *    retrato. Aqui volta para a lista da obra pelo id do serviço. */
+  var VIEWS_DA_OBRA={'ac-prod':1,'lp-medio':1,'lp-semana':1,'lp-ppc':1};
+  var SVOP={a:null,n:0,b:null,r:null};
+  function svcsOp(){
+    if(!ACTIVE_CENARIO||!SERV_OBRA_VIVO)return SERV;
+    if(SVOP.a===SERV&&SVOP.n===SERV.length&&SVOP.b===SERV_OBRA_VIVO)return SVOP.r;
+    var tem={}; SERV.forEach(function(s){ tem[s.id]=1; });
+    SVOP={a:SERV,n:SERV.length,b:SERV_OBRA_VIVO,r:SERV.concat(SERV_OBRA_VIVO.filter(function(s){ return !tem[s.id]; }))};
+    return SVOP.r;
+  }
+  function qtdObra(li,si){
+    if(ACTIVE_CENARIO&&QTY_OBRA_VIVO){
+      var sv=svcsOp()[si], v=sv?QTY_OBRA_VIVO[(window._LOTIDS||[])[li]+'::'+sv.id]:undefined;
+      return v===undefined?0:v;
+    }
+    return orcNum((QTY[li]||[])[si]);
+  }
+  function segsObra(){
+    var segs=buildSchedule();
+    var snap=refAtiva()?snapRef():null;
+    if(!snap||!snap.servicos||!snap.servicos.length)return segs;
+    var pos={}; SERV.forEach(function(s,i){ pos[s.id]=i; });
+    var de=snap.servicos.map(function(s){ return pos[s.id]; }), out=[];
+    segs.forEach(function(g){
+      var si=de[g.si]; if(si==null)return;   // serviço que a obra já não tem: não há onde lançar
+      out.push(si===g.si?g:Object.assign({},g,{si:si}));
+    });
+    return out;
+  }
   function buildSchedule(){
     return refAtiva()?withSnapshot(snapRef(),buildScheduleVivo):buildScheduleVivo();
   }
@@ -22944,9 +23013,9 @@
     }
     return out;
   }
-  function realizadoPorSemana(){
+  function realizadoPorSemana(svcs){
     var m={}, idxS={};
-    SERV.forEach(function(sv,i){ idxS[sv.id]=i; });
+    (svcs||SERV).forEach(function(sv,i){ idxS[sv.id]=i; });
     var lotIds=window._LOTIDS||[];
     var semDe=mapaSemanaPorData(520);
     (window.PROD_LIST||[]).forEach(function(r){
@@ -23705,6 +23774,10 @@
     if(!jaEhOQueEstaNaTela&&hasAnyDirty()&&!confirm('Há alterações não salvas no cronograma atual. Carregar este cenário substitui o que está em edição agora (o que já foi salvo no banco não é perdido). Continuar?'))return;
     var snap=c.snap||{ovr:{},feriados:{holidayWeeks:[],rainPeriods:[]},servicos:null};
     OVR=JSON.parse(JSON.stringify(snap.ovr||{}));
+    if(!ACTIVE_CENARIO||!QTY_OBRA_VIVO){   // quantidades da obra, por id, antes de o cenário entrar no lugar delas
+      QTY_OBRA_VIVO={};
+      (window._LOTIDS||[]).forEach(function(lid,li){ SERV.forEach(function(sv,si){ QTY_OBRA_VIVO[lid+'::'+sv.id]=orcNum((QTY[li]||[])[si]); }); });
+    }
     if(snap.servicos&&snap.servicos.length){
       if(!ACTIVE_CENARIO||!SERV_OBRA_VIVO)SERV_OBRA_VIVO=JSON.parse(JSON.stringify(SERV));
       SERV=snap.servicos.map(function(sc){
@@ -23749,8 +23822,10 @@
   function cenarioBannerHTML(){
     if(!CENARIO_VISTA)return '';
     return '<div class="vendo-faixa">'+
+      (VIEWS_DA_OBRA[current]?('<span style="font-size:12.5px;color:var(--accent)"><b>Os lançamentos desta tela são da obra</b> e valem para todos os cenários — pode lançar normalmente. Do cenário "'+
+        escAttr(CENARIO_VISTA.nome)+'" vem só o previsto usado de fundo.</span>'):
       '<span style="font-size:12.5px;color:var(--accent)"><b>Só leitura</b> — matriz, curvas, histograma e relatórios mostram o cenário "'+
-        escAttr(CENARIO_VISTA.nome)+'"'+(vistaEhOEditor()?(' como está no editor'+(hasAnyDirty()?' — <b style="color:var(--warn)">inclusive o que ainda não foi salvo</b>':'')):'')+'. A obra não é alterada.</span>'+
+        escAttr(CENARIO_VISTA.nome)+'"'+(vistaEhOEditor()?(' como está no editor'+(hasAnyDirty()?' — <b style="color:var(--warn)">inclusive o que ainda não foi salvo</b>':'')):'')+'. A obra não é alterada.</span>')+
       '<span style="margin-left:auto;display:flex;gap:6px;flex-wrap:wrap">'+
         '<button class="btn" id="cnEditar" style="padding:3px 10px;font-size:11.5px">Editar este cenário</button>'+
         botaoDuplicarAtualHTML()+
@@ -35784,7 +35859,7 @@
     if(opts.apontar&&opts.real){
       Object.keys(opts.real).forEach(function(k){
         if(!(opts.real[k]>0))return;
-        var pr=k.split('::'), wx=+pr[0], lx2=+pr[1], sx=+pr[2], sv2=SERV[sx];
+        var pr=k.split('::'), wx=+pr[0], lx2=+pr[1], sx=+pr[2], sv2=svcsOp()[sx];
         if(!sv2||lotIdxs.indexOf(lx2)<0)return;
         var ck=wx+'::'+lx2, arr=cell[ck]||(cell[ck]=[]);
         for(var z=0;z<arr.length;z++)if(arr[z].sg.si===sx)return;
@@ -35897,8 +35972,8 @@
               'style="flex:'+Math.max(sc.qty,1)+' 1 0;background:'+cor+';color:'+pickFont(cor)+
               (i>0?';border-left:1px dashed rgba(255,255,255,.6)':'')+(feito>0?'':';opacity:.55')+'" '+
               'title="'+escAttr(sc.sg.name)+' · '+escAttr(LOTS[sc.sg.li])+' · '+
-              (sc.extra?'sem previsão nesta semana (lançado fora do plano)':('previsto '+fmtBR(sc.qty)+' '+escAttr(SERV[sc.sg.si].u)))+
-              (feito>0?(' · apontado na semana inteira (segunda a domingo): '+fmtBR(feito)+' '+escAttr(SERV[sc.sg.si].u)):'')+
+              (sc.extra?'sem previsão nesta semana (lançado fora do plano)':('previsto '+fmtBR(sc.qty)+' '+escAttr(svcsOp()[sc.sg.si].u)))+
+              (feito>0?(' · apontado na semana inteira (segunda a domingo): '+fmtBR(feito)+' '+escAttr(svcsOp()[sc.sg.si].u)):'')+
               ' — clique pra ver os dias ou lançar">'+(feito>0?fmtBR(feito):'+')+'</div>';
           }).join('')+'<button class="apont-mais" data-apontnovo="'+w+'::'+li+'" title="Lançar outro serviço nesta semana">+</button></div></td>';
           continue;
