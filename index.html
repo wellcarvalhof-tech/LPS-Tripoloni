@@ -1575,7 +1575,7 @@
     LB=null; LB_DIRTY=false; // estudo de linha de balanço desta obra (recarrega do banco)
     LOG_LISTA=null; LOG_ERRO=''; LOG_TABELA=''; LOG_EMAIL='';
     PROG_PLANOS=[]; PROG_PLANO=null; PROG_ITENS=[]; PROG_CAUSAS=[]; PROG_ERRO=''; PROG_LIDO=false;
-    MP=[]; MP_LIDO=false; MP_ERRO=''; MP_DET=null; MP_FORM=null; MP_TAB='janela';
+    MP=[]; MP_LIDO=false; MP_ERRO=''; MP_DET=null; MP_FORM=null; MP_TAB='janela'; MP_F=mpFVazio();
     window._OBRA={nome:obra.nome,codigo:obra.codigo,rodovia:obra.rodovia,linha_balanco:obra.linha_balanco||null,data_inicio:obra.data_inicio,data_inicio_matriz:obra.data_inicio_matriz||null,historico:obra.historico||null,data_fim_prevista:obra.data_fim_prevista,feriados:obra.feriados||[],cliente:obra.cliente,valor_contrato:obra.valor_contrato,aditivos:Array.isArray(obra.aditivos)?obra.aditivos:[]};
   }
   async function sbLoadCadastro(obraId){
@@ -2869,7 +2869,7 @@
       p('No gráfico, a linha vertical é o <b>cursor</b>: arraste-a para ler outro período, ou use as setas ←/→ com o gráfico em foco. Os cartões, as barras e o IDP acompanham.'))+
     ajSecao('lps','Last Planner: médio prazo, semana e PPC',
       ul(['<b>Médio Prazo</b>: as restrições que precisam cair antes de o serviço poder ser programado.',
-          '<b>Programação Semanal</b>: crie a semana, use <b>↓ Puxar sugestões</b> para trazer o previsto do cronograma e ajuste. Preencha <b>início e fim</b> de cada linha para dizer em que dias ela acontece.',
+          '<b>Programação Semanal</b>: crie a semana, use <b>↓ Puxar sugestões</b> para trazer o previsto do cronograma e ajuste. Preencha <b>início e fim</b> de cada linha para dizer em que dias ela acontece, e o <b>responsável</b> e a <b>observação</b> — os dois saem na lista exportada.',
           '<b>↓ Exportar semana</b> gera o arquivo para os encarregados, em duas abas: a lista (com espaço para assinar) e o quadro da semana, com a quantidade <i>do dia</i> — o previsto da semana dividido pelos dias em que a linha acontece.',
           '<b>PPC</b>: o percentual de compromissos cumpridos. Marcar uma linha como não concluída pede a causa, e é dela que sai o Pareto.']))+
     ajSecao('hist','Histograma de recursos',
@@ -12781,11 +12781,12 @@
   }
   /** IRR por semana do prazo (a mesma conta da tela de restrições), últimas N semanas. */
   function repIrr(){
-    var c=repCfg(), por={};
+    var c=repCfg(), por={}, kHoje=mpSemChave(new Date());   // semana futura não entra, como na tela de restrições
     (MP||[]).forEach(function(r){
       var s=mpSit(r); if(s!=='rem_prazo'&&s!=='rem_atraso'&&s!=='atrasada')return;
       var lim=mpLimite(r); if(!lim)return;
-      var dt=new Date(lim+'T00:00:00'), k=isoAno(dt)+'-'+('0'+isoWeek(dt)).slice(-2);
+      var dt=new Date(lim+'T00:00:00'), k=mpSemChave(dt);
+      if(k>kHoje)return;
       var g=por[k]||(por[k]={lab:rotSem(dt),prazo:0,tot:0});
       g.tot++; if(s==='rem_prazo')g.prazo++;
     });
@@ -13594,7 +13595,10 @@
 
   var MP=[], MP_TAB='janela', MP_LIDO=false, MP_CARREGANDO=false, MP_ERRO='';
   var MP_DET=null;                                     // restrição aberta no acompanhamento
-  var MP_F={sit:'todas',cat:'',setor:'',resp:'',q:''};  // filtros do acompanhamento
+  /* Filtros do acompanhamento. Cada um é uma LISTA de valores marcados, como no filtro do Excel:
+   * vazia = todos; '' dentro da lista = as restrições sem aquele dado ("sem setor"). */
+  function mpFVazio(){ return {sit:[],cat:[],setor:[],resp:[],q:''}; }
+  var MP_F=mpFVazio();
   var MP_DASH={ini:'',fim:''};                         // recorte do dashboard (data de identificação)
   var MP_EVO='semana';                                 // granularidade dos gráficos de evolução
   var MP_FORM=null;                                    // {loteId,servicoId,semana,equipe} com o cadastro aberto
@@ -13670,13 +13674,76 @@
       return true;
     });
   }
+  var MP_FILTROS=[
+    {k:'sit',  lab:'Situação',   todos:'Todas as situações',   v:function(r){ return mpSit(r); },       nome:function(x){ return MP_SITS[x].lab; }},
+    {k:'cat',  lab:'Categoria',  todos:'Todas as categorias',  v:function(r){ return r.categoria||''; },  nome:function(x){ return x?catMeta(x).label:'(sem categoria)'; }},
+    {k:'setor',lab:'Setor',      todos:'Todos os setores',     v:function(r){ return r.setor||''; },      nome:function(x){ return x||'(sem setor)'; }},
+    {k:'resp', lab:'Responsável',todos:'Todos os responsáveis',v:function(r){ return r.responsavel||''; },nome:function(x){ return x||'(sem responsável)'; }}];
+  /** Valores que o filtro oferece, com quantas restrições cada um tem. Situação e categoria saem
+   *  na ordem da legenda; setor e responsável, em ordem alfabética, com o "sem" no fim. */
+  function mpFOpcoes(f){
+    var n={}; MP.forEach(function(r){ var x=f.v(r); n[x]=(n[x]||0)+1; });
+    var ks;
+    if(f.k==='sit')ks=MP_SIT_ORDEM.slice();
+    else if(f.k==='cat'){
+      ks=MP_CATS.map(function(c){ return c.id; });
+      Object.keys(n).forEach(function(x){ if(ks.indexOf(x)<0)ks.push(x); });
+    } else ks=Object.keys(n).sort(function(a,b){ return !a?1:(!b?-1:a.localeCompare(b,'pt-BR')); });
+    /* marcado que sumiu dos dados (alguém editou a última restrição daquele setor) continua na
+     * lista, senão o filtro ficaria valendo sem ter como desmarcar */
+    MP_F[f.k].forEach(function(x){ if(ks.indexOf(x)<0)ks.push(x); });
+    return ks.map(function(x){ return {v:x,n:n[x]||0}; });
+  }
+  function mpFiltroHTML(f){
+    var sel=MP_F[f.k];
+    var rot=!sel.length?f.todos:(sel.length===1?f.nome(sel[0]):(f.lab+': '+sel.length+' marcados'));
+    return '<details class="mpMulti" data-mpfd="'+f.k+'" style="position:relative">'+
+      '<summary class="esel" style="cursor:pointer;list-style:none;display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:150px;max-width:230px'+(sel.length?';border-color:var(--accent);font-weight:600':'')+'" title="'+escAttr(sel.length?sel.map(f.nome).join(', '):f.todos)+'">'+
+        '<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+escAttr(rot)+'</span><span>▾</span></summary>'+
+      '<div data-mpfl="'+f.k+'" style="position:absolute;z-index:40;top:calc(100% + 2px);left:0;min-width:240px;max-width:320px;max-height:320px;overflow:auto;background:var(--surface);border:1px solid var(--line);border-radius:6px;padding:6px 10px;box-shadow:var(--shadow)">'+
+        '<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin:2px 0 4px"><span class="note">Marque um ou mais</span>'+
+          '<button class="btn" data-mpftodos="'+f.k+'" style="padding:2px 8px;font-size:11.5px"'+(sel.length?'':' disabled')+'>Todos</button></div>'+
+        mpFOpcoes(f).map(function(o){
+          return '<label style="display:flex;gap:7px;align-items:center;font-size:12.5px;padding:3px 0;cursor:pointer">'+
+            '<input type="checkbox" data-mpfm="'+f.k+'" value="'+escAttr(o.v)+'"'+(sel.indexOf(o.v)>=0?' checked':'')+'>'+
+            '<span style="flex:1">'+escAttr(f.nome(o.v))+'</span><span class="note">'+o.n+'</span></label>';
+        }).join('')+'</div></details>';
+  }
+  /** Redesenha a aba deixando a lista do filtro aberta e na mesma rolagem, pra marcar vários. */
+  function mpFiltroAplica(k,valor){
+    var l=document.querySelector('[data-mpfl="'+k+'"]'), rol=l?l.scrollTop:0;
+    renderMedio();
+    var d=document.querySelector('[data-mpfd="'+k+'"]'); if(!d)return;
+    d.open=true;
+    var l2=d.querySelector('[data-mpfl]'); if(l2)l2.scrollTop=rol;
+    d.querySelectorAll('[data-mpfm]').forEach(function(c){ if(c.value===valor)c.focus({preventScroll:true}); });
+  }
+  function mpWireFiltros(root){
+    root.querySelectorAll('[data-mpfm]').forEach(function(c){ c.addEventListener('change',function(){
+      var k=c.getAttribute('data-mpfm'), v=c.value;
+      MP_F[k]=MP_F[k].filter(function(x){ return x!==v; });
+      if(c.checked)MP_F[k].push(v);
+      mpFiltroAplica(k,v);
+    }); });
+    root.querySelectorAll('[data-mpftodos]').forEach(function(b){ b.addEventListener('click',function(){
+      var k=b.getAttribute('data-mpftodos'); MP_F[k]=[]; mpFiltroAplica(k,null);
+    }); });
+    if(!mpWireFiltros._fora){
+      mpWireFiltros._fora=true;
+      document.addEventListener('click',function(ev){
+        /* o clique numa caixa redesenha a aba antes de chegar aqui: alvo fora do documento não é "fora" */
+        if(!document.contains(ev.target))return;
+        document.querySelectorAll('details.mpMulti[open]').forEach(function(d){ if(!d.contains(ev.target))d.open=false; });
+      });
+    }
+  }
   function mpFiltrada(){
     var q=(MP_F.q||'').toLowerCase();
     return MP.filter(function(r){
-      if(MP_F.sit!=='todas'&&mpSit(r)!==MP_F.sit)return false;
-      if(MP_F.cat&&r.categoria!==MP_F.cat)return false;
-      if(MP_F.setor&&(r.setor||'')!==MP_F.setor)return false;
-      if(MP_F.resp&&(r.responsavel||'')!==MP_F.resp)return false;
+      for(var i=0;i<MP_FILTROS.length;i++){
+        var sel=MP_F[MP_FILTROS[i].k];
+        if(sel.length&&sel.indexOf(MP_FILTROS[i].v(r))<0)return false;
+      }
       if(q&&((r.descricao||'')+' '+(r.codigo||'')).toLowerCase().indexOf(q)<0)return false;
       return true;
     });
@@ -13824,17 +13891,24 @@
       '<div class="mpq mpq-head"><div class="mpq-l">'+rotulo+'</div><div class="mpq-b"></div><div class="mpq-n">Nº</div><div class="mpq-i">IRR</div></div>'+
       linhas+'</div>';
   }
-  /** IRR por semana do prazo: quanto do que vencia naquela semana saiu no prazo. */
-  function mpIrrSemanaHTML(lista){
-    var porSem={};
+  /** Chave ordenável da semana ISO. O ano é o da SEMANA (01/01/2027 é da S53-26), não o da data. */
+  function mpSemChave(d){ return isoAno(d)+'-'+('0'+isoWeek(d)).slice(-2); }
+  /** IRR por semana do prazo: quanto do que vencia naquela semana saiu no prazo.
+   *  Semana futura fica de fora: lá só contaria o que foi removido antes da hora, e ela nasceria
+   *  com 100%. `per` {ini,fim} limita às semanas do período. */
+  function mpIrrSemanaHTML(lista,per){
+    var porSem={}, kMax=mpSemChave(new Date()), kMin='';
+    if(per&&per.ini)kMin=mpSemChave(new Date(per.ini+'T00:00:00'));
+    if(per&&per.fim){ var kF=mpSemChave(new Date(per.fim+'T00:00:00')); if(kF<kMax)kMax=kF; }
     lista.forEach(function(r){
       var s=mpSit(r); if(s!=='rem_prazo'&&s!=='rem_atraso'&&s!=='atrasada')return;
       var lim=mpLimite(r); if(!lim)return;
-      var d=new Date(lim+'T00:00:00'), k=d.getFullYear()+'-'+('0'+isoWeek(d)).slice(-2);
+      var d=new Date(lim+'T00:00:00'), k=mpSemChave(d);
+      if(k>kMax||k<kMin)return;
       var g=porSem[k]||(porSem[k]={lab:rotSem(d),prazo:0,tot:0});
       g.tot++; if(s==='rem_prazo')g.prazo++;
     });
-    var ks=Object.keys(porSem).sort(); if(!ks.length)return '<div class="note">Nenhuma restrição com prazo já vencido no período.</div>';
+    var ks=Object.keys(porSem).sort(); if(!ks.length)return '<div class="note">Nenhuma restrição com data de impacto até a semana atual'+(per?' dentro do período':'')+'.</div>';
     ks=ks.slice(-20);
     var W=Math.max(320,ks.length*34), H=150, base=H-22, topo=10;
     var faixas=atendFaixasSVG(W,topo,base,IRR_VERDE);
@@ -14156,8 +14230,17 @@
       '<button class="btn primary" data-mpgeral="1" style="padding:5px 11px" title="Restrição que não está ligada a um serviço da matriz">+ Restrição geral</button>'+
       '<button class="btn" data-mpimport="1" style="padding:5px 11px">↥ Importar Excel</button>'+
       '<button class="btn" data-mpexpmat="1" style="padding:5px 11px">↧ Exportar matriz</button></div>';
-    var leg='<div class="legend" style="margin-bottom:12px"><span style="font-weight:600">Categorias:</span>'+
-      MP_CATS.map(function(c){return '<span><span class="dot" style="background:'+c.color+'"></span>'+c.label+'</span>';}).join('')+
+    /* Só os serviços que aparecem na janela, na ordem do cadastro e com a cor da própria célula. */
+    var corSvc={};
+    Object.keys(wc.cell).forEach(function(k){
+      if(wc.lotIdxs.indexOf(+k.split('::')[1])<0)return;
+      wc.cell[k].forEach(function(sc){ if(corSvc[sc.si]==null)corSvc[sc.si]=sc.color; });
+    });
+    var svcJan=Object.keys(corSvc).map(Number).sort(function(a,b){ return a-b; });
+    var leg=(svcJan.length?('<div class="legend" id="mpLegSvc" style="margin-bottom:8px"><span style="font-weight:600">Serviços na janela:</span>'+
+      svcJan.map(function(si){ return '<span><span class="swatch" style="margin-right:0;background:'+corSvc[si]+'"></span>'+escAttr((SERV[si]||{}).n||'')+'</span>'; }).join('')+'</div>'):'')+
+      '<div class="legend" style="margin-bottom:12px"><span style="font-weight:600" title="Cor da borda e do número na célula que tem restrição">Categorias da restrição:</span>'+
+      MP_CATS.map(function(c){return '<span><span class="swatch" style="margin-right:0;background:'+c.color+'"></span>'+c.label+'</span>';}).join('')+
       '<span class="note" style="margin-left:auto">Clique numa célula — ou no nome do lote — pra lançar uma restrição ali.</span></div>';
     var th='<th>Segunda-feira</th><th>Semana</th>'+wc.lotIdxs.map(function(i){
       return '<th class="lot"><button class="mp-lotebtn" data-mplote="'+i+'" title="Nova restrição neste lote">'+escAttr(LOTS[i])+'</button></th>';
@@ -14374,10 +14457,7 @@
     var t=ws.addRow(['Plano de ação — '+nome]); t.font={bold:true,size:14,color:{argb:'FF0E1A4A'}};
     var filtros=[];
     if(c.abertas)filtros.push('só em aberto');
-    if(MP_F.sit&&MP_F.sit!=='todas')filtros.push('situação: '+MP_SITS[MP_F.sit].lab);
-    if(MP_F.cat)filtros.push('categoria: '+catMeta(MP_F.cat).label);
-    if(MP_F.setor)filtros.push('setor: '+MP_F.setor);
-    if(MP_F.resp)filtros.push('responsável: '+MP_F.resp);
+    MP_FILTROS.forEach(function(f){ if(MP_F[f.k].length)filtros.push(f.lab.toLowerCase()+': '+MP_F[f.k].map(f.nome).join(', ')); });
     if(MP_F.q)filtros.push('busca: "'+MP_F.q+'"');
     var sub=ws.addRow(['Gerado em '+fmtDate(new Date())+' · '+lista.length+' restrição(ões)'+(filtros.length?(' · '+filtros.join(' · ')):'')]);
     sub.font={size:10,color:{argb:'FF5A6472'}};
@@ -14424,15 +14504,10 @@
     if(!MP.length)return (MP_FORM?mpFormHTML():'')+'<div class="card"><div class="note" style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">'+
       '<span>Nenhuma restrição registrada ainda. Lance a primeira na aba <b>Janela</b> ou registre uma restrição geral.</span>'+
       '<button class="btn primary" data-mpgeral="1">+ Restrição geral</button></div></div>';
-    var setores={}, resps={};
-    MP.forEach(function(r){ if(r.setor)setores[r.setor]=1; if(r.responsavel)resps[r.responsavel]=1; });
-    var fSit=[['todas','Todas as situações']].concat(MP_SIT_ORDEM.map(function(k){return [k,MP_SITS[k].lab];}));
     var filtros='<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px">'+
       '<input class="einp" id="mpBusca" style="width:210px" placeholder="buscar por código ou texto" value="'+escAttr(MP_F.q)+'">'+
-      '<select class="esel" id="mpFSit">'+mpOpts(fSit,MP_F.sit)+'</select>'+
-      '<select class="esel" id="mpFCat">'+mpOpts(MP_CATS.map(function(c){return [c.id,c.label];}),MP_F.cat,'Todas as categorias')+'</select>'+
-      '<select class="esel" id="mpFSetor">'+mpOpts(Object.keys(setores).sort().map(function(x){return [x,x];}),MP_F.setor,'Todos os setores')+'</select>'+
-      '<select class="esel" id="mpFResp">'+mpOpts(Object.keys(resps).sort().map(function(x){return [x,x];}),MP_F.resp,'Todos os responsáveis')+'</select>'+
+      MP_FILTROS.map(mpFiltroHTML).join('')+
+      (MP_F.q||MP_FILTROS.some(function(f){ return MP_F[f.k].length; })?'<button class="btn" id="mpFLimpar" style="padding:4px 10px">Limpar filtros</button>':'')+
       '<button class="btn primary" data-mpgeral="1" style="margin-left:auto" title="Restrição que não está ligada a um serviço da matriz">+ Restrição geral</button>'+
       '<button class="btn" id="mpImport">↥ Importar Excel</button>'+
       '<button class="btn" id="mpExport">↧ Exportar Excel</button>'+
@@ -14608,9 +14683,13 @@
       '</div>';
     var sitCard='<div class="card"><div class="eyebrow">Situação no período</div>'+
       '<div style="margin-top:12px">'+mpBarraSit(ind.c,ind.total)+'</div></div>';
-    var irrSem='<div class="card"><div class="eyebrow">IRR por semana</div>'+
-      '<div class="note">Quanto do que vencia em cada semana saiu no prazo.</div>'+
-      '<div style="margin-top:10px">'+mpIrrSemanaHTML(lista)+'</div></div>';
+    var temPer=!!(MP_DASH.ini||MP_DASH.fim), soPer=temPer&&!!MP_DASH.soSem;
+    var irrSem='<div class="card"><div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:6px 12px">'+
+      '<div class="eyebrow" style="margin:0">IRR por semana</div>'+
+      (temPer?('<label class="note" style="display:flex;align-items:center;gap:6px;cursor:pointer" title="O período filtra pela data de identificação; a semana do gráfico é a do impacto. Marcado, o gráfico mostra só as semanas dentro do período.">'+
+        '<input type="checkbox" id="mpDashSoSem"'+(soPer?' checked':'')+'> Só as semanas do período</label>'):'')+'</div>'+
+      '<div class="note">Quanto do que vencia em cada semana saiu no prazo, até a semana atual.</div>'+
+      '<div style="margin-top:10px">'+mpIrrSemanaHTML(lista,soPer?MP_DASH:null)+'</div></div>';
     var modoBtns=[['semana','Semanal'],['mes','Mensal']].map(function(m){
       return '<button class="subtab'+(MP_EVO===m[0]?' active':'')+'" data-mpevo="'+m[0]+'">'+m[1]+'</button>';
     }).join('');
@@ -14754,10 +14833,8 @@
     mpWireForm(root);
     var b1=document.getElementById('mpBusca');
     if(b1)b1.addEventListener('change',function(){ MP_F.q=b1.value; renderMedio(); });
-    [['mpFSit','sit'],['mpFCat','cat'],['mpFSetor','setor'],['mpFResp','resp']].forEach(function(p){
-      var el=document.getElementById(p[0]);
-      if(el)el.addEventListener('change',function(){ MP_F[p[1]]=el.value; renderMedio(); });
-    });
+    mpWireFiltros(root);
+    var fl=document.getElementById('mpFLimpar'); if(fl)fl.addEventListener('click',function(){ MP_F=mpFVazio(); renderMedio(); });
     var ex=document.getElementById('mpExport'); if(ex)ex.addEventListener('click',mpExportar);
     var pa=document.getElementById('mpPlanoAcao'); if(pa)pa.addEventListener('click',mpPlanoAcaoDialogo);
     var im=document.getElementById('mpImport'); if(im)im.addEventListener('click',mpImportarArquivo);
@@ -14812,6 +14889,8 @@
     if(i)i.addEventListener('change',function(){ MP_DASH.ini=i.value; renderMedio(); });
     if(f)f.addEventListener('change',function(){ MP_DASH.fim=f.value; renderMedio(); });
     if(l)l.addEventListener('click',function(){ MP_DASH={ini:'',fim:''}; renderMedio(); });
+    var ss=document.getElementById('mpDashSoSem');
+    if(ss)ss.addEventListener('change',function(){ MP_DASH.soSem=ss.checked; renderMedio(); });
     root.querySelectorAll('[data-mpevo]').forEach(function(b){
       b.addEventListener('click',function(){ MP_EVO=b.getAttribute('data-mpevo'); renderMedio(); });
     });
@@ -14850,28 +14929,37 @@
       throw new Error('O banco não apagou a semana: nenhuma linha foi removida. Normalmente é permissão de escrita nesta obra.');
   }
   var SEM_COL_PROGDATAS=false;   // true enquanto a migração 38 não rodar
-  var PROG_COLS='id,servico_id,etapa,grupo,lote_id,lote_fim_id,detalhamento,quantidade_prevista,quantidade_realizada,status,causa_id,origem,ordem,descricao';
+  var SEM_COL_PROGOBS=false;     // idem para a observação (migração 61)
+  var PROG_COLS='id,servico_id,etapa,grupo,lote_id,lote_fim_id,detalhamento,responsavel,quantidade_prevista,quantidade_realizada,status,causa_id,origem,ordem,descricao';
+  /** O erro é de coluna que o banco ainda não tem? Anota qual e devolve true para tentar sem ela.
+   *  Cada coluna só é anotada uma vez, então a nova tentativa não vira laço. */
+  function progColunaFalta(e){
+    var m=(e&&e.message)||'';
+    if(!SEM_COL_PROGOBS&&/observacao/.test(m)){ SEM_COL_PROGOBS=true; return true; }
+    if(!SEM_COL_PROGDATAS&&/data_inicio|data_fim/.test(m)){ SEM_COL_PROGDATAS=true; return true; }
+    return false;
+  }
   async function sbProgItens(planoId){
     /* Banco sem a migração 38 recusa as colunas de data — nesse caso lê sem elas e a tela
      * esconde os campos, em vez de a programação inteira parar de abrir. */
-    var cols=PROG_COLS+(SEM_COL_PROGDATAS?'':',data_inicio,data_fim');
-    var r=await SB.from('compromissos').select(cols).eq('plano_id',planoId).order('ordem',{ascending:true});
-    if(r.error&&/data_inicio|data_fim/.test(r.error.message||'')){
-      SEM_COL_PROGDATAS=true;
-      r=await SB.from('compromissos').select(PROG_COLS).eq('plano_id',planoId).order('ordem',{ascending:true});
-    }
+    var le=function(){
+      return SB.from('compromissos').select(PROG_COLS+(SEM_COL_PROGDATAS?'':',data_inicio,data_fim')+(SEM_COL_PROGOBS?'':',observacao'))
+        .eq('plano_id',planoId).order('ordem',{ascending:true});
+    };
+    var r=await le();
+    while(r.error&&progColunaFalta(r.error))r=await le();
     if(r.error)throw r.error; return r.data||[];
   }
   async function sbProgSalvarItem(item){
     ppcInvalida();
-    var env=item;
-    if(SEM_COL_PROGDATAS){ env=Object.assign({},item); delete env.data_inicio; delete env.data_fim; }
-    var r=await SB.from('compromissos').upsert(env,{onConflict:'id'});
-    if(r.error&&/data_inicio|data_fim/.test(r.error.message||'')){
-      SEM_COL_PROGDATAS=true;
-      env=Object.assign({},item); delete env.data_inicio; delete env.data_fim;
-      r=await SB.from('compromissos').upsert(env,{onConflict:'id'});
-    }
+    var grava=function(){
+      var env=Object.assign({},item);
+      if(SEM_COL_PROGDATAS){ delete env.data_inicio; delete env.data_fim; }
+      if(SEM_COL_PROGOBS)delete env.observacao;
+      return SB.from('compromissos').upsert(env,{onConflict:'id'});
+    };
+    var r=await grava();
+    while(r.error&&progColunaFalta(r.error))r=await grava();
     if(r.error)throw r.error;
   }
   async function sbProgApagarItem(id){
@@ -14961,6 +15049,11 @@
     });
     return sug;
   }
+  /** Nomes já usados nesta semana e nas restrições da obra — sugestão para o campo Responsável. */
+  function progResponsaveis(){
+    var m={}; PROG_ITENS.concat(MP||[]).forEach(function(r){ var n=(r.responsavel||'').trim(); if(n)m[n]=1; });
+    return Object.keys(m).sort(function(a,b){ return a.localeCompare(b,'pt-BR'); });
+  }
   function progNomeItem(it){
     if(it.etapa)return it.etapa;
     var s=SERV.filter(function(x){return x.id===it.servico_id;})[0];
@@ -15018,12 +15111,14 @@
           '<td>'+progLoteSel(it,'lote_id')+'</td>'+
           '<td>'+progLoteSel(it,'lote_fim_id')+'</td>'+
           '<td><input class="einp" data-pitem="'+it.id+'" data-pcampo="detalhamento" value="'+escAttr(it.detalhamento||'')+'" placeholder="o que será feito" style="width:230px"></td>'+
+          '<td><input class="einp" data-pitem="'+it.id+'" data-pcampo="responsavel" value="'+escAttr(it.responsavel||'')+'" placeholder="responsável" list="progResps" style="width:140px"></td>'+
           (SEM_COL_PROGDATAS?'':('<td><input class="einp" type="date" data-pitem="'+it.id+'" data-pcampo="data_inicio" value="'+escAttr(it.data_inicio||'')+'" min="'+escAttr(PROG_PLANO.data_inicio)+'" max="'+escAttr(PROG_PLANO.data_fim)+'" title="Primeiro dia de execução — em branco vale a semana inteira" style="width:130px"></td>'+
             '<td><input class="einp" type="date" data-pitem="'+it.id+'" data-pcampo="data_fim" value="'+escAttr(it.data_fim||'')+'" min="'+escAttr(PROG_PLANO.data_inicio)+'" max="'+escAttr(PROG_PLANO.data_fim)+'" title="Último dia de execução — em branco vale a semana inteira" style="width:130px"></td>'))+
           '<td><input class="einp" type="number" step="0.01" data-pitem="'+it.id+'" data-pcampo="quantidade_prevista" value="'+(it.quantidade_prevista==null?'':it.quantidade_prevista)+'" style="width:90px"></td>'+
           '<td><select class="esel" data-pitem="'+it.id+'" data-pcampo="status" style="width:130px">'+PROG_STATUS.map(function(st){ return '<option value="'+st[0]+'"'+(it.status===st[0]?' selected':'')+'>'+st[1]+'</option>'; }).join('')+'</select></td>'+
           '<td><input class="einp" type="number" step="0.01" data-pitem="'+it.id+'" data-pcampo="quantidade_realizada" value="'+(it.quantidade_realizada==null?'':it.quantidade_realizada)+'" style="width:90px"></td>'+
           '<td>'+causaSel+'</td>'+
+          (SEM_COL_PROGOBS?'':('<td><input class="einp" data-pitem="'+it.id+'" data-pcampo="observacao" value="'+escAttr(it.observacao||'')+'" placeholder="observação" title="'+escAttr(it.observacao||'')+'" style="width:220px"></td>'))+
           '<td><button class="iconbtn" data-pdel="'+it.id+'" title="Excluir linha">✕</button></td></tr>';
       };
       var linhas='';
@@ -15032,19 +15127,20 @@
           var itens=porGrupo[g], aberto=!PROG_GRUPO_FECHADO[g];
           var prev=0, real=0, ok=0;
           itens.forEach(function(it){ prev+=(+it.quantidade_prevista||0); real+=(+it.quantidade_realizada||0); if(it.status==='concluido')ok++; });
-          linhas+='<tr style="background:var(--elev)"><td colspan="'+(SEM_COL_PROGDATAS?6:8)+'" style="font-weight:700">'+
+          linhas+='<tr style="background:var(--elev)"><td colspan="'+(SEM_COL_PROGDATAS?7:9)+'" style="font-weight:700">'+
             '<button class="iconbtn" data-pgrupo="'+escAttr(g)+'" style="margin-right:6px">'+(aberto?'▾':'▸')+'</button>'+escAttr(g)+
             ' <span class="note">'+itens.length+' linha(s)'+(prev>0?(' · previsto '+fmtBR(prev)):'')+'</span></td>'+
             '<td class="note">'+ok+'/'+itens.length+' concluído(s)</td>'+
-            '<td class="r mono">'+(real>0?fmtBR(real):'')+'</td><td colspan="2"></td></tr>';
+            '<td class="r mono">'+(real>0?fmtBR(real):'')+'</td><td colspan="'+(SEM_COL_PROGOBS?2:3)+'"></td></tr>';
           if(aberto)linhas+=itens.map(linhaDoItem).join('');
         });
       }
       corpo='<div class="tbl-wrap"><table class="edtbl" style="font-size:12.5px"><thead>'+
-        '<tr><th colspan="'+(SEM_COL_PROGDATAS?6:8)+'" style="text-align:center;background:var(--elev)">Previsto</th><th colspan="3" style="text-align:center;background:var(--elev)">Acompanhamento</th><th></th></tr>'+
-        '<tr><th>Serviço / etapa</th><th>Grupo</th><th>Lote início</th><th>Lote fim</th><th>Detalhamento</th>'+
+        '<tr><th colspan="'+(SEM_COL_PROGDATAS?7:9)+'" style="text-align:center;background:var(--elev)">Previsto</th><th colspan="'+(SEM_COL_PROGOBS?3:4)+'" style="text-align:center;background:var(--elev)">Acompanhamento</th><th></th></tr>'+
+        '<tr><th>Serviço / etapa</th><th>Grupo</th><th>Lote início</th><th>Lote fim</th><th>Detalhamento</th><th>Responsável</th>'+
         (SEM_COL_PROGDATAS?'':'<th>Início</th><th>Fim</th>')+'<th class="r">Qtd prevista</th>'+
-        '<th>Status</th><th class="r">Qtd realizada</th><th>Causa (se não cumpriu)</th><th></th></tr></thead><tbody>'+linhas+'</tbody></table></div>'+
+        '<th>Status</th><th class="r">Qtd realizada</th><th>Causa (se não cumpriu)</th>'+(SEM_COL_PROGOBS?'':'<th>Observação</th>')+'<th></th></tr></thead><tbody>'+linhas+'</tbody></table></div>'+
+        '<datalist id="progResps">'+progResponsaveis().map(function(x){ return '<option value="'+escAttr(x)+'">'; }).join('')+'</datalist>'+
         '<div class="note" style="margin-top:8px">As sugestões (TC/LB) viram linhas comuns da programação — mudar aqui não altera o Tempo-Caminho nem a Linha de Balanço.</div>';
     }
     return head('Programação Semanal','O previsto do cronograma vira sugestão; a programação é sua.',acoes)+
@@ -15118,12 +15214,12 @@
 
     /* ---- Lista ---- */
     var wsL=wb.addWorksheet('Programação (lista)',{views:[{state:'frozen',ySplit:3}]});
-    wsL.columns=[{width:30},{width:16},{width:22},{width:34},{width:13},{width:8},{width:12},{width:12},{width:16}];
+    wsL.columns=[{width:30},{width:16},{width:22},{width:34},{width:13},{width:8},{width:12},{width:12},{width:20},{width:36}];
     var t1=wsL.addRow([obra+' — programação da semana '+p.semana_iso]);
     t1.font={bold:true,size:14};
     var t2=wsL.addRow([dm(p.data_inicio)+' a '+dm(p.data_fim)+' · '+PROG_ITENS.length+' linha(s)']);
     t2.font={size:10,italic:true,color:{argb:'FF666666'}};
-    var cabL=wsL.addRow(['Serviço / etapa','Grupo','Lote','Detalhamento','Qtd prevista','Un','Início','Fim','Responsável']);
+    var cabL=wsL.addRow(['Serviço / etapa','Grupo','Lote','Detalhamento','Qtd prevista','Un','Início','Fim','Responsável','Observação']);
     cabL.height=20;
     cabL.eachCell(function(c){
       c.font={bold:true,size:10,color:{argb:'FFFFFFFF'}};
@@ -15134,14 +15230,16 @@
       var r=wsL.addRow([progNomeServico(it),it.grupo||'',progNomeLote(it),it.detalhamento||'',
         it.quantidade_prevista==null?null:+it.quantidade_prevista,progUnidade(it),
         it.data_inicio?dm(it.data_inicio):'semana toda',it.data_fim?dm(it.data_fim):'',
-        '']);
+        it.responsavel||'',it.observacao||'']);
       r.font={size:10};
       r.getCell(5).numFmt='#,##0.##';
       r.getCell(4).alignment={wrapText:true,vertical:'top'};
-      r.getCell(9).border={bottom:{style:'dotted',color:{argb:'FF999999'}}};
+      r.getCell(9).alignment={wrapText:true,vertical:'top'};
+      r.getCell(10).alignment={wrapText:true,vertical:'top'};
+      [9,10].forEach(function(i){ r.getCell(i).border={bottom:{style:'dotted',color:{argb:'FF999999'}}}; });
     });
     wsL.addRow([]);
-    var notaL=wsL.addRow(['Linha sem data vale a semana inteira. A coluna Responsável fica em branco de propósito — é pra preencher à mão na distribuição.']);
+    var notaL=wsL.addRow(['Linha sem data vale a semana inteira. Responsável ou Observação em branco: dá pra preencher à mão na distribuição.']);
     notaL.font={size:9,italic:true};
 
     /* ---- Matriz ---- */
@@ -15337,6 +15435,7 @@
         /* Data em branco é "a semana inteira", não string vazia: o banco recusaria '' numa
          * coluna date, e a leitura trata null como sem janela. */
         if(campo==='data_inicio'||campo==='data_fim')v=v||null;
+        if(campo==='responsavel'||campo==='observacao'){ v=v.trim()||null; el.title=v||''; }
         it[campo]=v;
         if(campo==='status'&&v!=='nao_concluido'&&v!=='parcial')it.causa_id=null;
         try{
@@ -15344,7 +15443,8 @@
             grupo:it.grupo||null,lote_id:it.lote_id||null,lote_fim_id:it.lote_fim_id||null,detalhamento:it.detalhamento||null,
             quantidade_prevista:it.quantidade_prevista,quantidade_realizada:it.quantidade_realizada,status:it.status||'planejado',
             causa_id:it.causa_id||null,origem:it.origem||'manual',ordem:it.ordem||0,descricao:progNomeItem(it),
-            data_inicio:it.data_inicio||null,data_fim:it.data_fim||null});
+            data_inicio:it.data_inicio||null,data_fim:it.data_fim||null,
+            responsavel:it.responsavel||null,observacao:it.observacao||null});
           if(campo==='status')go('lp-semana');
         }catch(e){ alert('Falha ao salvar: '+((e&&e.message)||e)); }
       });
