@@ -15688,7 +15688,7 @@
       '<button class="btn" id="progImportar" title="Traz de volta a planilha modelo preenchida. Você confere tudo antes de gravar">↥ Importar planilha</button>'+
       (PROG_PLANO?'<button class="btn" id="progPuxar" title="Traz o que o Tempo-Caminho e a Linha de Balanço preveem pra esta semana — depois é só editar">↓ Puxar sugestões</button>'+
         '<button class="btn primary" id="progAdd">+ Linha</button>'+
-        '<button class="btn" id="progExportar" title="Gera o arquivo pra distribuir aos encarregados: lista e quadro da semana">↓ Exportar semana</button>'+
+        '<button class="btn" id="progExportar" title="Gera o arquivo pra distribuir aos encarregados: lista, matriz com as quantidades e matriz com o local e o detalhamento">↓ Exportar semana</button>'+
         '<button class="btn" id="progApagar" style="color:var(--crit);border-color:var(--crit)" title="Apaga esta semana e as linhas dela">✕ Apagar semana</button>':'');
     var semSel=PROG_PLANOS.length?('<select class="esel" id="progSel" style="min-width:220px">'+PROG_PLANOS.map(function(p){
         var dm=function(iso){ var d=String(iso||'').split('-'); return d.length===3?(d[2]+'/'+d[1]):iso; };
@@ -15798,7 +15798,7 @@
   function progNomeServico(it){
     var s=svcsOp().filter(function(x){ return x.id===it.servico_id; })[0];
     var n=s?s.n:(it.etapa||it.descricao||'(livre)');
-    return it.etapa?(n+' · '+it.etapa):n;
+    return (s&&it.etapa)?(n+' · '+it.etapa):n;   // linha livre: a etapa já é o nome
   }
   function progNomeLote(it){
     var ids=window._LOTIDS||[];
@@ -15811,9 +15811,10 @@
     var s=svcsOp().filter(function(x){ return x.id===it.servico_id; })[0];
     return s?s.u:'';
   }
-  /** Exporta a semana aberta pros encarregados, em duas leituras no mesmo arquivo:
-   *  LISTA (uma linha por compromisso, pra conferir e assinar) e MATRIZ (um serviço por linha,
-   *  um dia por coluna, pra pendurar na parede). São o mesmo dado — quem distribui escolhe. */
+  /** Exporta a semana aberta pros encarregados, em três leituras no mesmo arquivo:
+   *  LISTA (uma linha por compromisso, pra conferir e assinar), MATRIZ (um serviço por linha, um
+   *  dia por coluna, com a quantidade do dia) e LOCAL E DETALHAMENTO (a mesma grade, dizendo onde
+   *  e o que fazer). São o mesmo dado — quem distribui escolhe. */
   async function progExportarExcel(){
     if(typeof ExcelJS==='undefined'){ alert('Biblioteca de planilha (ExcelJS) não carregou. Verifique a internet e recarregue a página.'); return; }
     var p=PROG_PLANO;
@@ -15913,6 +15914,69 @@
       'Linha sem data de início/fim aparece nos sete dias, e aí a divisão é por sete. O total da semana está na aba da lista.']);
     notaM.font={size:9,italic:true};
 
+    /* ---- Matriz do local e do detalhamento ----
+     * A mesma grade de serviço × dia, dizendo ONDE e O QUÊ no lugar da quantidade. Aqui cada linha
+     * da programação tem a sua linha na grade: o detalhamento é texto corrido e, com muitas
+     * frentes no mesmo serviço, uma célula só passaria da altura máxima do Excel (409) e cortaria
+     * o fim. O nome do serviço fica mesclado ao lado. */
+    var LARG_D=30, wsD=wb.addWorksheet('Local e detalhamento',{views:[{state:'frozen',xSplit:1,ySplit:3}],
+      pageSetup:{orientation:'landscape',paperSize:9,fitToPage:true,fitToWidth:1,fitToHeight:0,printTitlesRow:'1:3',
+                 margins:{left:0.3,right:0.3,top:0.4,bottom:0.4,header:0.2,footer:0.2}}});
+    wsD.columns=[{width:30}].concat(dias.map(function(){ return {width:LARG_D}; }));
+    wsD.addRow([obra+' — semana '+p.semana_iso+' · local e detalhamento']).font={bold:true,size:14};
+    wsD.addRow([dm(p.data_inicio)+' a '+dm(p.data_fim)]).font={size:10,italic:true,color:{argb:'FF666666'}};
+    var cabD=wsD.addRow(['Serviço'].concat(dias.map(function(d,i){ return PROG_DIA_NOME[i]+String.fromCharCode(10)+dm(d); })));
+    cabD.height=30;
+    cabD.eachCell(function(c){
+      c.font={bold:true,size:10,color:{argb:'FFFFFFFF'}};
+      c.alignment={horizontal:'center',vertical:'middle',wrapText:true};
+      c.fill=cabFill;
+    });
+    /** Quantas linhas o texto ocupa na coluna, quebrando por palavra como o Excel faz. */
+    var linhasDe=function(t,larg){
+      return String(t).split(/\r?\n/).reduce(function(n,par){
+        var usado=0, k=1;
+        par.split(' ').forEach(function(pal){
+          var tam=pal.length;
+          if(usado&&usado+1+tam>larg){ k++; usado=0; }
+          while(tam>larg){ k++; tam-=larg; }
+          usado+=(usado?1:0)+tam;
+        });
+        return n+k;
+      },0);
+    };
+    porServico.forEach(function(g){
+      var ini=wsD.rowCount+1;
+      g.itens.forEach(function(it){
+        var lote=progNomeLote(it), det=String(it.detalhamento||'').trim(), partes=[];
+        if(lote)partes.push({text:lote+(det?String.fromCharCode(10):''),font:{size:9,bold:true}});
+        if(det)partes.push({text:det,font:{size:9}});
+        if(!partes.length)partes.push({text:'sem local nem detalhamento',font:{size:9,italic:true,color:{argb:'FF999999'}}});
+        var r=wsD.addRow([g.nome]);
+        dias.forEach(function(d,i){ if(progItemNoDia(it,d,p))r.getCell(i+2).value={richText:partes}; });
+        var txt=partes.map(function(x){ return x.text; }).join('');
+        r.height=Math.min(409,Math.max(18,12.5*linhasDe(txt,LARG_D+5)+5));
+        for(var c=1;c<=dias.length+1;c++){
+          var ce=r.getCell(c); ce.border=borda;
+          if(c===1)continue;
+          ce.alignment={vertical:'top',wrapText:true};
+          if(ce.value)ce.fill={type:'pattern',pattern:'solid',fgColor:{argb:'FFEAF3DE'}};
+        }
+      });
+      var fim=wsD.rowCount;
+      if(fim>ini)wsD.mergeCells(ini,1,fim,1);
+      var cs=wsD.getCell(ini,1);
+      cs.font={size:10,bold:true};
+      cs.alignment={vertical:fim-ini>5?'top':'middle',wrapText:true};
+      for(var c2=1;c2<=dias.length+1;c2++){   // traço mais forte onde começa outro serviço
+        var ct=wsD.getCell(ini,c2);
+        ct.border=Object.assign({},borda,{top:{style:'medium',color:{argb:'FF1F3864'}}});
+      }
+    });
+    wsD.addRow([]);
+    wsD.addRow(['Cada linha é uma linha da programação, nos dias em que ela acontece. Sem data de início/fim, aparece na semana inteira. '+
+      'A quantidade está na aba da matriz e o total da semana, na da lista.']).font={size:9,italic:true};
+
     var buf=await wb.xlsx.writeBuffer();
     var blob=new Blob([buf],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
     var url=URL.createObjectURL(blob);
@@ -15920,7 +15984,7 @@
     a.download='programacao_'+p.semana_iso.replace(/[^\w-]+/g,'')+'_'+(obra.replace(/[\\/:*?"<>|]+/g,'_').trim()||'obra')+'.xlsx';
     document.body.appendChild(a); a.click(); document.body.removeChild(a);
     setTimeout(function(){ URL.revokeObjectURL(url); },2000);
-    toast('Programação da semana '+p.semana_iso+' exportada — lista e matriz no mesmo arquivo.');
+    toast('Programação da semana '+p.semana_iso+' exportada — lista, matriz e local com detalhamento no mesmo arquivo.');
   }
   /* ---- Planilha modelo da programação: baixar e importar ----
    * O mesmo arquivo serve para ir e voltar: sai em branco ou com as linhas do sistema, a pessoa
