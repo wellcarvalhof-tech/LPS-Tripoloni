@@ -7,8 +7,8 @@
  * Pra publicar uma versão nova: suba o VERSAO. O app avisa na tela e recarrega quando o usuário
  * mandar.
  */
-var VERSAO='lps-v378';
-var SHELL=['./','./index.html','./manifest.webmanifest','./icons/icon-192.png','./icons/icon-512.png'];
+var VERSAO='lps-v379';
+var SHELL=['./','./index.html','./manifest.webmanifest','./quadros-img.json','./icons/icon-192.png','./icons/icon-512.png'];
 
 self.addEventListener('install',function(e){
   e.waitUntil(caches.open(VERSAO).then(function(c){
