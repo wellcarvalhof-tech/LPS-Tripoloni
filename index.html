@@ -13175,13 +13175,13 @@
           : '<div class="note">Nenhuma restrição com prazo vencido.</div>'):esperando)+'</div>';
     }
     if(c.blocos.restr){
-      var lr=MP_LIDO?(MP||[]):null;
+      var lr=MP_LIDO?(MP||[]):null, per=repSemanasMp(d);
       corpo+='<div style="margin-bottom:12px">'+((lr&&lr.length)
         ? '<div class="grid g2">'+
-            '<div class="card"><div class="eyebrow">Restrições por semana</div><div class="note">Barras: situação na data de impacto. Linha: quantas foram identificadas.</div>'+
-              '<div style="margin-top:10px">'+mpPorPeriodoHTML(lr,'semana')+'</div></div>'+
-            '<div class="card"><div class="eyebrow">Evolução do TMD e do TMR</div><div class="note">Média de dias por semana de identificação.</div>'+
-              '<div style="margin-top:10px">'+mpEvolucaoHTML(lr,'semana')+'</div></div></div>'+mpListasHTML(lr)
+            '<div class="card"><div class="eyebrow">Restrições por semana — '+per.rot+'</div><div class="note">Barras: situação na data de impacto. Linha: quantas foram identificadas.</div>'+
+              '<div style="margin-top:10px">'+mpPorPeriodoHTML(lr,'semana',per.eixo)+'</div></div>'+
+            '<div class="card"><div class="eyebrow">Evolução do TMD e do TMR — '+per.rot+'</div><div class="note">Média de dias por semana de identificação.</div>'+
+              '<div style="margin-top:10px">'+mpEvolucaoHTML(lr,'semana',per.eixo)+'</div></div></div>'+mpListasHTML(lr)
         : '<div class="card"><div class="eyebrow" style="margin-bottom:6px">Restrições do médio prazo</div>'+(lr?'<div class="note">Nenhuma restrição lançada nesta obra.</div>':esperando)+'</div>')+'</div>';
     }
     if(!corpo)corpo='<div class="card"><div class="note">Marque ao menos um bloco acima.</div></div>';
@@ -13455,9 +13455,21 @@
     while(t.length>1&&mede(t+'…')>max)t=t.slice(0,-1);
     return t.replace(/\s+$/,'')+'…';
   }
+  /** As semanas dos gráficos de restrições: o intervalo e a semana de referência do report, em
+   *  semanas de calendário. Em "Hoje" é a semana corrente mesmo que o plano já tenha acabado. */
+  function repSemanasMp(d){
+    var c=repCfg(), fim=c.ref?mondayOf(d.wRef):new Date(todayISO()+'T00:00:00'), out=[];
+    for(var i=c.janela-1;i>=0;i--){
+      var x=new Date(fim.getTime()); x.setDate(x.getDate()-7*i);
+      var iso=x.getFullYear()+'-'+('0'+(x.getMonth()+1)).slice(-2)+'-'+('0'+x.getDate()).slice(-2);
+      out.push({k:mpPer(iso,'semana').k,lab:rotSem(x)});
+    }
+    return {eixo:out,rot:out[0].lab+' a '+out[out.length-1].lab};
+  }
   /** As restrições do médio prazo num slide só, como no dashboard: por semana, evolução do TMD e
-   *  do TMR, próximas a vencer e críticas. Obra inteira, situação do dia em que é gerado. */
-  function repSlideRestr(deck,lista){
+   *  do TMR, próximas a vencer e críticas. Os gráficos são do período do report; as listas, da obra
+   *  inteira. Situação do dia em que é gerado. */
+  function repSlideRestr(deck,lista,per){
     if(!lista.length)return;
     var ind=mpIndicadores(lista), L=mpListas(lista), id=10, rels=[];
     var dias=function(v){ return v==null?'—':(fmtDec(v,1)+' dias'); };
@@ -13466,11 +13478,11 @@
     var corpo=pxCabecalho('Report · Médio prazo · Restrições',titulo,
       'Obra inteira, '+fmtBR(ind.total)+' restrições · situação em '+fmtDate(new Date())+' · TMD '+dias(ind.tmd)+' · TMR '+dias(ind.tmr));
     var graf=function(i,x,w){ rels.push({tipo:'chart',i:i}); corpo+=pxGraficoFrame(id++,x,pxCm(5.25),w,pxCm(5.45),'rId'+(rels.length+1)); };
-    var vazio=function(x,w,y){ corpo+=pxTexto(id++,x,y,w,pxCm(0.8),'Sem dados.',{sz:1000,cor:PXC.fraca,anchor:'ctr'}); };
+    var vazio=function(x,w,y){ corpo+=pxTexto(id++,x,y,w,pxCm(0.8),'Sem restrições no período.',{sz:1000,cor:PXC.fraca,anchor:'ctr'}); };
     // restrições por semana
-    corpo+=pxTituloBloco(id++,PXG.esqX,pxCm(4.55),PXG.esqW,'Restrições por semana',' — situação na data de impacto');
-    var P=mpPorPeriodoDados(lista,'semana');
-    if(P.ks.length){
+    corpo+=pxTituloBloco(id++,PXG.esqX,pxCm(4.55),PXG.esqW,'Restrições por semana',' — '+per.rot);
+    var P=mpPorPeriodoDados(lista,'semana',per.eixo);
+    if(P.ks.some(function(p){ return P.g[p].ident||Object.keys(P.g[p].c).length; })){
       var se=MP_SIT_ORDEM.map(function(k){ return {nome:MP_SITS[k].lab,cor:MP_SITS[k].cor.slice(1).toUpperCase(),vals:P.ks.map(function(p){ return P.g[p].c[k]||null; })}; })
         .filter(function(x){ return x.vals.some(function(v){ return v; }); });
       var tot=P.ks.map(function(p){ var t=0; MP_SIT_ORDEM.forEach(function(k){ t+=P.g[p].c[k]||0; }); return t||null; });
@@ -13480,14 +13492,14 @@
         passo:Math.max.apply(null,tot.concat(P.ks.map(function(p){ return P.g[p].ident; })))<=6?1:0,aba:'Por semana'}),PXG.esqX,PXG.esqW);
     } else vazio(PXG.esqX,PXG.esqW,pxCm(7));
     // evolução do TMD e do TMR
-    corpo+=pxTituloBloco(id++,PXG.dirX,pxCm(4.55),PXG.dirW,'Evolução do TMD e do TMR',' — dias no eixo direito');
-    var V=mpEvolucaoDados(lista,'semana');
-    if(V.ks.length){
+    corpo+=pxTituloBloco(id++,PXG.dirX,pxCm(4.55),PXG.dirW,'Evolução do TMD e do TMR',' — '+per.rot);
+    var V=mpEvolucaoDados(lista,'semana',per.eixo);
+    if(V.ks.some(function(p){ return V.g[p].n; })){
       var md=function(a,b){ return V.ks.map(function(p){ var x=V.g[p]; return x[b]?Math.round(10*x[a]/x[b])/10:null; }); };
       graf(deck.chart({cats:V.ks.map(function(p){ return V.g[p].lab; }),limpo:true,ligaVazio:true,szLegenda:700,passo:V.ks.every(function(p){ return V.g[p].n<=6; })?1:0,aba:'TMD e TMR',series:[
-        {nome:'Identificadas',cor:'C9D6E6',vals:V.ks.map(function(p){ return V.g[p].n; })},
-        {nome:'TMD (dias disponíveis)',tipo:'line',eixo2:true,solida:true,marcador:true,cor:'3B82F6',vals:md('tmdS','tmdN')},
-        {nome:'TMR (dias até remover)',tipo:'line',eixo2:true,solida:true,marcador:true,cor:'16A34A',vals:md('tmrS','tmrN')}]}),PXG.dirX,PXG.dirW);
+        {nome:'Identificadas (eixo esquerdo)',cor:'C9D6E6',vals:V.ks.map(function(p){ return V.g[p].n; })},
+        {nome:'TMD, dias (direito)',tipo:'line',eixo2:true,solida:true,marcador:true,cor:'3B82F6',vals:md('tmdS','tmdN')},
+        {nome:'TMR, dias (direito)',tipo:'line',eixo2:true,solida:true,marcador:true,cor:'16A34A',vals:md('tmrS','tmrN')}]}),PXG.dirX,PXG.dirW);
     } else vazio(PXG.dirX,PXG.dirW,pxCm(7));
     // as duas listas
     var quadro=function(x,w,tit,n,rows,cab,fn,cor){
@@ -13504,7 +13516,7 @@
     quadro(PXG.esqX,PXG.esqW,'Próximas a vencer',L.nProx,L.prox,'FALTAM',L.faltam,PXC.azul);
     quadro(PXG.dirX,PXG.dirW,'Críticas (impacto vencido)',L.nCrit,L.crit,'ATRASO',L.atraso,PXC.vermelho);
     corpo+=pxTexto(id++,PXG.esqX,pxCm(18.1),PXG.regW,pxCm(0.65),
-      'TMD = dias entre identificar e a data de impacto; TMR = dias entre identificar e remover.'+(ind.c.sem_data?(' '+ind.c.sem_data+' em aberto sem data definida, fora das listas.'):'')+' Gráficos: até 24 semanas; a evolução é pela semana de identificação.',
+      'TMD = dias entre identificar e a data de impacto; TMR = dias entre identificar e remover.'+(ind.c.sem_data?(' '+ind.c.sem_data+' em aberto sem data definida, fora das listas.'):'')+' Gráficos de '+per.rot+': barras pela data de impacto, evolução pela de identificação. Listas: obra inteira.',
       {sz:800,cor:PXC.fraca,anchor:'ctr',pad:1});
     deck.add(corpo,rels);
   }
@@ -13533,7 +13545,7 @@
     if(c.blocos.ppc)repSlidePpc(deck,P);
     if(c.blocos.causas)repSlideCausas(deck,P);
     if(c.blocos.irr&&MP_LIDO)repSlideIrr(deck,repIrr());
-    if(c.blocos.restr&&MP_LIDO)repSlideRestr(deck,MP||[]);
+    if(c.blocos.restr&&MP_LIDO)repSlideRestr(deck,MP||[],repSemanasMp(d));
     if(deck.slides.length<2){ alert('Nada para apresentar com os blocos marcados: não há dados na janela escolhida.'); return; }
     var blob=await pxZip(deck,nome);
     var url=URL.createObjectURL(blob), a=document.createElement('a'); a.href=url;
@@ -14045,8 +14057,11 @@
 
   /** Restrições por semana/mês: barras empilhadas por situação (na data de impacto) e a linha
    *  de identificadas (na data em que apareceram) — a leitura do Excel da obra. */
-  function mpPorPeriodoDados(lista,modo){
+  /* `eixo` ([{k,lab}]) fixa os períodos do gráfico — o report manda as semanas escolhidas lá,
+   * inclusive as vazias. Sem ele, os últimos períodos com dado. */
+  function mpPorPeriodoDados(lista,modo,eixo){
     var g={};
+    (eixo||[]).forEach(function(p){ g[p.k]={lab:p.lab,ident:0,c:{}}; });
     function slot(k,lab){ return g[k]||(g[k]={lab:lab,ident:0,c:{}}); }
     lista.forEach(function(r){
       var pi=mpPer(mpLimite(r),modo);
@@ -14054,18 +14069,18 @@
       var pd=mpPer(r.data_identificacao,modo);
       if(pd)slot(pd.k,pd.lab).ident++;
     });
-    return {g:g,ks:mpEixo(g,modo==='mes'?18:24)};
+    return {g:g,ks:eixo?eixo.map(function(p){ return p.k; }):mpEixo(g,modo==='mes'?18:24)};
   }
-  function mpPorPeriodoHTML(lista,modo){
-    var D=mpPorPeriodoDados(lista,modo), g=D.g, ks=D.ks;
+  function mpPorPeriodoHTML(lista,modo,eixo){
+    var D=mpPorPeriodoDados(lista,modo,eixo), g=D.g, ks=D.ks;
     if(!ks.length)return '<div class="note">Sem dados no período.</div>';
     var maxV=1;
     ks.forEach(function(k){
       var t=0; MP_SIT_ORDEM.forEach(function(s){ t+=g[k].c[s]||0; });
       maxV=Math.max(maxV,t,g[k].ident);
     });
-    var W=Math.max(300,ks.length*27), H=190, base=H-26, topo=14, passo=W/ks.length;
-    var bw=Math.min(17,passo*0.6);
+    var W=Math.max(eixo?460:300,ks.length*27), H=190, base=H-26, topo=14, passo=W/ks.length;
+    var bw=Math.min(eixo?34:17,passo*0.6);
     var y=function(v){ return base-(base-topo)*v/maxV; };
     var barras='', pts=[];
     ks.forEach(function(k,i){
@@ -14091,8 +14106,9 @@
   }
 
   /** Evolução do TMD e do TMR: barras de identificadas no período e as duas médias em dias. */
-  function mpEvolucaoDados(lista,modo){
+  function mpEvolucaoDados(lista,modo,eixo){
     var g={};
+    (eixo||[]).forEach(function(p){ g[p.k]={lab:p.lab,n:0,tmdS:0,tmdN:0,tmrS:0,tmrN:0}; });
     lista.forEach(function(r){
       var p=mpPer(r.data_identificacao,modo); if(!p)return;
       var s=g[p.k]||(g[p.k]={lab:p.lab,n:0,tmdS:0,tmdN:0,tmrS:0,tmrN:0});
@@ -14100,10 +14116,10 @@
       var d=mpDias(r.data_identificacao,mpLimite(r)); if(d!=null&&d>=0){ s.tmdS+=d; s.tmdN++; }
       if(r.status==='removida'){ var d2=mpDias(r.data_identificacao,r.data_conclusao); if(d2!=null&&d2>=0){ s.tmrS+=d2; s.tmrN++; } }
     });
-    return {g:g,ks:mpEixo(g,modo==='mes'?18:24)};
+    return {g:g,ks:eixo?eixo.map(function(p){ return p.k; }):mpEixo(g,modo==='mes'?18:24)};
   }
-  function mpEvolucaoHTML(lista,modo){
-    var D=mpEvolucaoDados(lista,modo), g=D.g, ks=D.ks;
+  function mpEvolucaoHTML(lista,modo,eixo){
+    var D=mpEvolucaoDados(lista,modo,eixo), g=D.g, ks=D.ks;
     if(!ks.length)return '<div class="note">Sem dados no período.</div>';
     var maxN=1,maxD=1;
     ks.forEach(function(k){ var s=g[k];
@@ -14111,8 +14127,8 @@
       if(s.tmdN)maxD=Math.max(maxD,s.tmdS/s.tmdN);
       if(s.tmrN)maxD=Math.max(maxD,s.tmrS/s.tmrN);
     });
-    var W=Math.max(300,ks.length*27), H=190, base=H-26, topo=16, passo=W/ks.length;
-    var bw=Math.min(16,passo*0.55);
+    var W=Math.max(eixo?460:300,ks.length*27), H=190, base=H-26, topo=16, passo=W/ks.length;
+    var bw=Math.min(eixo?34:16,passo*0.55);
     var yN=function(v){ return base-(base-topo)*v/maxN; };
     var yD=function(v){ return base-(base-topo)*v/maxD; };
     var barras='', ptsD=[], ptsR=[];
