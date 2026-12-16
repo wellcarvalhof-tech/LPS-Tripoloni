@@ -2071,6 +2071,7 @@
       var t=(b.textContent||'').trim();
       /* As saídas do modo leitura ficam: são elas que tiram a pessoa daqui. */
       if(b.id==='cnSair'||b.id==='cnEditar'||b.hasAttribute('data-cndupatual'))return;
+      if(b.id==='heqImp'&&!isReadOnly())return;   // pergunta em que cenário entra e abre no editor
       if(b.classList.contains('iconbtn')&&/✕|↑|↓|⋮|✎|📏/.test(t))b.style.display='none';
       else if(rx.test(t)&&!/ajustar à tela|mostrar todos/i.test(t))b.style.display='none';
     });
@@ -9002,6 +9003,7 @@
         if(macroEhCmp(m)){ limpo[m].nome=c.nome||''; limpo[m].svcs=(c.svcs||[]).slice(); }
         if(c.eqPadrao)limpo[m].eqPadrao=c.eqPadrao;   // de qual equipe padrão veio
         if(c.porEquipe!=null)limpo[m].porEquipe=!!c.porEquipe;
+        var ajG=histAjLimpa(c.histAj); if(ajG)limpo[m].histAj=ajG;
       }
     });
     try{
@@ -9831,7 +9833,14 @@
       if(tipoFilter==='todos'&&classeMO==='todas')return true;
       return resMatch(RECURSOS.filter(function(x){return x.id===item.resourceId;})[0]);
     }
-    var atbw=activeTeamsByWeek(), tw=atbw.tw, teamsByService=atbw.teamsByService;
+    var atbw=activeTeamsByWeek(), tw=atbw.tw, teamsByService=(hist&&hist.teamsByService&&hist.tw===tw)?hist.teamsByService:atbw.teamsByService;
+    /* Quantidade ajustada à mão: {recurso:{semana-1:valor}} na parte pedida (própria, terceiro ou tudo). */
+    var ajDe=function(key){
+      var a=(hist&&hist.ajAbs&&hist.ajAbs[key])||{}, o={};
+      Object.keys(a).forEach(function(rid){ if(!resMatch(recursoPorId(rid)))return; o[rid]={};
+        Object.keys(a[rid]).forEach(function(i){ var c=a[rid][i]; o[rid][i]=parteEQ==='terceiro'?c.x:parteEQ==='proprio'?c.t-c.x:c.t; }); });
+      return o;
+    };
     var previsto={}, realizado={};
     // Abertura por recurso dentro de cada consumidor: previstoRes[key][resourceId][w] / realizadoRes[...]
     // (mesmos números da linha do serviço, só que sem somar os recursos — pra expandir a linha).
@@ -9848,16 +9857,29 @@
         if(!realizadoRes[key][item.resourceId])realizadoRes[key][item.resourceId]=zeros();
         for(var w2=0;w2<tw;w2++){ var v=(teams[w2]||0)*(item.qtyPerTeam||0)*turno2Mult(t2,s,item.resourceId,w2); arr[w2]+=v; pr[w2]+=v; }
       });
+      var ajS=ajDe('s:'+s.id);
+      Object.keys(ajS).forEach(function(rid){
+        var pr=previstoRes[key][rid]||(previstoRes[key][rid]=zeros());
+        if(!realizadoRes[key][rid])realizadoRes[key][rid]=zeros();
+        Object.keys(ajS[rid]).forEach(function(i){ if(+i<tw){ arr[i]+=ajS[rid][i]-pr[i]; pr[i]=ajS[rid][i]; } });
+      });
       realizado[key]=zeros();
     });
-    var arrApoio=zeros(), serieApo={}; previstoRes.apoio={}; realizadoRes.apoio={};
+    var arrApoio=zeros(); previstoRes.apoio={}; realizadoRes.apoio={};
     APOIO.forEach(function(a){
+      var doItem={};
       apoioCrewHist(a).filter(crewMatch).forEach(function(item){
         var pr=previstoRes.apoio[item.resourceId]||(previstoRes.apoio[item.resourceId]=zeros());
         if(!realizadoRes.apoio[item.resourceId])realizadoRes.apoio[item.resourceId]=zeros();
         var se=apoioTemDist(item)?apoioSerieDist(item,tw):null;   // distribuição importada: semana a semana
-        if(se)serieApo[a.id+'::'+item.resourceId]=se;
-        for(var w4=0;w4<tw;w4++){ var q4=se?se[w4]:(item.qtyPerTeam||0); arrApoio[w4]+=q4; pr[w4]+=q4; }
+        var di=doItem[item.resourceId]||(doItem[item.resourceId]=zeros());
+        for(var w4=0;w4<tw;w4++){ var q4=se?se[w4]:(item.qtyPerTeam||0); arrApoio[w4]+=q4; pr[w4]+=q4; di[w4]+=q4; }
+      });
+      var ajA=apoioAplicado(a)?ajDe('a:'+a.id):{};
+      Object.keys(ajA).forEach(function(rid){
+        var pr=previstoRes.apoio[rid]||(previstoRes.apoio[rid]=zeros()), di=doItem[rid]||zeros();
+        if(!realizadoRes.apoio[rid])realizadoRes.apoio[rid]=zeros();
+        Object.keys(ajA[rid]).forEach(function(i){ if(+i<tw){ var d=ajA[rid][i]-di[i]; arrApoio[i]+=d; pr[i]+=d; } });
       });
     });
     previsto.apoio=arrApoio;
@@ -9873,18 +9895,12 @@
         if(!resMatch(r))return;
         var rv=realRec(r.id,d,parteEQ); if(!rv)return;
         var totalPrev=0, shares=[];
+        // a parte de cada linha é o previsto dela, já com o ajuste manual
         SERV.forEach(function(s,si){
-          var crew=((s.cfg&&s.cfg.crew)||[]).filter(crewMatch);
-          var item=crew.filter(function(c){return c.resourceId===r.id;})[0];
-          if(!item)return;
-          var teams=(teamsByService[si]||[])[w-1]||0, p=teams*item.qtyPerTeam*turno2Mult(t2s[si],s,r.id,w-1);
+          var p=(previstoRes['s'+si][r.id]||[])[w-1]||0;
           if(p>0){shares.push({key:'s'+si,p:p}); totalPrev+=p;}
         });
-        var apoioP=0;
-        APOIO.forEach(function(a){
-          var item=apoioCrewHist(a).filter(crewMatch).filter(function(c){return c.resourceId===r.id;})[0];
-          if(item){ var se5=serieApo[a.id+'::'+item.resourceId]; apoioP+=se5?(se5[w-1]||0):(item.qtyPerTeam||0); }
-        });
+        var apoioP=(previstoRes.apoio[r.id]||[])[w-1]||0;
         if(apoioP>0){shares.push({key:'apoio',p:apoioP}); totalPrev+=apoioP;}
         if(totalPrev<=0){ realizado.semprev[w-1]+=rv; if(!realizadoRes.semprev[r.id]){realizadoRes.semprev[r.id]=zeros();previstoRes.semprev[r.id]=zeros();} realizadoRes.semprev[r.id][w-1]+=rv; return; }
         shares.forEach(function(x){ var v=rv*(x.p/totalPrev); realizado[x.key][w-1]+=v; if(realizadoRes[x.key][r.id])realizadoRes[x.key][r.id][w-1]+=v; });
@@ -10793,7 +10809,7 @@
      * dia), apontamento do realizado, quantidades, relatório do período, curva ABC e, por último,
      * o previsto × realizado por serviço. */
     return head('Histograma','Recursos (funções e equipamentos) mobilizados ao longo do cronograma — previsto × realizado.',impBtn())+
-      histFonteHTML()+
+      histFonteHTML()+histEqFaixaHTML(hist)+
       cadastro+grafico+realizadoHTML(hist)+totais+relatorioPeriodoHTML(hist)+abcHTML(hist)+servicoPR;
   };
 
@@ -22154,7 +22170,7 @@
       ecWire();
     }
     if(view==='cr-hist'){
-      wireHistFonte();
+      wireHistFonte(); histEqWire();
       renderHistChart();
       document.querySelectorAll('[data-histtoggle]').forEach(function(b){
         b.addEventListener('click',function(){
@@ -26266,7 +26282,8 @@
     if(!s)return '';
     if(!s.lotes)s={servicos:s.servicos,quantidades:s.quantidades,feriados:s.feriados,motor:s.motor,lotes:(window._LOTIDS||[]).slice()};
     var sv=(s.servicos||[]).map(function(x){
-      return [x.id,Math.max(1,parseInt(x.eq,10)||1),pnum(x.produtividade),parseInt(x.lag,10)||0,JSON.stringify(x.config||{})].join('|');
+      return [x.id,Math.max(1,parseInt(x.eq,10)||1),pnum(x.produtividade),parseInt(x.lag,10)||0,
+        JSON.stringify(x.config||{},function(k,v){ return k==='histAj'?undefined:v; })].join('|');   // ajuste do histograma não muda o cronograma
     }).sort().join(';');
     var q=Object.keys(s.quantidades||{}).sort().map(function(k){ return k+'='+orcNum(s.quantidades[k]); }).join(';');
     var f=s.feriados||{};
@@ -26960,6 +26977,525 @@
     });
     return {teamsByService:out,teamsBruto:bruto,tw:twCal,isHoliday:isHoliday,porEquipe:porEquipe};
   }
+  /* ================= Equipes no tempo: exportar, ajustar no Excel e importar =================
+   * O previsto do histograma é calculado: equipe típica × equipes trabalhando no Tempo-Caminho,
+   * mais o apoio. Aqui ele sai numa planilha com uma linha por equipe × recurso e uma coluna por
+   * semana (ou mês), e volta como AJUSTE por cima do cálculo — só das células que mudaram. As
+   * demais continuam seguindo o cronograma. O ajuste não mexe no Tempo-Caminho.
+   *
+   * Mora no próprio cadastro de quem foi ajustado, em `histAj` (config do serviço, equipe_macro e
+   * config do apoio). Por isso vai junto com o cenário, a linha de base e o backup, sem tabela nova:
+   *   histAj={eq:{segunda:n}, rec:{recursoId:{segunda:qtd}}}
+   * `eq` troca o número de equipes trabalhando na semana (os recursos acompanham a equipe típica);
+   * `rec` fixa a quantidade total do recurso naquela equipe e semana, e vale por último. */
+  var HIST_AJ_TMP=null;      // {chave:{eq,rec}} no lugar do gravado, só durante uma conta de conferência
+  var HEQ_EQ='Equipes trabalhando', HEQ_TP='Equipes';
+  function histAjDe(k,cfg){
+    if(HIST_AJ_TMP)return HIST_AJ_TMP[k]||null;
+    var a=cfg&&cfg.histAj; return (a&&typeof a==='object')?a:null;
+  }
+  function histAjLimpa(a){
+    if(!a)return null;
+    var o={}, eq={}, rec={};
+    Object.keys(a.eq||{}).sort().forEach(function(k){ if(a.eq[k]!=null)eq[k]=+a.eq[k]||0; });
+    Object.keys(a.rec||{}).sort().forEach(function(r){ var m={};
+      Object.keys(a.rec[r]||{}).sort().forEach(function(k){ if(a.rec[r][k]!=null)m[k]=+a.rec[r][k]||0; });
+      if(Object.keys(m).length)rec[r]=m; });
+    if(Object.keys(eq).length)o.eq=eq;
+    if(Object.keys(rec).length)o.rec=rec;
+    return (o.eq||o.rec)?o:null;
+  }
+  /** Segunda-feira (AAAA-MM-DD) de cada semana de calendário, índice 0 = semana 1. */
+  function histAjSemanas(tw){ var o=[]; for(var w=1;w<=tw;w++)o.push(apoioDataLocal(calWeekDate(w))); return o; }
+  /** Roda fn com outro conjunto de ajustes ({} = nenhum). */
+  function histAjCom(mapa,fn){ var a=HIST_AJ_TMP; HIST_AJ_TMP=mapa; try{ return fn(); } finally{ HIST_AJ_TMP=a; } }
+  /** Os ajustes do que está no editor, por equipe. */
+  function histAjMapa(){
+    var m={}, p=function(k,cfg){ var a=histAjLimpa(cfg&&cfg.histAj); if(a)m[k]=a; };
+    SERV.forEach(function(s){ p('s:'+s.id,s.cfg); });
+    Object.keys(EQUIPE_MACRO||{}).forEach(function(k){ p('m:'+k,EQUIPE_MACRO[k]); });
+    APOIO.forEach(function(a){ p('a:'+a.id,a.cfg); });
+    return m;
+  }
+  /** Quem entra no histograma, com o nome que vai na planilha. Nome repetido ganha (2), (3)… */
+  function histEqLista(h){
+    var out=[], vis={};
+    var add=function(o){
+      var b=o.n, i=1, k;
+      while(vis[k=normName(o.tp)+'|'+normName(o.n)]){ i++; o.n=b+' ('+i+')'; }
+      vis[k]=1; o.ch=k; out.push(o);
+    };
+    SERV.forEach(function(s,si){
+      if(servicoSobMacro(s))return;
+      add({k:'s:'+s.id,tp:'Serviço',n:s.n,crew:(s.cfg&&s.cfg.crew)||[],eq:(h.teamsByService||{})[si]||[]});
+    });
+    macrosEmUso().forEach(function(m){
+      if(!macroAtivo(m))return;
+      add({k:'m:'+m,tp:macroEhCmp(m)?'Equipe compartilhada':macroEhEap(m)?'Macrofluxo':'Macro-grupo',n:macroRotulo(m),
+           crew:macroCfg(m).crew,eq:macroPorEquipe(m)?((h.equipesMacro||{})[m]||[]):null});
+    });
+    APOIO.forEach(function(a){
+      if(!apoioAplicado(a))return;
+      add({k:'a:'+a.id,tp:'Apoio',n:[a.n1,a.n2,a.n3].filter(function(x){ return x&&String(x).trim(); }).join(' › ')||'(sem nome)',
+           crew:(a.cfg&&a.cfg.crew)||[],eq:null});
+    });
+    return out;
+  }
+  /** Nome de cada recurso na planilha (repetido do mesmo tipo ganha número) e a busca de volta. */
+  function histEqRecursos(){
+    var nome={}, por={}, vis={};
+    RECURSOS.forEach(function(r){
+      var b=r.n, n=b, i=1, k;
+      while(vis[k=r.tipo+'|'+normName(n)]){ i++; n=b+' ('+i+')'; }
+      vis[k]=1; nome[r.id]=n; por[k]=r;
+    });
+    RECURSOS.forEach(function(r){ (r.aliases||[]).forEach(function(a){ var k=r.tipo+'|'+normName(a); if(!por[k])por[k]=r; }); });
+    return {nome:nome,por:por};
+  }
+  function histEqVal(h,k,rid,i){
+    var c=(h.porConsumidor||{})[k], r=c&&c.rec[rid];
+    return (r&&r.t[i])||0;
+  }
+  function histEqPeriodos(tw,mes){
+    var ks=histAjSemanas(tw), out=[], por={};
+    ks.forEach(function(k,i){
+      var p=mes?k.slice(0,7):k;
+      if(!por[p]){ por[p]={k:p,sem:[]}; out.push(por[p]); }
+      por[p].sem.push(i);
+    });
+    return out;
+  }
+  function histEqNum(v){ return String(Math.round((+v||0)*100)/100).replace('.',','); }
+  function histEqBaixa(buf,nome){
+    var blob=new Blob([buf],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
+    var url=URL.createObjectURL(blob), a=document.createElement('a'); a.href=url; a.download=nome;
+    document.body.appendChild(a); a.click(); document.body.removeChild(a);
+    setTimeout(function(){ URL.revokeObjectURL(url); },2000);
+  }
+  function histEqFiltroAviso(){
+    if(!lotViewSet())return false;
+    alert('O filtro de lotes está ligado: o histograma da tela é só de parte da obra. Mostre todos os lotes antes — o ajuste vale para a equipe inteira.');
+    return true;
+  }
+
+  function histEqExpDialogo(){
+    if(!selectedObra){ alert('Abra uma obra antes.'); return; }
+    if(typeof ExcelJS==='undefined'){ alert('Biblioteca de planilha (ExcelJS) não carregou. Verifique a internet e recarregue a página.'); return; }
+    if(histEqFiltroAviso())return;
+    var back=document.createElement('div'); back.className='segmenu-backdrop';
+    back.innerHTML='<div class="segmenu-panel card" style="max-width:540px">'+
+      '<div class="eyebrow" style="margin-bottom:2px">Exportar para ajustar</div>'+
+      '<div class="note" style="margin-bottom:12px">Uma linha por equipe e recurso, com a quantidade de cada período. Ajuste no Excel e traga de volta em <b>↥ Importar ajuste</b>: entra só o que você mudar. Referência: <b>'+escAttr(refRotulo())+'</b>.</div>'+
+      '<div style="display:grid;grid-template-columns:auto 1fr;gap:8px 10px;align-items:center;font-size:12.5px">'+
+        '<span>Colunas por</span><select class="esel" id="heqPer"><option value="semana">Semana</option><option value="mes"'+(histPeriodoMes()?' selected':'')+'>Mês (maior quantidade do mês)</option></select>'+
+        '<span>Recursos</span><select class="esel" id="heqTipo"><option value="todos">Mão de obra e equipamentos</option><option value="funcao">Só mão de obra</option><option value="equipamento">Só equipamentos</option></select>'+
+      '</div>'+
+      '<div class="note" style="margin-top:10px" id="heqNota"></div>'+
+      '<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px"><button class="btn" id="heqCancel">Cancelar</button><button class="btn primary" id="heqOk">↧ Baixar planilha</button></div></div>';
+    document.body.appendChild(back);
+    var sP=back.querySelector('#heqPer'), nota=back.querySelector('#heqNota');
+    var explica=function(){ nota.innerHTML=sP.value==='mes'
+      ?'No mês, a quantidade que você mudar passa a valer em <b>todas as semanas do mês em que aquele recurso já trabalha</b> (ou no mês inteiro, se ele estava zerado).'
+      :'Na semana, cada célula é a quantidade mobilizada naquela semana.'; };
+    sP.addEventListener('change',explica); explica();
+    var fecha=function(){ back.remove(); };
+    back.addEventListener('pointerdown',function(e){ if(e.target===back)fecha(); });
+    back.querySelector('#heqCancel').addEventListener('click',fecha);
+    back.querySelector('#heqOk').addEventListener('click',function(){
+      var per=sP.value, tipo=back.querySelector('#heqTipo').value; fecha();
+      histEqExporta(per,tipo).catch(function(e){ alert('Não consegui gerar a planilha: '+((e&&e.message)||e)); });
+    });
+  }
+  /** As linhas da planilha: por equipe, o número de equipes (quando há) e os recursos. */
+  function histEqDados(mes,tipo){
+    var h=computeHistogramVivo(HIST_MODO), P=histEqPeriodos(h.tw,mes), ks=histAjSemanas(h.tw), rows=[], ajC=histAjMapa();
+    histEqLista(h).forEach(function(c){
+      var aj=ajC[c.k]||{}, rids=[], vis={};
+      c.crew.map(function(x){ return x.resourceId; }).concat(Object.keys(((h.porConsumidor||{})[c.k]||{rec:{}}).rec)).forEach(function(r){
+        var rc=recursoPorId(r); if(!rc||vis[r]||(tipo!=='todos'&&rc.tipo!==tipo))return; vis[r]=1; rids.push(rc); });
+      rids.sort(function(a,b){ return (a.tipo===b.tipo?0:a.tipo==='funcao'?-1:1)||a.n.localeCompare(b.n,'pt-BR'); });
+      if(!rids.length&&!(c.eq&&tipo==='todos'&&c.eq.some(function(v){ return v>0; })))return;
+      var pk=function(f){ return P.map(function(p){ var m=0; p.sem.forEach(function(i){ m=Math.max(m,f(i)); }); return Math.round(m*10000)/10000; }); };
+      var mk=function(o){ return P.map(function(p){ return !!o&&p.sem.some(function(i){ return o[ks[i]]!=null; }); }); };
+      if(c.eq)rows.push({c:c,eq:true,v:pk(function(i){ return +c.eq[i]||0; }),m:mk(aj.eq)});
+      rids.forEach(function(rc){ rows.push({c:c,r:rc,v:pk(function(i){ return histEqVal(h,c.k,rc.id,i); }),m:mk((aj.rec||{})[rc.id])}); });
+    });
+    return {h:h,P:P,rows:rows};
+  }
+  async function histEqExporta(per,tipo){
+    var mes=per==='mes', fn=function(){ return histEqDados(mes,tipo); }, D=refAtiva()?withSnapshot(snapRef(),fn):fn();
+    if(!D.rows.some(function(x){ return x.r; })){ alert('Nenhuma equipe com recurso para exportar. Monte a equipe típica e o cronograma antes.'); return; }
+    var R=histEqRecursos(), P=D.P, nF=6, nomeObra=((window._OBRA&&window._OBRA.nome)||(selectedObra&&selectedObra.nome)||'obra');
+    var wb=new ExcelJS.Workbook(); wb.creator='LPS Tripoloni'; wb.created=new Date();
+    var ws=wb.addWorksheet('Equipes',{views:[{state:'frozen',xSplit:nF,ySplit:5}]});
+    ws.columns=[{width:15},{width:30},{width:13},{width:16},{width:32},{width:8}].concat(P.map(function(){ return {width:mes?9:10.5}; }));
+    var CAB='FF1F3A4D', LIN={style:'thin',color:{argb:'FFD5DBE0'}}, FORTE={style:'medium',color:{argb:'FF9AA7B0'}};
+    var fill=function(c){ return {type:'pattern',pattern:'solid',fgColor:{argb:c}}; };
+    var dUTC=function(k){ var p=k.split('-'); return new Date(Date.UTC(+p[0],+p[1]-1,p[2]?+p[2]:1)); };
+    ws.getCell(1,1).value='Equipes no tempo — '+nomeObra; ws.getCell(1,1).font={bold:true,size:13};
+    ws.getCell(2,1).value='Referência: '+refRotulo()+' · '+histModoLabel(HIST_MODO)+(mes?' · coluna = maior quantidade do mês':' · coluna = quantidade da semana');
+    ws.getCell(3,1).value='Mude os números e importe em Histograma → ↥ Importar ajuste. Entra só o que você mudar; para zerar, digite 0. Laranja = já tem ajuste. Detalhes na aba "Como ajustar".';
+    [2,3].forEach(function(l){ ws.getCell(l,1).font={italic:true,size:9,color:{argb:'FF6B7680'}}; });
+    ['Tipo de equipe','Equipe','Tipo','Categoria','Recurso','Pico'].forEach(function(t,i){ ws.getCell(5,i+1).value=t; });
+    P.forEach(function(p,i){
+      var c=nF+1+i;
+      ws.getCell(5,c).value=dUTC(p.k); ws.getCell(5,c).numFmt=mes?'mm/yyyy':'dd/mm/yyyy';
+      ws.getCell(4,c).value=mes?(p.sem.length+' sem'):rotSem(calWeekDate(p.sem[0]+1));
+      ws.getCell(4,c).font={size:9,color:{argb:'FF6B7680'}}; ws.getCell(4,c).alignment={horizontal:'center'};
+    });
+    for(var c0=1;c0<=nF+P.length;c0++){ var hc=ws.getCell(5,c0); hc.fill=fill(CAB); hc.font={bold:true,size:9,color:{argb:'FFFFFFFF'}}; hc.alignment={horizontal:c0<nF?'left':'center',vertical:'middle'}; }
+    ws.getRow(5).height=18;
+    var ult=ws.getColumn(nF+P.length).letter, prim=ws.getColumn(nF+1).letter, ant=null, base=[];
+    D.rows.forEach(function(x){
+      var tp=x.eq?HEQ_TP:(x.r.tipo==='funcao'?'Mão de obra':'Equipamento'), rn=x.eq?HEQ_EQ:R.nome[x.r.id];
+      var row=ws.addRow([x.c.tp,x.c.n,tp,x.eq?'':(x.r.cat||''),rn,null].concat(x.v.map(function(v){ return v>0?v:null; })));
+      base.push([x.c.tp,x.c.n,tp,rn].concat(x.v));
+      var pk=0; x.v.forEach(function(v){ pk=Math.max(pk,v); });
+      row.getCell(nF).value={formula:'MAX('+prim+row.number+':'+ult+row.number+')',result:pk};
+      row.font={size:10,bold:!!x.eq};
+      var novo=x.c.k!==ant; ant=x.c.k;
+      for(var c=1;c<=nF+P.length;c++){
+        var ce=row.getCell(c), aj=c>nF&&x.m[c-nF-1];
+        ce.border={top:novo?FORTE:LIN,bottom:LIN,left:c>nF?LIN:undefined};
+        if(aj)ce.fill=fill('FFFFE0B2'); else if(x.eq)ce.fill=fill('FFE3EDF5'); else if(c===nF)ce.fill=fill('FFF1F3F5');
+        if(c>=nF)ce.alignment={horizontal:'right'};
+      }
+    });
+    ws.autoFilter={from:{row:5,column:1},to:{row:ws.rowCount,column:nF}};
+
+    /* Totais com fórmula sobre a aba Equipes: quem ajusta vê o efeito na hora. */
+    var wt=wb.addWorksheet('Totais',{views:[{state:'frozen',xSplit:3,ySplit:3}]});
+    wt.columns=[{width:34},{width:14},{width:8}].concat(P.map(function(){ return {width:mes?9:10.5}; }));
+    wt.getCell(1,1).value='Totais por período — acompanham o que for digitado na aba Equipes'; wt.getCell(1,1).font={bold:true,size:12};
+    if(mes){ wt.getCell(2,1).value='No mês é a soma da maior quantidade de cada equipe; o pico do mês no LPS pode ser menor, se elas não coincidirem na mesma semana.'; wt.getCell(2,1).font={italic:true,size:9,color:{argb:'FF6B7680'}}; }
+    ['Total','Tipo','Pico'].forEach(function(t,i){ wt.getCell(3,i+1).value=t; });
+    P.forEach(function(p,i){ var c=wt.getCell(3,4+i); c.value=dUTC(p.k); c.numFmt=mes?'mm/yyyy':'dd/mm/yyyy'; });
+    for(var c1=1;c1<=3+P.length;c1++){ var h1=wt.getCell(3,c1); h1.fill=fill(CAB); h1.font={bold:true,size:9,color:{argb:'FFFFFFFF'}}; h1.alignment={horizontal:c1<3?'left':'center'}; }
+    var letE=P.map(function(_,i){ return ws.getColumn(nF+1+i).letter; }), uT=wt.getColumn(3+P.length).letter;
+    var linT=function(rot,tp,serie,cond,forte){
+      var r=wt.addRow([rot,tp,null]), pk=0;
+      serie.forEach(function(v,i){ pk=Math.max(pk,v);
+        r.getCell(4+i).value=cond?{formula:'SUMIFS(Equipes!'+letE[i]+'$6:'+letE[i]+'$5000,'+cond+')',result:v}:(v>0?v:null); });
+      r.getCell(3).value={formula:'MAX(D'+r.number+':'+uT+r.number+')',result:pk};
+      r.font=cond?{size:10,bold:!!forte}:{size:10,italic:true,color:{argb:'FF6B7680'}};
+      for(var n=3;n<=3+P.length;n++)r.getCell(n).alignment={horizontal:'right'};
+    };
+    var soma=function(f){ return P.map(function(_,i){ var t=0; D.rows.forEach(function(x){ if(x.r&&f(x.r))t+=x.v[i]; }); return Math.round(t*10000)/10000; }); };
+    [['funcao','Mão de obra'],['equipamento','Equipamento']].forEach(function(t){
+      if(tipo!=='todos'&&tipo!==t[0])return;
+      var s=soma(function(r){ return r.tipo===t[0]; });
+      linT('TOTAL '+t[1].toUpperCase(),t[1],s,'Equipes!$C$6:$C$5000,"'+t[1]+'"',true);
+      linT('como estava na exportação',t[1],s,'',false);
+    });
+    wt.addRow([]);
+    RECURSOS.forEach(function(r){
+      if(!D.rows.some(function(x){ return x.r===r; }))return;
+      var tp=r.tipo==='funcao'?'Mão de obra':'Equipamento', n=wt.rowCount+1;
+      linT(R.nome[r.id],tp,soma(function(x){ return x===r; }),'Equipes!$C$6:$C$5000,$B'+n+',Equipes!$E$6:$E$5000,$A'+n,false);
+    });
+
+    var g=wb.addWorksheet('Como ajustar'); g.columns=[{width:115}];
+    [['Como ajustar as equipes no tempo',1],['',0],
+     ['1. Na aba Equipes, mude a quantidade nas colunas de '+(mes?'mês':'semana')+'. Cada linha é um recurso dentro de uma equipe, e o número é o total mobilizado por aquela equipe no período (já multiplicado pelas equipes).',0],
+     ['2. A linha azul "Equipes trabalhando" é o número de equipes do serviço. Mudando só ela, os recursos daquela equipe são recalculados pela equipe típica quando você importar. Se você também mudar um recurso, vale o número digitado no recurso.',0],
+     ['3. Para tirar um recurso do período, digite 0 ou apague o número. Apagar a linha inteira não muda nada.',0],
+     ['4. Para pôr um recurso que a equipe não tem, acrescente uma linha repetindo Tipo de equipe e Equipe e escrevendo Tipo e Recurso com o nome do cadastro da obra.',0],
+     ['5. Não mude os nomes nem as datas do cabeçalho. Pode filtrar, ordenar e pintar à vontade.',0],
+     ['6. No LPS: Histograma → ↥ Importar ajuste. Antes de aplicar, aparece a lista do que muda. Depois clique em Salvar alterações.',0],
+     ['',0],
+     [mes?'Coluna por mês: mostra a maior quantidade do mês. Ao mudar, o novo número vale em todas as semanas do mês em que o recurso já trabalha — ou no mês inteiro, se estava zerado. A semana pertence ao mês da segunda-feira dela.':'Coluna por semana: a data é a segunda-feira.',0],
+     ['O ajuste muda o histograma, e não o cronograma: datas, quantidades e equipes do Tempo-Caminho continuam como estão. As células que você não mexer seguem o cálculo do cronograma; as ajustadas ficam fixas na data.',0],
+     ['Para desfazer: Histograma → Ver ajustes → voltar ao calculado.',0]
+    ].forEach(function(l){ var r=g.addRow([l[0]]); r.font={bold:!!l[1],size:l[1]?13:10}; r.alignment={wrapText:true,vertical:'top'}; });
+
+    /* O retrato da exportação: é comparando com ele que a importação sabe o que foi mexido. */
+    var wx=wb.addWorksheet('_lps'); wx.state='veryHidden';
+    wx.addRow(['LPS-EQUIPES',1,selectedObra.id,nomeObra,(CENARIO_VISTA||ACTIVE_CENARIO||{}).id||'',refRotulo(),HIST_MODO,per,new Date().toISOString()]);
+    wx.addRow(['tipoEquipe','equipe','tipo','recurso'].concat(P.map(function(p){ return p.k; })));
+    base.forEach(function(b){ wx.addRow(b); });
+    var buf=await wb.xlsx.writeBuffer();
+    histEqBaixa(buf,'equipes-no-tempo_'+nomeObra.replace(/[\\/:*?"<>|]+/g,'_').trim()+(mes?'_mensal':'_semanal')+'.xlsx');
+    toast('Planilha gerada: '+D.rows.filter(function(x){ return x.r; }).length+' linha(s) de recurso, '+P.length+(mes?' mês(es).':' semana(s).'));
+  }
+
+  /** Lê a planilha: linhas, períodos e o retrato da exportação. Lança erro com texto para a tela. */
+  function histEqLe(wb){
+    var rows=function(ws){ return ws?XLSX.utils.sheet_to_json(ws,{header:1,blankrows:true,range:0}):[]; };
+    var T=null, acha=function(r,re){ for(var i=0;i<r.length;i++)if(re.test(normName(r[i])))return i; return -1; };
+    var ehEq=function(n){ return normName(n)==='EQUIPES'?1:0; };
+    (wb.SheetNames||[]).slice().sort(function(a,b){ return ehEq(b)-ehEq(a); }).some(function(sn){
+      if(/^_LPS$|^TOTAIS$/.test(normName(sn)))return false;
+      var aoa=rows(wb.Sheets[sn]);
+      for(var i=0;i<Math.min(aoa.length,25);i++){
+        var cab=Array.from(aoa[i]||[]), cE=acha(cab,/^EQUIPE$/), cR=acha(cab,/^RECURSO$/); if(cE<0||cR<0)continue;
+        var per=[]; cab.forEach(function(v,c){ if(c===cE||c===cR)return; var p=apoioLePeriodo(v); if(p)per.push({c:c,p:p}); });
+        if(per.length){ T={aba:sn,aoa:aoa,lin:i,cE:cE,cR:cR,cTE:acha(cab,/^TIPO DE EQUIPE$/),cT:acha(cab,/^TIPO$/),per:per}; return true; }
+      }
+      return false;
+    });
+    if(!T)throw new Error('Não achei a tabela de equipes nesta planilha. Use a que sai em "↧ Exportar para ajustar": ela tem as colunas Equipe, Recurso e uma coluna por semana ou mês.');
+    var meta=null, base=null, ab=rows(wb.Sheets._lps), m=ab[0]||[];
+    if(m[0]==='LPS-EQUIPES'){
+      meta={obra:String(m[2]||''),obraNome:m[3]||'',cen:String(m[4]||''),ref:m[5]||'',modo:m[6]==='execucao'?'execucao':'continuo',per:m[7]==='mes'?'mes':'semana',em:m[8]||''};
+      base={}; var kb=(ab[1]||[]).slice(4);
+      ab.slice(2).forEach(function(r){ if(!r||!r.length)return; var o={}; kb.forEach(function(k,i){ o[k]=+r[4+i]||0; });
+        base[[r[0],r[1],r[2],r[3]].map(normName).join('|')]=o; });
+    }
+    var mes=meta?meta.per==='mes':null;
+    if(mes==null){
+      var tp={}, isos=[]; T.per.forEach(function(x){ if(x.p.tipo==='data')isos.push(x.p.iso); else tp[x.p.tipo]=1; });
+      isos.sort(); var gap=99; for(var g=1;g<isos.length;g++)gap=Math.min(gap,(new Date(isos[g])-new Date(isos[g-1]))/864e5);
+      if(tp.mes&&tp.semana)throw new Error('A planilha mistura colunas de mês e de semana. Use só um dos dois.');
+      mes=!!tp.mes||(!tp.semana&&isos.length>0&&gap>=28&&isos.every(function(d){ return d.slice(8)==='01'; }));
+    }
+    var vis={};
+    T.per=T.per.map(function(x){
+      var k=x.p.tipo==='data'?(mes?x.p.iso.slice(0,7):apoioSegundaLocal(x.p.iso)):x.p.k;
+      if((x.p.tipo==='mes'&&!mes)||(x.p.tipo==='semana'&&mes))throw new Error('O cabeçalho da coluna '+XLSX.utils.encode_col(x.c)+' não combina com o resto: a planilha é por '+(mes?'mês':'semana')+'.');
+      if(vis[k])throw new Error('Duas colunas da planilha são o mesmo período: '+(mes?orcMesLabel(k):k.split('-').reverse().join('/'))+'.');
+      vis[k]=1; return {c:x.c,k:k};
+    });
+    var linhas=[], erros=[], tx=function(r,c){ return c<0||r[c]==null?'':String(r[c]).trim(); };
+    for(var i2=T.lin+1;i2<T.aoa.length;i2++){
+      var r=T.aoa[i2]||[], eq=tx(r,T.cE), rc=tx(r,T.cR), L=i2+1; if(!eq&&!rc)continue;
+      if(!eq||!rc){ if(T.per.some(function(x){ return tx(r,x.c); }))erros.push('Linha '+L+': falta '+(eq?'o recurso':'a equipe')); continue; }
+      var te=tx(r,T.cTE), t=tx(r,T.cT), deEq=normName(rc)===normName(HEQ_EQ);
+      if(deEq)t=HEQ_TP; else if(t)t=/^EQ/.test(normName(t))?'Equipamento':'Mão de obra';
+      var v={};
+      T.per.forEach(function(x){
+        var b=r[x.c], n=(b==null||String(b).trim()==='')?0:numPlanilha(b);
+        if(n==null||n<0){ erros.push('Linha '+L+', coluna '+XLSX.utils.encode_col(x.c)+': "'+String(b)+'" não é uma quantidade'); return; }
+        v[x.k]=n;
+      });
+      linhas.push({lin:L,te:te,eq:eq,t:t,rc:rc,ehEq:deEq,ch:[te,eq,t,rc].map(normName).join('|'),v:v});
+    }
+    if(!linhas.length)throw new Error('A planilha não tem nenhuma linha de equipe.');
+    return {meta:meta,base:base,mes:mes,per:T.per,linhas:linhas,erros:erros};
+  }
+  function histEqErros(tit,l){
+    var NL=String.fromCharCode(10);
+    alert(tit+' Nada foi importado.'+NL+NL+l.slice(0,15).join(NL)+(l.length>15?NL+'…e mais '+(l.length-15):''));
+  }
+  function histEqImporta(wb){
+    if(!selectedObra){ alert('Abra uma obra antes de importar.'); return; }
+    if(isReadOnly()){ toast('Seu perfil é só de visualização.'); return; }
+    if(histEqFiltroAviso())return;
+    var X; try{ X=histEqLe(wb); }catch(e){ alert(((e&&e.message)||e)+' Nada foi importado.'); return; }
+    if(X.erros.length){ histEqErros('A planilha tem células ou linhas com problema.',X.erros); return; }
+    histEqDestino(X,function(){ histEqConfere(X); });
+  }
+  /** Onde o ajuste entra. Linha de base não muda por importação, e cenário só "visto" precisa ser
+   *  aberto no editor — aqui se escolhe e já abre. */
+  function histEqDestino(X,cb){
+    if(vistaEhOEditor()){ CENARIO_VISTA=null; cb(); return; }
+    if(!CENARIO_VISTA&&!refAtiva()){ cb(); return; }
+    var ops=CENARIOS.filter(function(c){ return c.tipo!=='baseline'; }).map(function(c){ return [c.id,'Cenário "'+c.nome+'"']; });
+    if(!activeBaseline()&&!ACTIVE_CENARIO)ops.unshift(['obra','Cronograma da obra']);
+    var tem=function(id){ return ops.some(function(o){ return o[0]===id; }); };
+    var lb=!CENARIO_VISTA||CENARIOS.some(function(c){ return c.id===CENARIO_VISTA.id&&c.tipo==='baseline'; });
+    var txt=lb?'A tela mostra <b>'+escAttr(refRotulo())+'</b>, que é o compromisso da obra e não muda por importação.'
+              :'A tela mostra <b>'+escAttr(refRotulo())+'</b> só em visualização.';
+    var pref=(X.meta&&X.meta.cen)||'', def=tem(pref)?pref:(CENARIO_VISTA&&tem(CENARIO_VISTA.id))?CENARIO_VISTA.id:(ops[0]||[])[0];
+    var back=document.createElement('div'); back.className='segmenu-backdrop';
+    back.innerHTML='<div class="segmenu-panel card" style="max-width:520px"><div class="eyebrow" style="margin-bottom:4px">Onde entra o ajuste</div>'+
+      '<div class="note" style="margin-bottom:10px">'+txt+' '+(ops.length?'Escolha onde aplicar — ele abre no editor, e você confere antes de salvar.':'Crie um cenário na tela <b>Cenários</b> e importe nele.')+'</div>'+
+      (ops.length?'<select class="esel" id="heqDest">'+ops.map(function(o){ return '<option value="'+escAttr(o[0])+'"'+(o[0]===def?' selected':'')+'>'+escAttr(o[1])+'</option>'; }).join('')+'</select>':'')+
+      '<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px"><button class="btn" id="heqDc">'+(ops.length?'Cancelar':'Fechar')+'</button>'+(ops.length?'<button class="btn primary" id="heqDok">Continuar</button>':'')+'</div></div>';
+    document.body.appendChild(back);
+    var fecha=function(){ back.remove(); };
+    back.addEventListener('pointerdown',function(e){ if(e.target===back)fecha(); });
+    back.querySelector('#heqDc').addEventListener('click',fecha);
+    var ok=back.querySelector('#heqDok');
+    if(ok)ok.addEventListener('click',function(){
+      var v=back.querySelector('#heqDest').value; fecha();
+      if(v==='obra'||(ACTIVE_CENARIO&&ACTIVE_CENARIO.id===v))CENARIO_VISTA=null;
+      else{
+        cenarioAbreNoEditor(CENARIOS.filter(function(c){ return c.id===v; })[0]);
+        if(!ACTIVE_CENARIO||ACTIVE_CENARIO.id!==v)return;   // desistiu ao ver que havia alteração não salva
+      }
+      go('cr-hist'); cb();
+    });
+  }
+  /** Do que mudou na planilha para o novo conjunto de ajustes. */
+  function histEqCalcula(X){
+    var modo=X.meta?X.meta.modo:HIST_MODO, TOL=0.005, atual=histAjMapa(), novo=JSON.parse(JSON.stringify(atual));
+    var conta=function(m){ return histAjCom(m,function(){ return computeHistogramVivo(modo); }); };
+    var soEq=function(m){ var o={}; Object.keys(m).forEach(function(k){ if(m[k].eq)o[k]={eq:m[k].eq}; }); return o; };
+    var h0=conta(atual), calc=conta({}), ks=histAjSemanas(h0.tw), R=histEqRecursos();
+    var Pk={}; histEqPeriodos(h0.tw,X.mes).forEach(function(p){ Pk[p.k]=p.sem; });
+    var porCh={}, porN={}; histEqLista(h0).forEach(function(c){ porCh[c.ch]=c; var n=normName(c.n); (porN[n]=porN[n]||[]).push(c); });
+    var sob={}; SERV.forEach(function(s){ var m=servicoSobMacro(s); if(m)sob[normName(s.n)]=macroRotulo(m); });
+    var erros=[], fora={}, defas=0, itens=[], rep={};
+    X.linhas.forEach(function(l){
+      var b0=X.base&&X.base[l.ch];
+      var mudou=X.per.some(function(x){ return b0?Math.abs(l.v[x.k]-(b0[x.k]||0))>TOL:l.v[x.k]>0; });
+      var n=normName(l.eq), c=porCh[normName(l.te)+'|'+n]||((!l.te&&(porN[n]||[]).length===1)?porN[n][0]:null), r=null;
+      if(!c){
+        if(mudou)erros.push('Linha '+l.lin+': a equipe "'+l.eq+'"'+(l.te?' ('+l.te+')':'')+(sob[n]?' conta em "'+sob[n]+'" — ajuste a linha dessa equipe':' não está no histograma'));
+        return;
+      }
+      if(l.ehEq){ if(!c.eq){ if(mudou)erros.push('Linha '+l.lin+': "'+l.eq+'" não tem número de equipes (a quantidade dela é fixa)'); return; } }
+      else{
+        var a=R.por['funcao|'+normName(l.rc)], b=R.por['equipamento|'+normName(l.rc)];
+        r=l.t?(l.t==='Equipamento'?b:a):((a&&b)?null:(a||b));
+        if(!r){ if(mudou)erros.push('Linha '+l.lin+': "'+l.rc+'"'+((!l.t&&a&&b)?' existe como função e como equipamento — preencha a coluna Tipo':' não está no cadastro de '+(l.t==='Equipamento'?'equipamentos':l.t?'funções':'recursos')+' da obra')); return; }
+      }
+      var kk=c.k+'|'+(r?r.id:'');
+      if(rep[kk]){ erros.push('Linha '+l.lin+': repete a linha '+rep[kk]+' ('+l.eq+' · '+l.rc+')'); return; }
+      rep[kk]=l.lin; itens.push({l:l,c:c,r:r});
+    });
+    if(erros.length)return {erros:erros};
+    var posS={}; SERV.forEach(function(s,si){ posS['s:'+s.id]=si; });
+    var val=function(it,h,i){
+      var k=it.c.k; if(it.r)return histEqVal(h,k,it.r.id,i);
+      return +((k.slice(0,2)==='m:'?(h.equipesMacro||{})[k.slice(2)]:(h.teamsByService||{})[posS[k]])||[])[i]||0;
+    };
+    var roda=function(it,hh,hc,guarda){
+      X.per.forEach(function(x){
+        var sem=Pk[x.k], v=it.l.v[x.k], b=X.base?((X.base[it.l.ch]||{})[x.k]||0):null, pk=0;
+        if(sem)sem.forEach(function(i){ pk=Math.max(pk,val(it,h0,i)); });
+        if(b!=null&&sem&&Math.abs(b-pk)>TOL)defas++;
+        if(Math.abs(v-(b==null?pk:b))<=TOL)return;
+        if(!sem){ fora[x.k]=1; return; }
+        var alvo=sem;
+        if(X.mes&&v>0){ var on=sem.filter(function(i){ return val(it,hh,i)>0; }); if(on.length)alvo=on; }
+        alvo.forEach(function(i){ guarda(ks[i],v,Math.abs(val(it,hc,i)-v)<=TOL); });
+      });
+    };
+    var de=function(k){ return novo[k]||(novo[k]={}); };
+    // 1º o número de equipes; depois os recursos, já sobre o cálculo com as equipes novas
+    itens.forEach(function(it){ if(it.r)return;
+      roda(it,h0,calc,function(k,v,igual){ var o=de(it.c.k); o.eq=o.eq||{}; if(igual)delete o.eq[k]; else o.eq[k]=v; }); });
+    var h1=conta(novo), calc1=conta(soEq(novo));
+    itens.forEach(function(it){ if(!it.r)return;
+      roda(it,h1,calc1,function(k,v,igual){ var o=de(it.c.k), m; o.rec=o.rec||{}; m=o.rec[it.r.id]=o.rec[it.r.id]||{}; if(igual)delete m[k]; else m[k]=v; }); });
+    Object.keys(novo).forEach(function(k){ var a=histAjLimpa(novo[k]); if(a)novo[k]=a; else delete novo[k]; });
+    return {erros:[],novo:novo,atual:atual,antes:h0,depois:conta(novo),fora:Object.keys(fora).sort(),defas:defas};
+  }
+  /** Diferenças entre dois histogramas, por equipe e recurso, com as semanas seguidas juntas. */
+  function histEqDif(hA,hB,soK){
+    var tw=hB.tw, LB=histEqLista(hB), LA=histEqLista(hA), out=[];
+    LB.forEach(function(c,ci){
+      if(soK&&!soK(c.k))return;
+      var serie=function(nome,r,fa,fb){
+        var ult=null;
+        for(var i=0;i<tw;i++){
+          var a=fa(i), b=fb(i); if(Math.abs(a-b)<=0.005){ ult=null; continue; }
+          if(ult&&Math.abs(ult.a-a)<=0.005&&Math.abs(ult.b-b)<=0.005){ ult.ate=i; continue; }
+          ult={c:c,nome:nome,r:r,de:i,ate:i,a:a,b:b}; out.push(ult);
+        }
+      };
+      if(c.eq){ var ea=(LA[ci]&&LA[ci].eq)||[]; serie(HEQ_EQ,null,function(i){ return +ea[i]||0; },function(i){ return +c.eq[i]||0; }); }
+      var rids={}; [hA,hB].forEach(function(h){ var p=(h.porConsumidor||{})[c.k]; if(p)Object.keys(p.rec).forEach(function(r){ rids[r]=1; }); });
+      Object.keys(rids).forEach(function(rid){ var r=recursoPorId(rid); if(!r)return;
+        serie(r.n,r,function(i){ return histEqVal(hA,c.k,rid,i); },function(i){ return histEqVal(hB,c.k,rid,i); }); });
+    });
+    return out;
+  }
+  function histEqTabela(dif,botao){
+    var MAX=250, ant='', corpo=dif.slice(0,MAX).map(function(d){
+      var cab=''; if(d.c.k!==ant){ ant=d.c.k; cab='<tr style="background:var(--elev)"><td colspan="4"><b>'+escAttr(d.c.n)+'</b> <span class="note" style="margin:0">'+escAttr(d.c.tp)+'</span>'+(botao?botao(d.c):'')+'</td></tr>'; }
+      return cab+'<tr><td style="padding-left:18px">'+(d.r?escAttr(d.nome):'<i>'+escAttr(d.nome)+'</i>')+'</td><td class="mono" style="white-space:nowrap">'+rotSem(calWeekDate(d.de+1))+(d.ate>d.de?' a '+rotSem(calWeekDate(d.ate+1)):'')+'</td>'+
+        '<td class="r mono">'+histEqNum(d.a)+'</td><td class="r mono" style="font-weight:700">'+histEqNum(d.b)+'</td></tr>';
+    }).join('');
+    return '<div class="tbl-wrap" style="max-height:44vh;overflow:auto"><table class="edtbl" style="font-size:12px;min-width:0;width:100%"><thead><tr><th>Equipe e recurso</th><th>Semanas</th><th class="r">De</th><th class="r">Para</th></tr></thead><tbody>'+corpo+'</tbody></table></div>'+
+      (dif.length>MAX?'<div class="note">…e mais '+(dif.length-MAX)+' linha(s).</div>':'');
+  }
+  function histEqResumo(h){
+    var o={funcao:{pk:0,t:0},equipamento:{pk:0,t:0}};
+    ['funcao','equipamento'].forEach(function(t){
+      for(var i=0;i<h.tw;i++){ var s=0; RECURSOS.forEach(function(r){ if(r.tipo===t)s+=(h.byResource[r.id]||[])[i]||0; }); o[t].t+=s; o[t].pk=Math.max(o[t].pk,s); }
+    });
+    return o;
+  }
+  function histEqConfere(X){
+    var C; try{ C=histEqCalcula(X); }catch(e){ alert('Não consegui ler o ajuste: '+((e&&e.message)||e)+' Nada foi importado.'); return; }
+    if(C.erros.length){ histEqErros('Há linhas que não batem com esta obra.',C.erros); return; }
+    var dif=histEqDif(C.antes,C.depois), NL=String.fromCharCode(10);
+    var foraT=C.fora.length?(C.fora.length+' período(s) alterado(s) ficam fora do horizonte do cronograma e não entram: '+C.fora.slice(0,6).map(function(k){ return apoioRotPer(k,X.mes?'mes':'semana'); }).join(', ')+(C.fora.length>6?'…':'')+'.'):'';
+    if(!dif.length&&JSON.stringify(C.novo)===JSON.stringify(C.atual)){
+      alert((X.base?'Nenhuma quantidade foi mudada em relação à planilha exportada.':'A planilha está igual ao histograma de agora.')+(foraT?NL+NL+foraT:''));
+      return;
+    }
+    var av=[], a=histEqResumo(C.antes), b=histEqResumo(C.depois);
+    if(X.meta&&X.meta.obra&&X.meta.obra!==String(selectedObra.id))av.push('A planilha foi exportada de <b>outra obra</b> ('+escAttr(X.meta.obraNome)+').');
+    else if(X.meta&&X.meta.cen!==((ACTIVE_CENARIO||{}).id||''))av.push('A planilha saiu de <b>'+escAttr(X.meta.ref)+'</b> e o ajuste entra em <b>'+escAttr(refRotulo())+'</b>.');
+    if(!X.meta)av.push('A planilha não tem o registro da exportação: a comparação é com o histograma de agora, e toda diferença vira ajuste.');
+    if(C.defas)av.push('O histograma mudou no LPS depois da exportação ('+C.defas+' célula(s)). Entra só o que você mudou na planilha; o resto segue o cronograma de agora.');
+    if(foraT)av.push(foraT);
+    var back=document.createElement('div'); back.className='segmenu-backdrop';
+    var tr=function(n,x,y){ return '<tr><td>'+n+'</td><td class="r mono">'+histEqNum(x.pk)+'</td><td class="r mono" style="font-weight:700">'+histEqNum(y.pk)+'</td><td class="r mono">'+fmtBR(x.t)+'</td><td class="r mono" style="font-weight:700">'+fmtBR(y.t)+'</td></tr>'; };
+    back.innerHTML='<div class="segmenu-panel card" style="max-width:760px"><div class="eyebrow" style="margin-bottom:4px">Conferir o ajuste</div>'+
+      '<div class="note" style="margin-bottom:8px">Entra em <b>'+escAttr(refRotulo())+'</b>. O cronograma não muda.</div>'+
+      av.map(function(t){ return '<div class="banner" style="margin-bottom:8px;border-color:var(--warn)"><div>'+t+'</div></div>'; }).join('')+
+      '<div class="tbl-wrap" style="margin-bottom:10px"><table class="edtbl" style="font-size:12px;min-width:0;width:100%"><thead><tr><th></th><th class="r">Pico antes</th><th class="r">Pico depois</th><th class="r" title="Soma das quantidades de todas as semanas">Soma antes</th><th class="r" title="Soma das quantidades de todas as semanas">Soma depois</th></tr></thead><tbody>'+
+        tr('Mão de obra',a.funcao,b.funcao)+tr('Equipamentos',a.equipamento,b.equipamento)+'</tbody></table></div>'+
+      (dif.length?histEqTabela(dif):'<div class="note">Os números não mudam; só deixam de ser ajuste manual.</div>')+
+      '<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px"><button class="btn" id="heqCc">Cancelar</button><button class="btn primary" id="heqCok">Aplicar ajuste</button></div></div>';
+    document.body.appendChild(back);
+    var fecha=function(){ back.remove(); };
+    back.addEventListener('pointerdown',function(e){ if(e.target===back)fecha(); });
+    back.querySelector('#heqCc').addEventListener('click',fecha);
+    back.querySelector('#heqCok').addEventListener('click',function(){ fecha(); histEqAplica(C.novo); toast('Ajuste aplicado. Clique em "Salvar alterações" pra gravar.'); });
+  }
+  /** Troca os ajustes do que está no editor pelos do mapa e marca para salvar. */
+  function histEqAplica(mapa){
+    var muda=function(cfg,k){
+      var n=histAjLimpa(mapa[k]), v=histAjLimpa(cfg&&cfg.histAj);
+      if(JSON.stringify(n)===JSON.stringify(v))return null;
+      var c=Object.assign({},cfg); if(n)c.histAj=n; else delete c.histAj; return c;
+    };
+    SERV.forEach(function(s,si){ var c=muda(s.cfg,'s:'+s.id); if(c){ s.cfg=c; SVC_DIRTY[si]=true; } });
+    Object.keys(EQUIPE_MACRO).forEach(function(m){ var c=muda(EQUIPE_MACRO[m],'m:'+m); if(c){ EQUIPE_MACRO[m]=c; macroDirty(); } });
+    APOIO.forEach(function(a,ai){ var c=muda(a.cfg,'a:'+a.id); if(c){ a.cfg=c; APOIO_DIRTY[ai]=true; } });
+    go('cr-hist');
+  }
+  /** A faixa do topo do Histograma: exportar, importar e o aviso de que há ajuste. */
+  function histEqFaixaHTML(hist){
+    var A=hist.ajustes||{n:0,eq:{}}, ks=Object.keys(A.eq);
+    return '<div class="banner" style="margin-bottom:12px;display:flex;gap:10px;align-items:center;flex-wrap:wrap'+(A.n&&!A.filtro?';border-color:var(--warn)':'')+'">'+
+      '<b>Equipes no tempo</b>'+
+      '<button class="btn" id="heqExp" title="Planilha com uma linha por equipe e recurso e uma coluna por semana ou mês, para ajustar no Excel">↧ Exportar para ajustar</button>'+
+      (isReadOnly()?'':'<button class="btn" id="heqImp" title="Traz a planilha ajustada: mostra o que muda antes de aplicar">↥ Importar ajuste</button>')+
+      (A.n?('<button class="btn" id="heqVer">✎ Ver ajustes ('+ks.length+' equipe'+(ks.length===1?'':'s')+')</button>'):'')+
+      '<span class="note" style="flex-basis:100%;margin:0">'+(A.n
+        ?(A.filtro?'Há ajuste manual das equipes, mas ele <b>não entra com o filtro de lotes ligado</b> — vale para a obra inteira.'
+                  :'O previsto tem <b style="color:var(--warn)">ajuste manual</b>: '+escAttr(ks.slice(0,5).map(function(k){ return A.eq[k]; }).join(', '))+(ks.length>5?' e mais '+(ks.length-5):'')+'. Essas quantidades ficam fixas na data, mesmo que o cronograma mude; o resto segue o cálculo.')
+        :'Leve o histograma das equipes para o Excel, ajuste as quantidades no tempo e traga de volta. Muda o histograma, não o cronograma.')+'</span></div>';
+  }
+  function histEqVerDialogo(){
+    if(histEqFiltroAviso())return;
+    var edita=!isReadOnly()&&!CENARIO_VISTA&&!refAtiva();
+    var fn=function(){
+      var m=histAjMapa(), dif=histEqDif(histAjCom({},function(){ return computeHistogramVivo(); }),computeHistogramVivo(),function(k){ return !!m[k]; });
+      return dif.length?histEqTabela(dif,edita?function(c){ return ' <button class="btn" data-heqdel="'+escAttr(c.k)+'" style="float:right;padding:1px 8px;font-size:11px">Voltar ao calculado</button>'; }:null):'<div class="note">Os ajustes gravados não mudam nenhuma semana do cronograma de agora.</div>';
+    };
+    var html=refAtiva()?withSnapshot(snapRef(),fn):fn();
+    var back=document.createElement('div'); back.className='segmenu-backdrop';
+    back.innerHTML='<div class="segmenu-panel card" style="max-width:760px"><div class="eyebrow" style="margin-bottom:4px">Ajustes manuais das equipes</div>'+
+      '<div class="note" style="margin-bottom:8px"><b>De</b> é o calculado pelo cronograma; <b>Para</b> é o que está valendo. Referência: <b>'+escAttr(refRotulo())+'</b>.'+(edita?'':' Aqui é só leitura: para mudar, abra o cenário no editor.')+'</div>'+html+
+      '<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px">'+(edita?'<button class="btn" id="heqZera" style="margin-right:auto;color:var(--crit)">Voltar tudo ao calculado</button>':'')+'<button class="btn primary" id="heqVf">Fechar</button></div></div>';
+    document.body.appendChild(back);
+    var fecha=function(){ back.remove(); };
+    back.addEventListener('pointerdown',function(e){ if(e.target===back)fecha(); });
+    back.querySelector('#heqVf').addEventListener('click',fecha);
+    var z=back.querySelector('#heqZera');
+    if(z)z.addEventListener('click',function(){
+      if(!confirm('Tirar todos os ajustes manuais das equipes? O histograma volta a ser só o calculado pelo cronograma.'))return;
+      fecha(); histEqAplica({}); toast('Ajustes retirados. Clique em "Salvar alterações" pra gravar.');
+    });
+    back.querySelectorAll('[data-heqdel]').forEach(function(b){ b.addEventListener('click',function(){
+      var m=histAjMapa(); delete m[b.getAttribute('data-heqdel')]; fecha(); histEqAplica(m);
+      toast('Equipe de volta ao calculado. Clique em "Salvar alterações" pra gravar.');
+    }); });
+  }
+  function histEqWire(){
+    var e=document.getElementById('heqExp'); if(e)e.addEventListener('click',histEqExpDialogo);
+    var v=document.getElementById('heqVer'); if(v)v.addEventListener('click',histEqVerDialogo);
+    var i=document.getElementById('heqImp');
+    if(i)i.addEventListener('click',function(){ pickExcelFile(function(file){
+      readWorkbookFile(file).then(histEqImporta).catch(function(err){ alert('Falha ao ler o arquivo: '+((err&&err.message)||err)); }); }); });
+  }
   /** Demanda de recursos por semana = equipes ativas do serviço × qtd/equipe cadastrada (direto)
    * + composição de Apoio Administrativo, constante em todas as semanas do cronograma já que
    * esses itens não têm equipes/cronograma próprio (indireto). byResource é a soma dos dois —
@@ -26998,6 +27534,22 @@
   }
   function computeHistogramVivo(modo){
     var atbw=activeTeamsByWeek(modo), tw=atbw.tw, teamsByService=atbw.teamsByService, isHoliday=atbw.isHoliday||[];
+    /* Ajuste manual das equipes no tempo (histAj): é da equipe inteira, então não entra com o
+     * filtro de lotes ligado — ali o histograma é de uma parte da obra. */
+    var ajFiltro=!!lotViewSet(), ajSem=null, ajuste={n:0,eq:{},filtro:ajFiltro}, ajAbs={};
+    var ajPega=function(k,nome,cfg){
+      var a=histAjDe(k,cfg); if(!a)return null;
+      ajuste.n++; ajuste.eq[k]=nome;
+      if(ajFiltro)return null;
+      if(!ajSem)ajSem=histAjSemanas(tw);
+      return a;
+    };
+    var ajServ=SERV.map(function(s,si){
+      var a=servicoSobMacro(s)?null:ajPega('s:'+s.id,s.n,s.cfg);
+      if(a&&a.eq){ var T=teamsByService[si]=(teamsByService[si]||[]).slice();
+        for(var i=0;i<tw;i++)if(a.eq[ajSem[i]]!=null)T[i]=Math.max(0,+a.eq[ajSem[i]]||0); }
+      return a;
+    });
     var byResource={}, byResourceDireto={}, byResourceIndireto={};
     // A parte de terceiro (caixa "Terceiro" do dimensionamento) dentro do direto e do indireto.
     var byResourceDiretoT={}, byResourceIndiretoT={};
@@ -27039,7 +27591,7 @@
     /* Macro-grupo: permanência do início do PRIMEIRO serviço do grupo ao término do ÚLTIMO.
      * Não é semana a semana — um vão entre dois serviços do grupo não desmobiliza a equipe,
      * que é justamente o motivo de dimensionar por grupo em vez de por serviço. */
-    var totalByMacro={}, totalByMacroResource={}, janelaMacro={}, equipesMacro={}, picoEquipesMacro={};
+    var totalByMacro={}, totalByMacroResource={}, janelaMacro={}, equipesMacro={}, picoEquipesMacro={}, ajMacro={};
     macrosEmUso().forEach(function(m){
       if(!macroAtivo(m))return;
       var ini=-1, fim=-1;
@@ -27052,8 +27604,9 @@
           if(i>fim)fim=i;
         }
       });
-      janelaMacro[m]=(ini<0)?null:{ini:ini+1,fim:fim+1};
-      if(ini<0)return;   // nenhum serviço do grupo no cronograma: não há período pra ocupar
+      var ajM=ajMacro[m]=ajPega('m:'+m,macroRotulo(m),EQUIPE_MACRO[m]), ajEq=(ajM&&ajM.eq&&macroPorEquipe(m))?ajM.eq:null;
+      janelaMacro[m]=null;
+      if(ini<0&&!ajEq)return;   // nenhum serviço do grupo no cronograma: não há período pra ocupar
       /* Por equipe ativa: a equipe típica do macro vale para UMA equipe, e entra multiplicada
        * pelas equipes que estão trabalhando no Tempo-Caminho naquela semana, somando todos os
        * serviços do macro. Equipe compartilhada é uma equipe física só: a equipe 2 do conjunto
@@ -27074,7 +27627,16 @@
           if(w1>=ini&&w1<=fim){ if(n>0)ult=n; else n=ult; } else n=0;
           mult.push(n); if(n>pico)pico=n;
         }
+        if(ajEq){
+          pico=0;
+          for(var w2=0;w2<tw;w2++){
+            if(ajEq[ajSem[w2]]!=null){ mult[w2]=Math.max(0,+ajEq[ajSem[w2]]||0); if(mult[w2]>0){ if(ini<0||w2<ini)ini=w2; if(w2>fim)fim=w2; } }
+            if(mult[w2]>pico)pico=mult[w2];
+          }
+          if(ini<0)return;
+        }
       }
+      janelaMacro[m]={ini:ini+1,fim:fim+1};
       equipesMacro[m]=porEq?mult:null; picoEquipesMacro[m]=porEq?pico:1;
       var cfg=macroCfg(m), mTotal=0, perRes={};
       cfg.crew.forEach(function(item){
@@ -27157,6 +27719,38 @@
       });
       totalByApoioResource[a.id]=perRes; totalByApoio[a.id]=apoTotal; grandTotalIndireto+=apoTotal;
     });
+    /* Por último, as quantidades ajustadas à mão: a célula passa a valer o que foi importado, e a
+     * diferença entra no recurso e na origem. A parte de terceiro segue a proporção que tinha. */
+    var ajSoma=function(o,rid,i,d){ var n=o[rid][i]+d; o[rid][i]=Math.abs(n)<1e-9?0:n; };
+    var ajAplica=function(a,key,nome,tipo,cor,crew,ind){
+      if(!a||!a.rec)return;
+      Object.keys(a.rec).forEach(function(rid){
+        if(!byResource[rid])return;
+        var m=a.rec[rid], it=crew.filter(function(x){ return x.resourceId===rid; })[0];
+        for(var i=0;i<tw;i++){
+          if(m[ajSem[i]]==null)continue;
+          var v=Math.max(0,+m[ajSem[i]]||0), c=porCons[key]||(porCons[key]={n:nome,tipo:tipo,cor:cor,rec:{}}), r=c.rec[rid]||(c.rec[rid]={t:[],x:[]});
+          var t0=r.t[i]||0, x0=r.x[i]||0, x1=t0>0?x0*v/t0:((it&&it.terc)?v:0);
+          ajSoma(byResource,rid,i,v-t0); ajSoma(ind?byResourceIndireto:byResourceDireto,rid,i,v-t0); ajSoma(ind?byResourceIndiretoT:byResourceDiretoT,rid,i,x1-x0);
+          r.t[i]=v; r.x[i]=x1;
+          if(!ajAbs[key])ajAbs[key]={};
+          if(!ajAbs[key][rid])ajAbs[key][rid]={};
+          ajAbs[key][rid][i]={t:v,x:x1};
+        }
+      });
+    };
+    SERV.forEach(function(s,si){ ajAplica(ajServ[si],'s:'+s.id,s.n,'servico',svcColor(s),(s.cfg&&s.cfg.crew)||[],false); });
+    Object.keys(ajMacro).forEach(function(m){ ajAplica(ajMacro[m],'m:'+m,macroRotulo(m),'macro','var(--accent)',macroCfg(m).crew,false); });
+    APOIO.forEach(function(a){
+      if(!apoioAplicado(a))return;
+      var k='a:'+a.id, aj=ajPega(k,histApoioNome(a),a.cfg);
+      ajAplica(aj,k,histApoioNome(a),'apoio','var(--ink-2)',(a.cfg&&a.cfg.crew)||[],true);
+      Object.keys(ajAbs[k]||{}).forEach(function(rid){   // quem exporta o apoio lê a série e a janela
+        var t=porCons[k].rec[rid].t, se=[], de=0, ate=0;
+        for(var i=0;i<tw;i++){ se.push(t[i]||0); if(t[i]>0){ if(!de)de=i+1; ate=i+1; } }
+        serieApoio[a.id+'::'+rid]=se; janelaApoio[a.id+'::'+rid]=de?{de:de,ate:ate}:{de:1,ate:0};
+      });
+    });
     var peakByResource={}, byResourceTerc={};
     RECURSOS.forEach(function(r){ var arr=byResource[r.id]||[]; peakByResource[r.id]=arr.reduce(function(m,v){return Math.max(m,v);},0);
       byResourceTerc[r.id]=byResourceDiretoT[r.id].map(function(v,i){ return v+byResourceIndiretoT[r.id][i]; }); });
@@ -27167,7 +27761,7 @@
       totalByMacro:totalByMacro,totalByMacroResource:totalByMacroResource,janelaMacro:janelaMacro,
       equipesMacro:equipesMacro,picoEquipesMacro:picoEquipesMacro,
       peakByResource:peakByResource,grandTotal:grandTotal+grandTotalIndireto,grandTotalDireto:grandTotal,grandTotalIndireto:grandTotalIndireto,tw:tw,
-      porConsumidor:porCons};
+      porConsumidor:porCons,teamsByService:teamsByService,ajustes:ajuste,ajAbs:ajAbs};
   }
   /** Previsto e realizado por consumidor (serviço, macro-grupo, apoio somado e "sem serviço
    *  previsto"), semana a semana, de um tipo de recurso ('funcao'|'equipamento'|'todos'). Sai da
@@ -36337,6 +36931,10 @@
     var notaV=wsV.addRow(['Mão de obra e equipamento em linhas separadas. O previsto é o mesmo do gráfico do histograma: equipe típica × equipes ativas na semana; serviço que está num macro-grupo aparece na linha do grupo. O realizado é apontado por recurso e semana, sem serviço: aqui ele é rateado entre os serviços que previam aquele recurso na semana, proporcional ao previsto de cada um. O que foi apontado sem nenhum serviço prevendo aparece em "Sem serviço previsto". O TOTAL DA OBRA soma os serviços semana a semana e só depois tira o valor do período.'+
       (D.periodo==='mes'?(D.media?' Por mês, cada coluna é a média das semanas do mês e o total soma os meses.':' Por mês, cada coluna é o pico do mês e o total soma os meses — é a leitura das abas HISTOGRAMA da planilha da obra, não recurso-semana.'):'')]);
     notaV.font={size:9,italic:true};
+    if(D.hist&&D.hist.ajustes&&D.hist.ajustes.n&&!D.hist.ajustes.filtro){
+      var notaA=wsV.addRow(['O previsto tem ajuste manual das equipes (Histograma → Equipes no tempo) em: '+Object.keys(D.hist.ajustes.eq).map(function(k){ return D.hist.ajustes.eq[k]; }).join(', ')+'.']);
+      notaA.font={size:9,italic:true};
+    }
 
     /* ---- Curva ABC ---- */
     // a curva ABC é recurso-semana acumulado — não muda com o período das colunas
