@@ -2887,6 +2887,7 @@
     ajSecao('lps','Last Planner: médio prazo, semana e PPC',
       ul(['<b>Médio Prazo</b>: as restrições que precisam cair antes de o serviço poder ser programado.',
           '<b>Programação Semanal</b>: crie a semana, use <b>↓ Puxar sugestões</b> para trazer o previsto do cronograma e ajuste. Preencha <b>início e fim</b> de cada linha para dizer em que dias ela acontece, e o <b>responsável</b> e a <b>observação</b> — os dois saem na lista exportada. A sequência é sua: mova linhas e grupos com ↑ ↓, ou arraste a linha pela alça ⋮.',
+          '<b>↧ Planilha modelo</b> e <b>↥ Importar planilha</b>: monte ou atualize a programação no Excel. O modelo sai em branco ou com as linhas que já existem; na volta, o sistema atualiza as existentes, inclui as novas e mostra a conferência antes de gravar.',
           '<b>↓ Exportar semana</b> gera o arquivo para os encarregados, em duas abas: a lista (com espaço para assinar) e o quadro da semana, com a quantidade <i>do dia</i> — o previsto da semana dividido pelos dias em que a linha acontece.',
           '<b>PPC</b>: o percentual de compromissos cumpridos. Marcar uma linha como não concluída pede a causa, e é dela que sai o Pareto.']))+
     ajSecao('hist','Histograma de recursos',
@@ -15125,13 +15126,13 @@
   }
   function progSequencia(gs){ return [].concat.apply([],(gs||progGrupos()).map(function(x){ return x.itens; })); }
   function progProxOrdem(){ return PROG_ITENS.reduce(function(m,it){ return Math.max(m,(+it.ordem||0)+1); },0); }
-  async function sbProgReordenar(lista){
+  async function sbProgAtualiza(lista){
     var rs=await Promise.all(lista.map(function(x){
       return SB.from('compromissos').update(x.campos).eq('id',x.id).select('id');
     }));
     rs.forEach(function(r){
       if(r.error)throw r.error;
-      if(!r.data||!r.data.length)throw new Error('O banco não gravou a posição de uma das linhas. Ela pode ter sido excluída por outra pessoa, ou falta permissão de escrita nesta obra.');
+      if(!r.data||!r.data.length)throw new Error('O banco não gravou a alteração de uma das linhas. Ela pode ter sido excluída por outra pessoa, ou falta permissão de escrita nesta obra.');
     });
   }
   var PROG_FILA=Promise.resolve();   // grava um movimento de cada vez, na ordem em que foram feitos
@@ -15149,7 +15150,7 @@
     PROG_ITENS=seq;
     go('lp-semana');
     if(!muda.length)return;
-    PROG_FILA=PROG_FILA.then(function(){ return sbProgReordenar(muda); }).catch(async function(e){
+    PROG_FILA=PROG_FILA.then(function(){ return sbProgAtualiza(muda); }).catch(async function(e){
       alert('Falha ao gravar a nova posição: '+((e&&e.message)||e)+' A semana vai ser recarregada.');
       if(PROG_PLANO&&plano&&PROG_PLANO.id===plano.id)await progCarregar(plano.id);
     });
@@ -15272,6 +15273,8 @@
   VIEWS['lp-semana']=function(){
     if(!selectedObra)return head('Programação Semanal','',null)+'<div class="card"><div class="note">Abra uma obra.</div></div>';
     var acoes='<button class="btn" id="progNova">+ Nova semana</button>'+
+      '<button class="btn" id="progModelo" title="Baixa a planilha para preencher no Excel: em branco ou com as linhas que já estão no sistema">↧ Planilha modelo</button>'+
+      '<button class="btn" id="progImportar" title="Traz de volta a planilha modelo preenchida. Você confere tudo antes de gravar">↥ Importar planilha</button>'+
       (PROG_PLANO?'<button class="btn" id="progPuxar" title="Traz o que o Tempo-Caminho e a Linha de Balanço preveem pra esta semana — depois é só editar">↓ Puxar sugestões</button>'+
         '<button class="btn primary" id="progAdd">+ Linha</button>'+
         '<button class="btn" id="progExportar" title="Gera o arquivo pra distribuir aos encarregados: lista e quadro da semana">↓ Exportar semana</button>'+
@@ -15508,6 +15511,444 @@
     setTimeout(function(){ URL.revokeObjectURL(url); },2000);
     toast('Programação da semana '+p.semana_iso+' exportada — lista e matriz no mesmo arquivo.');
   }
+  /* ---- Planilha modelo da programação: baixar e importar ----
+   * O mesmo arquivo serve para ir e voltar: sai em branco ou com as linhas do sistema, a pessoa
+   * preenche no Excel e importa. A coluna ID diz qual linha é qual — com ela a volta ATUALIZA em
+   * vez de duplicar. Linha sem ID que já exista igual na semana é reconhecida pelo conteúdo, então
+   * importar o mesmo arquivo duas vezes não dobra a programação. Nada entra adivinhado: o que não
+   * casar com o cadastro fica de fora, e a tela mostra linha por linha antes de gravar. */
+  var PROG_MOD_COLS=[
+    ['semana','Semana',27,['SEMANA']],
+    ['servico_id','Serviço',34,['SERVICO']],
+    ['etapa','Etapa',32,['ETAPA','ETAPA (LIVRE)']],
+    ['grupo','Grupo',26,['GRUPO']],
+    ['lote_id','Lote início',18,['LOTE INICIO','LOTE INICIAL','LOTE']],
+    ['lote_fim_id','Lote fim',18,['LOTE FIM','LOTE FINAL']],
+    ['detalhamento','Detalhamento',46,['DETALHAMENTO']],
+    ['responsavel','Responsável',20,['RESPONSAVEL']],
+    ['data_inicio','Início',13,['INICIO','DATA INICIO']],
+    ['data_fim','Fim',13,['FIM','DATA FIM']],
+    ['quantidade_prevista','Qtd prevista',14,['QTD PREVISTA','QUANTIDADE PREVISTA']],
+    ['status','Status',16,['STATUS']],
+    ['quantidade_realizada','Qtd realizada',14,['QTD REALIZADA','QUANTIDADE REALIZADA']],
+    ['causa_id','Causa (se não cumpriu)',34,['CAUSA (SE NAO CUMPRIU)','CAUSA']],
+    ['observacao','Observação',40,['OBSERVACAO','OBS']],
+    ['id','ID (não alterar)',16,['ID (NAO ALTERAR)','ID']]
+  ];
+  function progModCols(){
+    return PROG_MOD_COLS.filter(function(c){
+      return !(SEM_COL_PROGDATAS&&(c[0]==='data_inicio'||c[0]==='data_fim'))&&!(SEM_COL_PROGOBS&&c[0]==='observacao');
+    });
+  }
+  /** Nome único para cada item da lista suspensa. Nome repetido na obra (acontece com lote e com
+   *  serviço) ganha um complemento entre colchetes; sem isso a volta não saberia qual é. */
+  function progRotulos(lista){
+    var n={}, usados={}, R={rot:{},id:{},lista:[]};
+    lista.forEach(function(x){ var k=chaveNomeServ(x.n); n[k]=(n[k]||0)+1; });
+    lista.forEach(function(x){
+      var k=chaveNomeServ(x.n), r=String(x.n==null?'':x.n).trim();
+      if(n[k]>1){
+        r+=' ['+(x.x||'repetido')+']';
+        var b=r, i=2; while(usados[chaveNomeServ(r)])r=b+' '+(i++);
+        R.id[k]='AMBIGUO';
+      }
+      usados[chaveNomeServ(r)]=1;
+      R.rot[x.id]=r; R.id[chaveNomeServ(r)]=x.id; R.lista.push(r);
+    });
+    return R;
+  }
+  function progModRotulos(){
+    var ids=window._LOTIDS||[];
+    return {
+      serv:progRotulos(svcsOp().filter(function(s){ return s.id; }).map(function(s){ return {id:s.id,n:s.n,x:s.codigo||s.grupo||''}; })),
+      lote:progRotulos(ids.map(function(id,i){ return {id:id,n:LOTS[i],x:LOTE_PACOTE[i]||''}; })),
+      causa:progRotulos(PROG_CAUSAS.map(function(c){ return {id:c.id,n:c.nome,x:c.categoria||''}; }))
+    };
+  }
+  /** As semanas que a programação aceita: as já criadas e as do cronograma (as mesmas de
+   *  "+ Nova semana"). Devolve {segunda: {ini,fim,iso,rotulo,plano}}. */
+  function progSemanasAceitas(){
+    var M={}, tw=1;
+    try{ buildSchedule().forEach(function(sg){ tw=Math.max(tw,sg.start+sg.dur-1); }); }catch(e){}
+    for(var w=1;w<=tw;w++){ var f=progSemanaInfo(w); M[f.ini]={ini:f.ini,fim:f.fim,iso:f.iso,rotulo:f.rotulo,plano:null}; }
+    var dm=function(x){ var d=String(x||'').split('-'); return d[2]+'/'+d[1]; };
+    PROG_PLANOS.forEach(function(p){
+      if(!p.data_inicio)return;
+      M[p.data_inicio]={ini:p.data_inicio,fim:p.data_fim,iso:p.semana_iso,
+        rotulo:rotSem(new Date(p.data_inicio+'T00:00:00'))+' ('+dm(p.data_inicio)+' a '+dm(p.data_fim)+')',plano:p};
+    });
+    return M;
+  }
+  async function sbProgItensDaObra(obraId){
+    var le=function(){
+      return sbTudo(function(){
+        return SB.from('compromissos').select(PROG_COLS+',plano_id'+(SEM_COL_PROGDATAS?'':',data_inicio,data_fim')+(SEM_COL_PROGOBS?'':',observacao'))
+          .eq('obra_id',obraId).order('ordem',{ascending:true}).order('id',{ascending:true});
+      });
+    };
+    var r=await le();
+    while(r.error&&progColunaFalta(r.error))r=await le();
+    if(r.error)throw r.error; return r.data||[];
+  }
+  function progModeloDialogo(){
+    if(!selectedObra)return;
+    var n=PROG_PLANO?PROG_ITENS.length:0, back=document.createElement('div'); back.className='segmenu-backdrop';
+    var op=function(v,t,d,sel,des){
+      return '<label style="display:flex;gap:9px;align-items:flex-start;padding:8px 10px;border:1px solid var(--line);border-radius:8px;margin:0 0 8px;cursor:pointer'+(des?';opacity:.5':'')+'">'+
+        '<input type="radio" name="progModQ" value="'+v+'"'+(sel?' checked':'')+(des?' disabled':'')+' style="margin-top:3px"><span><b style="font-size:13px">'+t+'</b><br><span class="note">'+d+'</span></span></label>';
+    };
+    back.innerHTML='<div class="segmenu-panel card" style="max-width:520px">'+
+      '<div class="eyebrow" style="margin-bottom:2px">Baixar planilha modelo</div>'+
+      '<div class="note" style="margin-bottom:12px">Preencha no Excel e traga de volta em <b>↥ Importar planilha</b>. Serviço, lote, status e causa saem em lista suspensa, com os nomes desta obra.</div>'+
+      op('semana','Com as linhas da semana aberta',n?(escAttr(PROG_PLANO.semana_iso)+' · '+n+' linha(s). Na volta, elas são atualizadas, e as novas entram.'):'A semana aberta não tem linhas.',n>0,!n)+
+      op('tudo','Com todas as semanas da obra',PROG_PLANOS.length?(PROG_PLANOS.length+' semana(s) programada(s).'):'Nenhuma semana criada ainda.',false,!PROG_PLANOS.length)+
+      op('branco','Em branco','Para montar uma ou mais semanas do zero.',!n,false)+
+      '<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px"><button class="btn" id="progModCancel">Cancelar</button>'+
+      '<button class="btn primary" id="progModOk">↧ Baixar</button></div></div>';
+    document.body.appendChild(back);
+    var fecha=function(){ back.remove(); };
+    back.addEventListener('pointerdown',function(e){ if(e.target===back)fecha(); });
+    back.querySelector('#progModCancel').addEventListener('click',fecha);
+    back.querySelector('#progModOk').addEventListener('click',function(){
+      var s=back.querySelector('input[name=progModQ]:checked'); fecha();
+      comCarga(function(){ return progModeloExcel(s?s.value:'branco'); }).catch(function(e){ alert('Não consegui gerar a planilha: '+((e&&e.message)||e)); });
+    });
+  }
+  async function progModeloExcel(modo){
+    if(typeof ExcelJS==='undefined'){ alert('Biblioteca de planilha (ExcelJS) não carregou. Verifique a internet e recarregue a página.'); return; }
+    var cols=progModCols(), R=progModRotulos(), S=progSemanasAceitas(), semDoPlano={}, itens=[];
+    Object.keys(S).forEach(function(k){ if(S[k].plano)semDoPlano[S[k].plano.id]=S[k]; });
+    if(modo==='semana')itens=progSequencia().map(function(it){ return Object.assign({plano_id:PROG_PLANO.id},it); });
+    else if(modo==='tudo'){
+      itens=(await sbProgItensDaObra(selectedObra.id)).filter(function(it){ return semDoPlano[it.plano_id]; });
+      itens.sort(function(a,b){ var x=semDoPlano[a.plano_id].ini, y=semDoPlano[b.plano_id].ini; return x<y?-1:(x>y?1:(a.ordem||0)-(b.ordem||0)); });
+    }
+    var stLab={}; PROG_STATUS.forEach(function(s){ stLab[s[0]]=s[1]; });
+    var dt=function(iso){ var d=String(iso||'').split('-'); return d.length===3?new Date(Date.UTC(+d[0],+d[1]-1,+d[2])):null; };
+    var val=function(it,c){
+      if(c==='semana')return semDoPlano[it.plano_id]?semDoPlano[it.plano_id].rotulo:null;
+      if(c==='servico_id')return R.serv.rot[it.servico_id]||null;
+      if(c==='lote_id'||c==='lote_fim_id')return R.lote.rot[it[c]]||null;
+      if(c==='causa_id')return R.causa.rot[it.causa_id]||null;
+      if(c==='status')return stLab[it.status]||null;
+      if(c==='data_inicio'||c==='data_fim')return dt(it[c]);
+      if(c==='quantidade_prevista'||c==='quantidade_realizada')return it[c]==null?null:+it[c];
+      return it[c]==null||it[c]===''?null:String(it[c]);
+    };
+    var wb=new ExcelJS.Workbook(); wb.creator='LPS Tripoloni'; wb.created=new Date();
+    var ws=wb.addWorksheet('Programação',{views:[{state:'frozen',ySplit:1,xSplit:1}]});
+    ws.columns=cols.map(function(c){ return {width:c[2]}; });
+    var cab=ws.addRow(cols.map(function(c){ return c[1]; })); cab.height=22;
+    cab.eachCell(function(c,i){
+      c.font={bold:true,color:{argb:'FFFFFFFF'},size:11};
+      c.fill={type:'pattern',pattern:'solid',fgColor:{argb:cols[i-1][0]==='id'?'FF8A93A3':'FF002674'}};
+      c.alignment={vertical:'middle',horizontal:'center'};
+    });
+    itens.forEach(function(it){ ws.addRow(cols.map(function(c){ return val(it,c[0]); })); });
+    /* ---- listas ---- */
+    var grupos={}; PROG_ITENS.concat(itens).forEach(function(it){ var g=(it.grupo||'').trim(); if(g)grupos[g]=1; });
+    var L={semana:Object.keys(S).sort().map(function(k){ return S[k].rotulo; }),servico_id:R.serv.lista,lote_id:R.lote.lista,
+      status:PROG_STATUS.map(function(s){ return s[1]; }),causa_id:R.causa.lista,grupo:Object.keys(grupos)};
+    var wl=wb.addWorksheet('Listas'), ordem=[['semana','Semanas',27],['servico_id','Serviços desta obra',36],['','Unidade',10],['lote_id','Lotes desta obra',22],
+      ['status','Status',16],['causa_id','Causas',42],['grupo','Grupos já usados',28]], faixa={};
+    ordem.forEach(function(o,i){
+      var col=wl.getColumn(i+1), letra=String.fromCharCode(65+i); col.width=o[2];
+      wl.getCell(letra+'1').value=o[1]; wl.getCell(letra+'1').font={bold:true};
+      var lista=o[0]?L[o[0]]:svcsOp().filter(function(s){ return s.id; }).map(function(s){ return s.u||''; });
+      lista.forEach(function(t,j){ wl.getCell(letra+(j+2)).value=t; });
+      if(o[0]&&lista.length)faixa[o[0]]='Listas!$'+letra+'$2:$'+letra+'$'+(lista.length+1);
+    });
+    faixa.lote_fim_id=faixa.lote_id;
+    var ate=Math.max(300,itens.length+150), aviso={semana:'Escolha uma semana da lista.',servico_id:'Escolha um serviço da lista, ou deixe em branco e escreva na Etapa.',
+      lote_id:'Escolha um lote da lista desta obra.',lote_fim_id:'Escolha um lote da lista desta obra.',status:'Escolha um status da lista.',causa_id:'Escolha uma causa da lista.'};
+    for(var r=2;r<=ate;r++){
+      var li=ws.getRow(r);
+      cols.forEach(function(c,i){
+        var ce=li.getCell(i+1), k=c[0];
+        ce.border={bottom:{style:'hair',color:{argb:'FFD9DEE7'}}};
+        ce.alignment={vertical:'top',wrapText:k==='detalhamento'||k==='observacao'};
+        if(k==='id')ce.font={size:8,color:{argb:'FF9AA3B2'}};
+        if(faixa[k])ce.dataValidation={type:'list',allowBlank:true,formulae:[faixa[k]],showErrorMessage:k!=='grupo',errorTitle:c[1],error:aviso[k]||''};
+        if(k==='data_inicio'||k==='data_fim'){
+          ce.numFmt='dd/mm/yyyy';
+          ce.dataValidation={type:'date',operator:'greaterThan',formulae:[new Date(Date.UTC(2000,0,1))],allowBlank:true,showErrorMessage:true,errorTitle:c[1],error:'Use uma data (dd/mm/aaaa).'};
+        }
+        if(k==='quantidade_prevista'||k==='quantidade_realizada'){
+          ce.numFmt='#,##0.###';
+          ce.dataValidation={type:'decimal',operator:'greaterThanOrEqual',formulae:[0],allowBlank:true,showErrorMessage:true,errorTitle:c[1],error:'Use um número, zero ou maior.'};
+        }
+      });
+    }
+    /* ---- instruções ---- */
+    var wi=wb.addWorksheet('Como preencher'); wi.columns=[{width:24},{width:100}];
+    var ob=(window._OBRA&&window._OBRA.nome)||(selectedObra&&selectedObra.nome)||'obra';
+    wi.addRow(['Programação semanal — '+ob]).font={bold:true,size:14}; wi.addRow([]);
+    [['Uma linha','Um compromisso da semana: o que será feito, onde, por quem e quanto.'],
+     ['Semana','Escolha na lista. Um arquivo pode ter várias semanas; a que ainda não existir é criada. Em branco, a linha vai para a semana que estiver aberta na tela na hora de importar.'],
+     ['Serviço e Etapa','Serviço sai da lista e é opcional. Etapa é texto livre. Para atividade fora do cadastro, deixe o serviço em branco e escreva na etapa.'],
+     ['Grupo','Texto livre (a lista só sugere os já usados). É o que separa os blocos na tela.'],
+     ['Lotes','Escolha na lista. Nome repetido na obra aparece com um complemento entre colchetes.'],
+     ['Início e Fim','Opcionais. Em branco, a linha vale a semana inteira.'],
+     ['Status e Causa','Status em branco entra como Planejado. A causa só vale para Parcial e Não concluído.'],
+     ['Sequência','A ordem das linhas na planilha é a ordem que fica na tela.'],
+     ['ID (não alterar)','Identifica a linha que já existe no sistema. Não edite nem apague. Em linha nova, deixe em branco.'],
+     ['Na importação','Linha com ID é atualizada; linha nova é incluída. Célula apagada numa linha com ID apaga o campo no sistema (menos o status). Você confere tudo antes de gravar.'],
+     ['Linha retirada','Apagar a linha daqui não apaga do sistema, a não ser que você marque essa opção na conferência.']
+    ].forEach(function(p){ var q=wi.addRow(p); q.getCell(1).font={bold:true}; q.eachCell(function(c){ c.alignment={wrapText:true,vertical:'top'}; }); });
+    var buf=await wb.xlsx.writeBuffer(), url=URL.createObjectURL(new Blob([buf],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}));
+    var a=document.createElement('a'); a.href=url;
+    a.download='programacao_'+(modo==='semana'?PROG_PLANO.semana_iso.replace(/[^\w-]+/g,'-'):(modo==='tudo'?'todas_semanas':'modelo'))+'_'+(ob.replace(/[\\/:*?"<>|]+/g,'_').trim()||'obra')+'.xlsx';
+    document.body.appendChild(a); a.click(); document.body.removeChild(a);
+    setTimeout(function(){ URL.revokeObjectURL(url); },2000);
+    toast('Planilha modelo baixada'+(itens.length?(' com '+itens.length+' linha(s)'):'')+'.');
+  }
+  function progImportarArquivo(){
+    if(!selectedObra){ alert('Abra uma obra antes de importar.'); return; }
+    if(isReadOnly()){ alert('Seu perfil é só de visualização.'); return; }
+    pickExcelFile(function(file){
+      readWorkbookFile(file).then(progImportarWorkbook).catch(function(e){ alert('Não consegui importar o arquivo: '+((e&&e.message)||e)); });
+    });
+  }
+  /** Lê a planilha sem gravar nada. Cada linha vira {linha, sem, v:{campo:valor}, id}; `tem` diz
+   *  quais colunas vieram, porque coluna que não veio não pode apagar o campo. */
+  function progImpLe(wb){
+    var norm=function(x){ return estNorm(x).replace(/\./g,''); }, aoa=null, h=-1, cab=null;
+    var nomes=wb.SheetNames.slice().sort(function(a,b){ return (estNorm(b)==='PROGRAMACAO'?1:0)-(estNorm(a)==='PROGRAMACAO'?1:0); });
+    nomes.forEach(function(nm){
+      if(h>=0)return;
+      var l=XLSX.utils.sheet_to_json(wb.Sheets[nm],{header:1,blankrows:true});
+      for(var i=0;i<Math.min(10,l.length)&&h<0;i++){
+        var c=[]; for(var j=0;j<(l[i]||[]).length;j++)c.push(norm(l[i][j]));
+        if(c.indexOf('DETALHAMENTO')>=0&&(c.indexOf('SERVICO')>=0||c.indexOf('ETAPA')>=0)){ aoa=l; h=i; cab=c; }
+      }
+    });
+    if(h<0)throw new Error('não achei a linha de cabeçalho com as colunas Serviço, Etapa e Detalhamento. Baixe a planilha em "↧ Planilha modelo" e preencha nela (o arquivo de "Exportar semana" é só para distribuição).');
+    var pos={}; PROG_MOD_COLS.forEach(function(c){ c[3].forEach(function(a){ if(pos[c[0]]==null){ var i=cab.indexOf(a); if(i>=0)pos[c[0]]=i; } }); });
+    if(SEM_COL_PROGDATAS){ delete pos.data_inicio; delete pos.data_fim; }
+    if(SEM_COL_PROGOBS)delete pos.observacao;
+    var R=progModRotulos(), S=progSemanasAceitas(), out={linhas:[],erros:[],avisos:[],tem:pos,S:S,R:R};
+    var st={}; PROG_STATUS.forEach(function(s){ st[norm(s[1])]=s[0]; st[norm(s[0])]=s[0]; });
+    for(var i=h+1;i<aoa.length;i++){
+      var row=aoa[i]||[], n=i+1, erro=[], v={};
+      var cru=function(c){ return pos[c]==null?null:row[pos[c]]; };
+      var txt=function(c){ var x=cru(c); return x==null?'':String(x).replace(/\r\n?/g,'\n').trim(); };
+      var id=txt('id'), conteudo=Object.keys(pos).some(function(c){ return c!=='id'&&c!=='semana'&&c!=='status'&&txt(c)!==''; });
+      if(!conteudo){ if(id)out.avisos.push('linha '+n+': tem ID mas está vazia. Não muda nada no sistema.'); continue; }
+      /* semana */
+      var sem=null, sv=cru('semana'), stx=txt('semana');
+      if(!stx){ if(PROG_PLANO)sem=S[PROG_PLANO.data_inicio]; if(!sem)erro.push('semana em branco, e não há semana aberta na tela'); }
+      else {
+        var q=leRotSem(stx.replace(/\s*\(.*$/,'')), ini='';
+        if(q&&q.ano!=null)ini=mondayOfIsoWeek(q.ano,q.semana);
+        else if(q)erro.push('semana "'+stx+'" sem o ano (use, por exemplo, S'+q.semana+'-26)');
+        else { var d0=prodDataDe(sv); if(/^\d{4}-\d\d-\d\d$/.test(d0)&&isFinite(Date.parse(d0)))ini=mondayOfIso(d0); else erro.push('semana "'+stx+'" não reconhecida'); }
+        if(ini){ sem=S[ini]; if(!sem)erro.push('semana "'+stx+'" não está no cronograma da obra'); }
+      }
+      /* listas */
+      [['servico_id','serv','serviço'],['lote_id','lote','lote início'],['lote_fim_id','lote','lote fim'],['causa_id','causa','causa']].forEach(function(p){
+        if(pos[p[0]]==null)return;
+        var t=txt(p[0]); if(!t){ v[p[0]]=null; return; }
+        var a=R[p[1]].id[chaveNomeServ(t)];
+        if(!a)erro.push(p[2]+' "'+t+'" não existe nesta obra');
+        else if(a==='AMBIGUO')erro.push(p[2]+' "'+t+'" existe mais de uma vez; escolha na lista do modelo');
+        else v[p[0]]=a;
+      });
+      ['etapa','grupo','detalhamento','responsavel','observacao'].forEach(function(c){ if(pos[c]!=null)v[c]=txt(c)||null; });
+      [['data_inicio','início'],['data_fim','fim']].forEach(function(p){
+        if(pos[p[0]]==null)return;
+        if(!txt(p[0])){ v[p[0]]=null; return; }
+        var d=prodDataDe(cru(p[0]));
+        if(/^\d{4}-\d\d-\d\d$/.test(d)&&isFinite(Date.parse(d)))v[p[0]]=d; else erro.push('data de '+p[1]+' "'+txt(p[0])+'" ilegível');
+      });
+      if(v.data_inicio&&v.data_fim&&v.data_fim<v.data_inicio)erro.push('o fim é antes do início');
+      [['quantidade_prevista','quantidade prevista'],['quantidade_realizada','quantidade realizada']].forEach(function(p){
+        if(pos[p[0]]==null)return;
+        if(!txt(p[0])){ v[p[0]]=null; return; }
+        var q2=numPlanilha(cru(p[0]));
+        if(q2==null||q2<0)erro.push(p[1]+' "'+txt(p[0])+'" inválida'); else v[p[0]]=q2;
+      });
+      if(pos.status!=null&&txt('status')){
+        var s1=st[norm(txt('status'))];
+        if(s1)v.status=s1; else erro.push('status "'+txt('status')+'" não reconhecido');
+      }
+      if(erro.length){ out.erros.push({linha:n,id:id,erro:erro.join('; ')}); continue; }
+      if(sem&&((v.data_inicio&&(v.data_inicio<sem.ini||v.data_inicio>sem.fim))||(v.data_fim&&(v.data_fim<sem.ini||v.data_fim>sem.fim))))
+        out.avisos.push('linha '+n+': a data fica fora da semana '+sem.rotulo+'.');
+      out.linhas.push({linha:n,id:id,sem:sem,v:v});
+    }
+    return out;
+  }
+  var PROG_IMP_TXT=['etapa','grupo','detalhamento','responsavel','observacao'];
+  function progImpIgual(c,a,b){
+    if(PROG_IMP_TXT.indexOf(c)>=0)return String(a==null?'':a).replace(/\r\n?/g,'\n').trim()===String(b==null?'':b).trim();
+    if(c==='quantidade_prevista'||c==='quantidade_realizada')return (a==null||b==null)?(a==null&&b==null):Math.abs(+a-+b)<1e-9;
+    return (a||null)===(b||null);
+  }
+  /** Compara o que foi lido com o que está no banco e monta o que gravar. */
+  function progImpPlano(L,banco){
+    var porId={}, usado={}, P={novas:[],mudam:[],iguais:0,sobram:[],semanas:[],posicao:0}, sems={};
+    banco.forEach(function(it){ porId[it.id]=it; });
+    L.linhas.forEach(function(x){
+      var s=sems[x.sem.ini]; if(!s){ s=sems[x.sem.ini]={sem:x.sem,linhas:[],novas:0,mudam:0,iguais:0,sobram:0,comId:false}; P.semanas.push(s); }
+      s.linhas.push(x);
+      // a mesma linha copiada no Excel leva o ID junto: a primeira fica com ele, a cópia é nova
+      if(x.id&&porId[x.id]&&!usado[x.id]){ x.it=porId[x.id]; usado[x.id]=1; s.comId=true; }
+    });
+    var campos=['servico_id','etapa','lote_id','lote_fim_id','detalhamento','data_inicio','data_fim'].filter(function(c){ return L.tem[c]!=null; });
+    L.linhas.forEach(function(x){
+      if(x.it||!x.sem.plano)return;
+      x.it=banco.filter(function(it){
+        return it.plano_id===x.sem.plano.id&&!usado[it.id]&&campos.every(function(c){ return progImpIgual(c,it[c],x.v[c]); });
+      })[0]||null;
+      if(x.it)usado[x.it.id]=1;
+    });
+    P.semanas.sort(function(a,b){ return a.sem.ini<b.sem.ini?-1:1; });
+    P.semanas.forEach(function(s){
+      var pid=s.sem.plano&&s.sem.plano.id, seq=[];
+      var fora=pid?banco.filter(function(it){ return it.plano_id===pid&&!usado[it.id]; }):[];
+      fora.forEach(function(it){ P.sobram.push(it); }); s.sobram=fora.length;
+      s.linhas.forEach(function(x){
+        var st=x.v.status||(x.it&&x.it.status)||'planejado';
+        x.v.status=st;
+        if('causa_id' in x.v&&st!=='nao_concluido'&&st!=='parcial'){ if(x.v.causa_id)L.avisos.push('linha '+x.linha+': a causa só vale para Parcial ou Não concluído, e não entra.'); x.v.causa_id=null; }
+        if(!x.it){ s.novas++; P.novas.push(x); return; }
+        x.dif=Object.keys(x.v).filter(function(c){ return !progImpIgual(c,x.it[c],x.v[c]); });
+        x.troca=x.it.plano_id!==pid;
+        if(x.dif.length||x.troca){ s.mudam++; P.mudam.push(x); } else { s.iguais++; P.iguais++; }
+      });
+      /* Com linhas que vieram do sistema, vale a sequência da planilha. Planilha só com linhas
+       * novas não mexe no que está lá: elas entram no fim. */
+      if(s.comId){ s.linhas.forEach(function(x){ seq.push(x); }); fora.forEach(function(it){ seq.push({it:it}); }); }
+      else {
+        if(pid)banco.forEach(function(it){ if(it.plano_id===pid)seq.push({it:it}); });
+        s.linhas.forEach(function(x){ if(!x.it)seq.push(x); });
+      }
+      s.ordem=[];
+      seq.forEach(function(x,i){
+        if(x.v&&!x.it){ x.ordem=i; return; }
+        if((+x.it.ordem||0)!==i){ s.ordem.push({id:x.it.id,ordem:i}); P.posicao++; }
+      });
+    });
+    return P;
+  }
+  function progImpValor(R,c,x){
+    if(x==null||x==='')return '(vazio)';
+    if(c==='servico_id')return R.serv.rot[x]||'?';
+    if(c==='lote_id'||c==='lote_fim_id')return R.lote.rot[x]||'?';
+    if(c==='causa_id')return R.causa.rot[x]||'?';
+    if(c==='status')return (PROG_STATUS.filter(function(s){ return s[0]===x; })[0]||['',x])[1];
+    if(c==='data_inicio'||c==='data_fim')return brDate(x);
+    if(c==='quantidade_prevista'||c==='quantidade_realizada')return (+x).toLocaleString('pt-BR',{maximumFractionDigits:3});
+    return String(x);
+  }
+  function progImpDialogo(L,P){
+    return new Promise(function(res){
+      var R=L.R, tit={}; PROG_MOD_COLS.forEach(function(c){ tit[c[0]]=c[1]; });
+      var e=function(t){ return escAttr(t).replace(/>/g,'&gt;'); };
+      var nome=function(v){ return [progImpValor(R,'servico_id',v.servico_id),v.etapa,v.detalhamento].filter(function(t){ return t&&t!=='(vazio)'; }).join(' · ')||'(sem descrição)'; };
+      var bloco=function(t,itens,cor){
+        return itens.length?('<div class="eyebrow" style="margin:14px 0 6px'+(cor?';color:'+cor:'')+'">'+t+' ('+itens.length+')</div>'+
+          '<div class="note" style="max-height:170px;overflow:auto;border:1px solid var(--line);border-radius:8px;padding:8px;line-height:1.55">'+itens.join('<br>')+'</div>'):'';
+      };
+      var mud=P.mudam.map(function(x){
+        var d=x.dif.map(function(c){ return '<b>'+e(tit[c])+'</b>: '+e(progImpValor(R,c,x.it[c]))+' → '+e(progImpValor(R,c,x.v[c])); });
+        if(x.troca)d.unshift('<b>Semana</b>: passa para '+e(x.sem.rotulo));
+        return 'linha '+x.linha+' · '+e(nome(x.it))+'<br>&nbsp;&nbsp;&nbsp;'+d.join(' &nbsp;|&nbsp; ');
+      });
+      var nov=P.novas.map(function(x){
+        return 'linha '+x.linha+' · '+e(x.sem.iso)+' · '+e(nome(x.v))+(x.v.lote_id?(' · '+e(progImpValor(R,'lote_id',x.v.lote_id))):'')+(x.v.quantidade_prevista!=null?(' · '+progImpValor(R,'quantidade_prevista',x.v.quantidade_prevista)):'');
+      });
+      var ns=P.sobram.length, back=document.createElement('div'); back.className='segmenu-backdrop';
+      back.innerHTML='<div class="segmenu-panel card" style="max-width:820px;width:100%;max-height:88vh;overflow:auto">'+
+        '<div class="eyebrow" style="margin-bottom:2px">Importar programação semanal</div>'+
+        '<div class="note" style="margin-bottom:12px">Confira antes de gravar. Nada muda no sistema até você confirmar.</div>'+
+        '<div class="tbl-wrap"><table class="edtbl" style="font-size:12.5px;width:100%"><thead><tr><th>Semana</th><th class="r">Novas</th><th class="r">Alteradas</th><th class="r">Sem mudança</th><th class="r">Só no sistema</th></tr></thead><tbody>'+
+        P.semanas.map(function(s){ return '<tr><td>'+e(s.sem.rotulo)+(s.sem.plano?'':' <span class="pill info">será criada</span>')+'</td><td class="r mono">'+s.novas+'</td><td class="r mono">'+s.mudam+'</td><td class="r mono">'+s.iguais+'</td><td class="r mono">'+s.sobram+'</td></tr>'; }).join('')+
+        '</tbody></table></div>'+
+        (P.posicao?'<div class="note" style="margin-top:8px">A sequência das linhas passa a ser a da planilha.</div>':'')+
+        bloco('Não entram',L.erros.map(function(x){ return 'linha '+x.linha+': '+e(x.erro); }),'var(--crit)')+
+        bloco('Avisos',L.avisos.map(e),'var(--warn)')+
+        bloco('O que muda nas linhas existentes',mud)+bloco('Linhas novas',nov)+
+        (ns?('<label style="display:flex;align-items:flex-start;gap:8px;margin-top:14px;font-size:13px"><input type="checkbox" id="progImpApaga" style="margin-top:2px"'+(L.erros.length?' disabled':'')+'><span>Apagar do sistema as <b>'+ns+'</b> linha(s) destas semanas que não estão na planilha'+
+          '<br><span class="note">'+(L.erros.length?'Indisponível enquanto houver linha que não entra: ela seria apagada por engano.':'Não volta atrás, e o PPC da semana muda. Sem marcar, elas continuam como estão.')+'</span></span></label>'):'')+
+        '<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:16px"><button class="btn" id="progImpCancel">Cancelar</button><button class="btn primary" id="progImpOk"></button></div></div>';
+      document.body.appendChild(back);
+      var ok=back.querySelector('#progImpOk'), ap=back.querySelector('#progImpApaga');
+      var pinta=function(){
+        var t=[]; if(P.novas.length)t.push('incluir '+P.novas.length); if(P.mudam.length)t.push('alterar '+P.mudam.length); if(ap&&ap.checked)t.push('apagar '+ns);
+        if(!t.length&&P.posicao)t.push('gravar a sequência');
+        ok.disabled=!t.length; ok.textContent=t.length?('Confirmar: '+t.join(', ')):'Nada a gravar';
+      };
+      if(ap)ap.addEventListener('change',pinta); pinta();
+      var fim=function(v){ back.remove(); res(v); };
+      back.querySelector('#progImpCancel').addEventListener('click',function(){ fim(null); });
+      ok.addEventListener('click',function(){ fim({apagar:!!(ap&&ap.checked)}); });
+    });
+  }
+  async function progImportarWorkbook(wb){
+    if(!selectedObra||isReadOnly())return;
+    var obraId=selectedObra.id;
+    await PROG_FILA;   // movimento de linha ainda gravando
+    PROG_PLANOS=await sbProgPlanos(obraId);
+    if(!PROG_CAUSAS.length)PROG_CAUSAS=await sbProgCausas(obraId);
+    var L=progImpLe(wb), NL=String.fromCharCode(10);
+    if(!L.linhas.length){
+      alert(L.erros.length?('Nenhuma linha pode ser importada.'+NL+NL+L.erros.slice(0,12).map(function(x){ return 'linha '+x.linha+': '+x.erro; }).join(NL)):'A planilha não tem linhas preenchidas.');
+      return;
+    }
+    var P=progImpPlano(L,await sbProgItensDaObra(obraId));
+    var op=await progImpDialogo(L,P); if(!op)return;
+    if(!selectedObra||selectedObra.id!==obraId||isReadOnly())return;
+    var feito=[], abre=PROG_PLANO&&PROG_PLANO.id;
+    if(!P.semanas.some(function(s){ return s.sem.plano&&s.sem.plano.id===abre; }))abre=null;
+    cargaMais();
+    try{
+      await sbRequireSession(); ppcInvalida();
+      var criadas=0;
+      for(var i=0;i<P.semanas.length;i++){
+        var s=P.semanas[i]; s.pid=s.sem.plano?s.sem.plano.id:null;
+        if(!s.pid){ s.pid=await sbProgCriarPlano(obraId,s.sem.iso,s.sem.ini,s.sem.fim); criadas++; }
+        if(!abre)abre=s.pid;
+      }
+      if(criadas)feito.push(criadas+' semana(s) criada(s)');
+      var pidDe={}; P.semanas.forEach(function(s2){ pidDe[s2.sem.ini]=s2.pid; });
+      await sbInserirEmBlocos('compromissos',P.novas.map(function(x){
+        var o={id:newUuid(),obra_id:obraId,plano_id:pidDe[x.sem.ini],origem:'manual',ordem:x.ordem};
+        ['servico_id','etapa','grupo','lote_id','lote_fim_id','detalhamento','responsavel','quantidade_prevista','quantidade_realizada','causa_id'].forEach(function(c){ o[c]=x.v[c]==null?null:x.v[c]; });
+        if(!SEM_COL_PROGDATAS){ o.data_inicio=x.v.data_inicio||null; o.data_fim=x.v.data_fim||null; }
+        if(!SEM_COL_PROGOBS)o.observacao=x.v.observacao||null;
+        o.status=x.v.status; o.descricao=progNomeItem(o); return o;
+      }));
+      if(P.novas.length)feito.push(P.novas.length+' incluída(s)');
+      /* Só os campos que mudaram: o que outra pessoa alterou em outro campo, com a planilha
+       * aberta no Excel, continua valendo. */
+      var up={};
+      P.mudam.forEach(function(x){
+        var c=up[x.it.id]={};
+        x.dif.forEach(function(k){ c[k]=x.v[k]; });
+        if(x.troca)c.plano_id=pidDe[x.sem.ini];
+        if('servico_id' in c||'etapa' in c)c.descricao=progNomeItem(Object.assign({},x.it,x.v));
+      });
+      P.semanas.forEach(function(s3){ s3.ordem.forEach(function(o){ (up[o.id]||(up[o.id]={})).ordem=o.ordem; }); });
+      var ids=Object.keys(up);
+      for(var j=0;j<ids.length;j+=15)await sbProgAtualiza(ids.slice(j,j+15).map(function(id){ return {id:id,campos:up[id]}; }));
+      if(P.mudam.length)feito.push(P.mudam.length+' alterada(s)');
+      if(op.apagar&&P.sobram.length){
+        var ap=P.sobram.map(function(it){ return it.id; });
+        for(var k=0;k<ap.length;k+=60){
+          var r=await SB.from('compromissos').delete().in('id',ap.slice(k,k+60)).select('id');
+          if(r.error)throw r.error;
+          if((r.data||[]).length<ap.slice(k,k+60).length)throw new Error('o banco não apagou todas as linhas.');
+        }
+        feito.push(ap.length+' apagada(s)');
+      }
+      toast('Programação importada: '+(feito.join(', ')||'sequência atualizada')+'.');
+    }catch(e){
+      alert('A importação parou no meio: '+((e&&e.message)||e)+NL+NL+(feito.length?('Já gravado: '+feito.join(', ')+'.'):'Pode ter gravado uma parte.')+NL+
+        'Importe o mesmo arquivo de novo para completar: o que já entrou é reconhecido e não duplica.');
+    }finally{ cargaMenos(); }
+    if(selectedObra&&selectedObra.id===obraId)await progCarregar(abre);
+  }
   async function progCarregar(planoId){
     if(!selectedObra)return;
     PROG_ERRO=''; PROG_CARREGANDO=true; if(current==='lp-semana')go('lp-semana');
@@ -15615,6 +16056,8 @@
     var pux=document.getElementById('progPuxar'); if(pux)pux.addEventListener('click',progPuxarSugestoes);
     var add=document.getElementById('progAdd'); if(add)add.addEventListener('click',progAddLinha);
     var apg=document.getElementById('progApagar'); if(apg)apg.addEventListener('click',progApagarSemana);
+    var mod=document.getElementById('progModelo'); if(mod)mod.addEventListener('click',progModeloDialogo);
+    var imp=document.getElementById('progImportar'); if(imp)imp.addEventListener('click',progImportarArquivo);
     var exp=document.getElementById('progExportar'); if(exp)exp.addEventListener('click',function(){ comCarga(progExportarExcel); });
     var chave=document.getElementById('progSemChave');
     if(chave)chave.addEventListener('click',function(){ PROG_SEM_ABERTA=!PROG_SEM_ABERTA; go('lp-semana'); });
