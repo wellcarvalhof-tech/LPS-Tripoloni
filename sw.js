@@ -7,7 +7,7 @@
  * Pra publicar uma versão nova: suba o VERSAO. O app avisa na tela e recarrega quando o usuário
  * mandar.
  */
-var VERSAO='lps-v379';
+var VERSAO='lps-v380';
 var SHELL=['./','./index.html','./manifest.webmanifest','./quadros-img.json','./icons/icon-192.png','./icons/icon-512.png'];
 
 self.addEventListener('install',function(e){
@@ -40,6 +40,9 @@ self.addEventListener('fetch',function(e){
    * e o roteiro é um .md que muda com frequência, que no cache-primeiro ficaria preso na
    * versão antiga sem ninguém entender por quê. */
   if(url.origin===self.location.origin&&url.pathname.indexOf('/treinamento/')>=0)return;
+
+  // A página que o responsável abre pelo link também passa direto, pelo mesmo motivo: é outra página.
+  if(url.origin===self.location.origin&&/\/responder(\.html)?$/.test(url.pathname))return;
 
   // Navegação: tenta a rede (pra pegar versão nova) e cai pro shell guardado se não houver sinal.
   if(req.mode==='navigate'){

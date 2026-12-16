@@ -597,6 +597,12 @@
   .ed-team em{color:var(--muted);font-style:normal}
   .ed-checks{display:flex;flex-wrap:wrap;gap:8px 18px;font-size:12.5px}
   .ed-checks label{display:flex;align-items:center;gap:6px}
+.envbts{display:flex;gap:5px}
+  .envbt{width:27px;height:27px;border:1px solid var(--line);border-radius:7px;background:var(--surface);display:inline-grid;place-items:center;padding:0;cursor:pointer}
+  .envbt:hover{border-color:var(--accent)} .envbt.falta{opacity:.45} .envbt.falta:hover{opacity:1}
+  .pill.envinfo{background:var(--accent-soft);color:var(--accent)}
+  .envfaixa{display:flex;gap:10px 14px;align-items:center;flex-wrap:wrap;background:var(--accent-soft);border-radius:10px;padding:9px 14px;margin-bottom:12px;font-size:13px}
+  .envfaixa .btn{margin-left:auto}
   .mpgrid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px 14px}
   .mpf{display:flex;flex-direction:column;gap:5px}
   .mpf label{font-size:11px;font-weight:600;color:var(--ink-2)}
@@ -1591,6 +1597,7 @@
     LOG_LISTA=null; LOG_ERRO=''; LOG_TABELA=''; LOG_EMAIL='';
     PROG_PLANOS=[]; PROG_PLANO=null; PROG_ITENS=[]; PROG_CAUSAS=[]; PROG_ERRO=''; PROG_LIDO=false;
     MP=[]; MP_LIDO=false; MP_ERRO=''; MP_DET=null; MP_FORM=null; MP_TAB='janela'; MP_F=mpFVazio();
+    MP_AC=[]; MP_CT=[]; MP_ENV=[]; MP_RSP=[]; MP_ENV_ERRO=''; ENV_EM=0; ENV_LIB=''; envIndexa();
     window._OBRA={nome:obra.nome,codigo:obra.codigo,rodovia:obra.rodovia,linha_balanco:obra.linha_balanco||null,data_inicio:obra.data_inicio,data_inicio_matriz:obra.data_inicio_matriz||null,historico:obra.historico||null,data_fim_prevista:obra.data_fim_prevista,feriados:obra.feriados||[],cliente:obra.cliente,valor_contrato:obra.valor_contrato,aditivos:Array.isArray(obra.aditivos)?obra.aditivos:[]};
   }
   async function sbLoadCadastro(obraId){
@@ -11366,7 +11373,7 @@
     var ob=selectedObra.id;
     CHK.carregando=true; CHK.erro=''; cargaMais();
     try{
-      var r=await Promise.all([sbProgPlanos(ob),sbProgCausas(ob),sbMPListar(ob),chkImagens()]);
+      var r=await Promise.all([sbProgPlanos(ob),sbProgCausas(ob),Promise.all([sbMPListar(ob),sbMPAcoes(ob)]).then(function(x){ return x[0].concat(x[1]); }),chkImagens()]);
       var planos=r[0], hoje=todayISO(), quer=planoId||(CHK.plano&&CHK.plano.id);
       /* Sem escolha: a semana de hoje; não havendo, a próxima programada; senão a última. */
       var p=planos.filter(function(x){ return x.id===quer; })[0]||
@@ -14834,10 +14841,12 @@
    * Regra que vale pra tudo aqui: "atrasada" NÃO é status guardado, é calculado — em aberto
    * com o prazo vencido. Se fosse gravado, estaria errado no dia seguinte, porque ninguém
    * volta no sistema só pra mudar o rótulo. */
+  var MP_COLS='id,codigo,descricao,servico_id,lote_id,pacote,local,categoria,setor,responsavel,data_identificacao,data_impacto,data_prazo,data_prazo_original,data_conclusao,status,semana,equipe,revisoes,observacao';
+  /** Só as restrições. As ações ficam de fora de propósito: ver "Envio ao responsável". */
   async function sbMPListar(obraId){
     var r=await sbTudo(function(){
-      return SB.from('restricoes').select('id,codigo,descricao,servico_id,lote_id,pacote,local,categoria,setor,responsavel,data_identificacao,data_impacto,data_prazo,data_prazo_original,data_conclusao,status,semana,equipe,revisoes,observacao')
-        .eq('obra_id',obraId).order('created_at',{ascending:true}).order('id',{ascending:true});
+      return SB.from('restricoes').select(MP_COLS)
+        .eq('obra_id',obraId).eq('tipo','restricao').order('created_at',{ascending:true}).order('id',{ascending:true});
     });
     if(r.error)throw r.error; return r.data||[];
   }
@@ -14853,7 +14862,7 @@
   var MP_DET=null;                                     // restrição aberta no acompanhamento
   /* Filtros do acompanhamento. Cada um é uma LISTA de valores marcados, como no filtro do Excel:
    * vazia = todos; '' dentro da lista = as restrições sem aquele dado ("sem setor"). */
-  function mpFVazio(){ return {sit:[],cat:[],setor:[],resp:[],q:''}; }
+  function mpFVazio(){ return {tipo:[],sit:[],cat:[],setor:[],resp:[],env:[],q:''}; }
   var MP_F=mpFVazio();
   var MP_DASH={ini:'',fim:''};                         // recorte do dashboard (data de identificação)
   var MP_EVO='semana';                                 // granularidade dos gráficos de evolução
@@ -14888,18 +14897,19 @@
   }
   function mpLoteNome(id){ var i=(window._LOTIDS||[]).indexOf(id); return i>=0?LOTS[i]:''; }
   function mpServNome(id){ var s=svcsOp().filter(function(x){return x.id===id;})[0]; return s?s.n:''; }
-  function mpProxCodigo(){
+  function mpProxCodigo(acao){
     var max=0;
-    MP.forEach(function(r){ var m=/(\d+)\s*$/.exec(r.codigo||''); if(m)max=Math.max(max,+m[1]); });
+    (acao?MP_AC:MP).forEach(function(r){ var m=/(\d+)\s*$/.exec(r.codigo||''); if(m)max=Math.max(max,+m[1]); });
     var n=String(max+1); while(n.length<3)n='0'+n;
-    return 'R-'+n;
+    return (acao?'A-':'R-')+n;
   }
   async function mpCarregar(){
     if(!selectedObra||MP_CARREGANDO)return;
     MP_CARREGANDO=true; MP_ERRO=''; cargaMais();
     try{ MP=await sbMPListar(selectedObra.id); }
     catch(e){ MP_ERRO=(e&&e.message)||String(e); MP=[]; }
-    finally{ cargaMenos(); }
+    if(!MP_ERRO)await envCarregar();
+    cargaMenos();
     MP_LIDO=true; MP_CARREGANDO=false;
     if(current==='lp-medio')renderMedio();
   }
@@ -14931,14 +14941,16 @@
     });
   }
   var MP_FILTROS=[
+    {k:'tipo', lab:'Tipo',       todos:'Restrições e ações',   v:function(r){ return r.tipo||'restricao'; },nome:function(x){ return x==='acao'?'Ações':'Restrições'; }},
     {k:'sit',  lab:'Situação',   todos:'Todas as situações',   v:function(r){ return mpSit(r); },       nome:function(x){ return MP_SITS[x].lab; }},
     {k:'cat',  lab:'Categoria',  todos:'Todas as categorias',  v:function(r){ return r.categoria||''; },  nome:function(x){ return x?catMeta(x).label:'(sem categoria)'; }},
     {k:'setor',lab:'Setor',      todos:'Todos os setores',     v:function(r){ return r.setor||''; },      nome:function(x){ return x||'(sem setor)'; }},
-    {k:'resp', lab:'Responsável',todos:'Todos os responsáveis',v:function(r){ return r.responsavel||''; },nome:function(x){ return x||'(sem responsável)'; }}];
+    {k:'resp', lab:'Responsável',todos:'Todos os responsáveis',v:function(r){ return r.responsavel||''; },nome:function(x){ return x||'(sem responsável)'; }},
+    {k:'env',  lab:'Envio',      todos:'Envio e resposta',     v:function(r){ return envEstado(r); },     nome:function(x){ return ENV_EST[x]||x; }}];
   /** Valores que o filtro oferece, com quantas restrições cada um tem. Situação e categoria saem
    *  na ordem da legenda; setor e responsável, em ordem alfabética, com o "sem" no fim. */
   function mpFOpcoes(f){
-    var n={}; MP.forEach(function(r){ var x=f.v(r); n[x]=(n[x]||0)+1; });
+    var n={}; mpTodos().forEach(function(r){ var x=f.v(r); n[x]=(n[x]||0)+1; });
     var ks;
     if(f.k==='sit')ks=MP_SIT_ORDEM.slice();
     else if(f.k==='cat'){
@@ -14995,7 +15007,7 @@
   }
   function mpFiltrada(){
     var q=(MP_F.q||'').toLowerCase();
-    return MP.filter(function(r){
+    return mpTodos().filter(function(r){
       for(var i=0;i<MP_FILTROS.length;i++){
         var sel=MP_F[MP_FILTROS[i].k];
         if(sel.length&&sel.indexOf(MP_FILTROS[i].v(r))<0)return false;
@@ -15318,6 +15330,7 @@
         observacao:col.obs>=0?(String(row[col.obs]||'').trim()||null):null,
         semana:null, equipe:null
       };
+      reg.tipo=/^A-\d+$/i.test(String(reg._id==null?'':reg._id).trim())&&ENV_LIB?'acao':'restricao';
       sits[mpSit(reg)]=(sits[mpSit(reg)]||0)+1;
       novas.push(reg);
     }
@@ -15327,18 +15340,19 @@
     if(!escolha)return;
 
     // código de cada uma: o número da planilha ou a sequência do app
-    var usados={}; MP.forEach(function(r){ if(r.codigo)usados[r.codigo]=1; });
+    var usados={}; mpTodos().forEach(function(r){ if(r.codigo)usados[r.codigo]=1; });
+    var proxA=+mpProxCodigo(true).slice(2)-1;
     var prox=0; MP.forEach(function(r){ var m=/(\d+)\s*$/.exec(r.codigo||''); if(m)prox=Math.max(prox,+m[1]); });
     var colidiu=0;
     var prontos=novas.map(function(reg){
       var cod='';
       if(escolha.manterId&&reg._id!=null&&String(reg._id).trim()!==''){
         var n=String(reg._id).trim();
-        if(/^R-/i.test(n)){ cod=n.toUpperCase(); }
+        if(reg.tipo==='acao'||/^R-/i.test(n)){ cod=n.toUpperCase(); }
         else { while(n.length<3)n='0'+n; cod='R-'+n; }
         if(usados[cod]){ colidiu++; cod=''; }
       }
-      if(!cod){ prox++; var k=String(prox); while(k.length<3)k='0'+k; cod='R-'+k; }
+      if(!cod)do{ var eA=reg.tipo==='acao', k=String(eA?++proxA:++prox); while(k.length<3)k='0'+k; cod=(eA?'A-':'R-')+k; }while(usados[cod]);
       usados[cod]=1;
       var out={}; Object.keys(reg).forEach(function(k2){ if(k2!=='_id')out[k2]=reg[k2]; });
       out.codigo=cod;
@@ -15406,7 +15420,7 @@
   function mpPillSit(r){
     var s=mpSit(r), m=MP_SITS[s], at=mpAtraso(r);
     return '<span style="display:inline-flex;align-items:center;gap:5px;font-size:11px;font-weight:600;padding:2px 9px;border-radius:99px;background:'+m.cor+'22;color:'+m.cor+'">'+
-      m.lab+(at>0?' · '+at+'d':'')+'</span>';
+      mpSitLab(r)+(at>0?' · '+at+'d':'')+'</span>';
   }
 
   /* ---------- Cadastro ---------- */
@@ -15421,12 +15435,12 @@
     var onde=f.semana?('Semana '+f.semana+(f.equipe?' · Equipe '+f.equipe:'')):'';
     return '<div class="card" style="margin-bottom:14px">'+
       '<div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:12px">'+
-        '<div><div class="eyebrow" style="margin:0">'+(f.geral?'Nova restrição geral':'Nova restrição')+'</div>'+
-        '<div class="note">Vai entrar como <b class="mono">'+mpProxCodigo()+'</b>'+(onde?' — '+onde:'')+
-        (f.geral?' — não fica presa a serviço, lote nem semana da matriz. Lote e serviço abaixo são opcionais.':'')+'</div></div>'+
+        '<div><div class="eyebrow" style="margin:0">'+(f.acao?'Nova ação':(f.geral?'Nova restrição geral':'Nova restrição'))+'</div>'+
+        '<div class="note">Vai entrar como <b class="mono">'+mpProxCodigo(f.acao)+'</b>'+(onde?' — '+onde:'')+
+        (f.acao?' — fica na mesma lista das restrições, mas fora do IRR. Lote e serviço são opcionais.':f.geral?' — não fica presa a serviço, lote nem semana da matriz. Lote e serviço abaixo são opcionais.':'')+'</div></div>'+
         '<button class="iconbtn" data-mpformclose="1">✕</button></div>'+
       '<div class="mpf" style="margin-bottom:10px"><label>Descrição</label>'+
-        '<textarea id="mpDesc" class="einp" style="width:100%;height:56px;padding:8px;resize:vertical" placeholder="Ex.: aguardando entrega de aço CA-50"></textarea></div>'+
+        '<textarea id="mpDesc" class="einp" style="width:100%;height:56px;padding:8px;resize:vertical" placeholder="'+(f.acao?'Ex.: rever o ciclo dos caminhões no bota-fora':'Ex.: aguardando entrega de aço CA-50')+'"></textarea></div>'+
       '<div class="mpf" style="margin-bottom:10px"><label>Categoria</label><div class="mp-cats">'+catChips+'</div></div>'+
       '<div class="mpgrid">'+
         fwrap('Lote','<select id="mpLote" class="einp" style="width:100%">'+mpOpts(lotes,f.loteId,'— sem lote —')+'</select>')+
@@ -15436,22 +15450,26 @@
         fwrap('Setor','<select id="mpSetor" class="einp" style="width:100%">'+mpOpts(mpSetores().map(function(x){return [x,x];}),f.setor,'— sem setor —')+'</select>')+
         fwrap('Responsável','<input id="mpResp" class="einp" style="width:100%" placeholder="Nome do responsável" list="mpResps">')+
         fwrap('Data (identificação)','<input id="mpData" class="einp" type="date" style="width:100%" value="'+todayISO()+'">')+
-        fwrap('Data de impacto','<input id="mpImpacto" class="einp" type="date" style="width:100%" title="quando a restrição passa a atrapalhar a obra">')+
-        fwrap('Prev. de remoção','<input id="mpResol" class="einp" type="date" style="width:100%">')+
+        (f.acao?'':fwrap('Data de impacto','<input id="mpImpacto" class="einp" type="date" style="width:100%" title="quando a restrição passa a atrapalhar a obra">'))+
+        fwrap(f.acao?'Data limite':'Prev. de remoção','<input id="mpResol" class="einp" type="date" style="width:100%">')+
       '</div>'+
       '<datalist id="mpResps">'+mpResponsaveis().map(function(x){return '<option value="'+escAttr(x)+'">';}).join('')+'</datalist>'+
-      '<div style="margin-top:12px;text-align:right"><button class="btn primary" id="mpAdd">+ Adicionar restrição</button></div></div>';
+      '<div style="margin-top:12px;display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap"><button class="btn'+(ENV_LIB?'':' primary')+'" id="mpAdd">+ Adicionar '+(f.acao?'ação':'restrição')+'</button>'+
+        (ENV_LIB?'<button class="btn primary" id="mpAddEnv" title="Salva e abre a mensagem para o responsável">Adicionar e enviar ao responsável</button>':'')+'</div></div>';
   }
   function mpResponsaveis(){
-    var m={}; MP.forEach(function(r){ if(r.responsavel)m[r.responsavel]=1; });
+    var m={}, tem={}; MP_CT.forEach(function(c){ m[c.nome]=1; tem[mpNorm(c.nome)]=1; });
+    mpTodos().forEach(function(r){ if(r.responsavel&&!tem[mpNorm(r.responsavel)])m[r.responsavel]=1; });
     return Object.keys(m).sort();
   }
-  async function mpSalvarNova(){
-    var desc=(mpVal('mpDesc')||'').trim();
-    if(!desc){ alert('Descreva a restrição.'); return; }
+  async function mpSalvarNova(enviar){
+    var desc=(mpVal('mpDesc')||'').trim(), ac=!!(MP_FORM&&MP_FORM.acao);
+    if(!desc){ alert(ac?'Descreva a ação.':'Descreva a restrição.'); return; }
+    if(enviar&&!(mpVal('mpResp')||'').trim()){ alert('Preencha o responsável para enviar.'); document.getElementById('mpResp').focus(); return; }
+    var bts=['mpAdd','mpAddEnv'].map(function(i){ return document.getElementById(i); });
     var impacto=mpVal('mpImpacto')||null;
     var prazo=mpVal('mpResol')||impacto;   // sem previsão própria, vale a data de impacto
-    var p={codigo:mpProxCodigo(),descricao:desc,
+    var p={codigo:mpProxCodigo(ac),descricao:desc,
       lote_id:mpVal('mpLote')||null, servico_id:mpVal('mpServ')||null,
       pacote:(mpVal('mpPacote')||'').trim()||null, local:(mpVal('mpLocal')||'').trim()||null,
       categoria:MP_FORM.cat||'mao_de_obra', setor:mpVal('mpSetor')||null,
@@ -15460,11 +15478,15 @@
       data_impacto:impacto||prazo, data_prazo:prazo, data_prazo_original:prazo,
       status:'aberta', semana:MP_FORM.semana||null, equipe:MP_FORM.equipe||null,
       revisoes:[], observacao:null};
+    if(ac)p.tipo='acao';
+    bts.forEach(function(b){ if(b)b.disabled=true; });
     try{
-      var id=await sbMPCriar(selectedObra.id,p);
-      MP.push(Object.assign({id:id},p));
-      MP_FORM=null; renderMedio(); toast('Restrição '+p.codigo+' registrada.');
+      var id=await sbMPCriar(selectedObra.id,p), novo=Object.assign({id:id},p);
+      (ac?MP_AC:MP).push(novo);
+      MP_FORM=null; renderMedio(); toast((ac?'Ação ':'Restrição ')+p.codigo+' registrada.');
+      if(enviar===true)envDialogo([novo],'');
     }catch(e){
+      bts.forEach(function(b){ if(b)b.disabled=false; });
       alert('Falha ao salvar: '+((e&&e.message)||e)+'\n\nSe a mensagem fala em coluna que não existe, falta rodar sql/26_restricoes_acompanhamento.sql no Supabase.');
     }
   }
@@ -15660,6 +15682,7 @@
   var MP_PA_COLS=[
     {k:'codigo',lab:'Código',w:10,v:function(r){ return r.codigo||''; }},
     {k:'descricao',lab:'Restrição / ação',w:52,wrap:true,v:function(r){ return r.descricao||''; }},
+    {k:'tipo',lab:'Tipo',w:11,v:function(r){ return mpEhAcao(r)?'Ação':'Restrição'; }},
     {k:'categoria',lab:'Categoria',w:16,v:function(r){ return catMeta(r.categoria).label; }},
     {k:'lote',lab:'Lote',w:14,v:function(r){ return mpLoteNome(r.lote_id)||''; }},
     {k:'servico',lab:'Serviço',w:22,v:function(r){ return mpServNome(r.servico_id)||''; }},
@@ -15671,7 +15694,7 @@
     {k:'impacto',lab:'Data de impacto',w:13,data:true,v:function(r){ return mpLimite(r)||''; }},
     {k:'prazo',lab:'Prev. de remoção',w:13,data:true,v:function(r){ return r.data_prazo||''; }},
     {k:'conclusao',lab:'Removida em',w:13,data:true,v:function(r){ return r.status==='removida'?(r.data_conclusao||''):''; }},
-    {k:'situacao',lab:'Situação',w:20,sit:true,v:function(r){ return MP_SITS[mpSit(r)].lab; }},
+    {k:'situacao',lab:'Situação',w:20,sit:true,v:function(r){ return mpSitLab(r); }},
     {k:'atraso',lab:'Dias de atraso',w:10,num:true,v:function(r){ var a=mpAtraso(r); return a>0?a:''; }},
     {k:'observacao',lab:'Observação',w:40,wrap:true,v:function(r){ return r.observacao||''; }}];
   var MP_PA_PADRAO=['codigo','descricao','responsavel','prazo','situacao'];
@@ -15704,7 +15727,7 @@
       '<div class="note" style="margin-bottom:12px">Sai das restrições que a aba Acompanhamento está mostrando — os filtros de situação, categoria, setor, responsável e a busca valem aqui.</div>'+
       '<div class="eyebrow" style="margin:0 0 6px">Colunas do plano</div>'+
       '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:6px 12px;margin-bottom:8px">'+
-        MP_PA_COLS.map(function(x){
+        MP_PA_COLS.filter(function(x){ return ENV_LIB||x.k!=='tipo'; }).map(function(x){
           return '<label style="display:flex;align-items:center;gap:6px;font-size:13px;cursor:pointer"><input type="checkbox" data-pacol="'+x.k+'"'+(c.cols.indexOf(x.k)>=0?' checked':'')+'> '+x.lab+'</label>';
         }).join('')+'</div>'+
       '<div style="display:flex;gap:10px;margin-bottom:12px"><button class="btn" id="mpPaTodas" style="padding:3px 10px;font-size:12px">Todas</button>'+
@@ -15740,7 +15763,7 @@
     if(typeof ExcelJS==='undefined'){ alert('Biblioteca de planilha (ExcelJS) não carregou — recarregue a página.'); return; }
     var lista=mpPaLista(c);
     if(!lista.length){ alert('Nenhuma restrição para o plano com esses filtros.'); return; }
-    var cols=MP_PA_COLS.filter(function(x){ return c.cols.indexOf(x.k)>=0; });
+    var cols=MP_PA_COLS.filter(function(x){ return c.cols.indexOf(x.k)>=0&&(ENV_LIB||x.k!=='tipo'); });
     var nome=(window._OBRA&&window._OBRA.nome)||(selectedObra&&selectedObra.nome)||'Obra';
     var wb=new ExcelJS.Workbook(); wb.creator='LPS Tripoloni'; wb.created=new Date();
     var ws=wb.addWorksheet('Plano de ação',{pageSetup:{orientation:'landscape',fitToPage:true,fitToWidth:1,fitToHeight:0,paperSize:9},
@@ -15793,14 +15816,16 @@
   }
   /* ---------- Aba 2: Acompanhamento ---------- */
   function mpAcompHTML(){
-    if(!MP.length)return (MP_FORM?mpFormHTML():'')+'<div class="card"><div class="note" style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">'+
+    if(!mpTodos().length)return (MP_FORM?mpFormHTML():'')+'<div class="card"><div class="note" style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">'+
       '<span>Nenhuma restrição registrada ainda. Lance a primeira na aba <b>Janela</b> ou registre uma restrição geral.</span>'+
-      '<button class="btn primary" data-mpgeral="1">+ Restrição geral</button></div></div>';
+      '<button class="btn primary" data-mpgeral="1">+ Restrição geral</button>'+(ENV_LIB?'<button class="btn" data-mpacao="1">+ Ação</button>':'')+'</div></div>';
     var filtros='<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px">'+
       '<input class="einp" id="mpBusca" style="width:210px" placeholder="buscar por código ou texto" value="'+escAttr(MP_F.q)+'">'+
-      MP_FILTROS.map(mpFiltroHTML).join('')+
+      MP_FILTROS.filter(function(f){ return ENV_LIB||(f.k!=='tipo'&&f.k!=='env'); }).map(mpFiltroHTML).join('')+
       (MP_F.q||MP_FILTROS.some(function(f){ return MP_F[f.k].length; })?'<button class="btn" id="mpFLimpar" style="padding:4px 10px">Limpar filtros</button>':'')+
       '<button class="btn primary" data-mpgeral="1" style="margin-left:auto" title="Restrição que não está ligada a um serviço da matriz">+ Restrição geral</button>'+
+      (ENV_LIB?'<button class="btn" data-mpacao="1" title="Ação de reunião ou do dia a dia: mesma lista, fora do IRR">+ Ação</button>'+
+      '<button class="btn" data-envatu="1" title="Busca as respostas que chegaram pelo link">↻ Respostas</button>':'')+
       '<button class="btn" id="mpImport">↥ Importar Excel</button>'+
       '<button class="btn" id="mpExport">↧ Exportar Excel</button>'+
       '<button class="btn primary" id="mpPlanoAcao" title="Plano de ação em Excel: escolha as colunas (restrição, responsável, datas, situação…)">📋 Plano de ação</button></div>';
@@ -15809,7 +15834,7 @@
       var aberto=(MP_DET===r.id);
       var tr='<tr'+(aberto?' style="background:var(--elev)"':'')+'>'+
         '<td class="mono" style="white-space:nowrap"><b>'+escAttr(r.codigo||'—')+'</b></td>'+
-        '<td>'+mpTagCat(r.categoria)+' '+escAttr(r.descricao||'')+'</td>'+
+        '<td'+(ENV_LIB?' style="min-width:170px"':'')+'>'+(mpEhAcao(r)?'<span class="pill envinfo">Ação</span> ':'')+mpTagCat(r.categoria)+' '+escAttr(r.descricao||'')+'</td>'+
         '<td class="note" style="white-space:nowrap">'+escAttr([mpLoteNome(r.lote_id)||r.local,mpServNome(r.servico_id)||r.pacote].filter(Boolean).join(' / ')||'Geral')+'</td>'+
         '<td class="note" style="white-space:nowrap">'+escAttr(r.setor||'—')+'</td>'+
         '<td class="note" style="white-space:nowrap">'+escAttr(r.responsavel||'—')+'</td>'+
@@ -15817,16 +15842,17 @@
         '<td class="mono" style="white-space:nowrap">'+brDate(mpLimite(r))+'</td>'+
         '<td class="mono" style="white-space:nowrap">'+brDate(r.data_prazo)+(mpNRevDatas(r)?' <span class="note" title="revisada '+mpNRevDatas(r)+'x">↻'+mpNRevDatas(r)+'</span>':'')+'</td>'+
         '<td style="white-space:nowrap">'+mpPillSit(r)+'</td>'+
+        (ENV_LIB?'<td>'+envCelula(r)+'</td>':'')+
         '<td class="r"><button class="btn" data-mpdet="'+r.id+'" style="padding:4px 10px">'+(aberto?'Fechar':'Abrir')+'</button></td></tr>';
-      return tr+(aberto?'<tr><td colspan="10" style="padding:0">'+mpDetalheHTML(r)+'</td></tr>':'');
+      return tr+(aberto?'<tr><td colspan="'+(ENV_LIB?11:10)+'" style="padding:0">'+mpDetalheHTML(r)+'</td></tr>':'');
     }).join('');
-    return (MP_FORM?mpFormHTML():'')+'<div class="card">'+filtros+
+    return (MP_FORM?mpFormHTML():'')+envFaixa()+'<div class="card">'+filtros+
       '<div class="tbl-wrap"><table class="edtbl" style="font-size:12.5px"><thead><tr>'+
       '<th>Código</th><th>Restrição</th><th>Lote / serviço</th><th>Setor</th><th>Responsável</th>'+
-      '<th>Identificada</th><th>Impacto</th><th>Prev. remoção</th><th>Situação</th><th></th></tr></thead><tbody>'+
-      (linhas||'<tr><td colspan="10" class="note">Nenhuma restrição com esses filtros.</td></tr>')+
+      '<th>Identificada</th><th>Impacto</th><th>Prev. remoção</th><th>Situação</th>'+(ENV_LIB?'<th>Envio e resposta</th>':'')+'<th></th></tr></thead><tbody>'+
+      (linhas||'<tr><td colspan="'+(ENV_LIB?11:10)+'" class="note">Nenhum item com esses filtros.</td></tr>')+
       '</tbody></table></div>'+
-      '<div class="note" style="margin-top:8px">'+lista.length+' de '+MP.length+' restrições.</div></div>';
+      '<div class="note" style="margin-top:8px">'+lista.length+' de '+mpTodos().length+(MP_AC.length?' itens: '+MP.length+' restrições e '+MP_AC.length+(MP_AC.length===1?' ação':' ações'):' restrições')+'.</div></div>';
   }
   /** Revisões de DATA (impacto, prev. de remoção). A troca de responsável fica no mesmo
    *  histórico, mas não é escorregão de prazo e não entra nesta conta. */
@@ -15856,10 +15882,10 @@
         fwrap('Setor','<select id="mpESetor" class="einp" style="width:100%">'+mpOpts(setores.map(function(x){ return [x,x]; }),r.setor,'— sem setor —')+'</select>')+
         fwrap('Responsável',inp('mpEResp',r.responsavel,{list:'mpRespsEd',ph:'Nome do responsável'}))+
         fwrap('Data (identificação)',inp('mpEIdent',r.data_identificacao,{tipo:'date'}))+
-        fwrap('Data de impacto',inp('mpEImpacto',mpLimite(r),{tipo:'date'}))+
-        fwrap('Prev. de remoção',inp('mpEPrazo',r.data_prazo,{tipo:'date'}))+
-        (r.status==='removida'?fwrap('Removida em',inp('mpEConc',r.data_conclusao,{tipo:'date'})):'')+
-        fwrap('Motivo (se mudar impacto ou prev. de remoção)',inp('mpEMotivo','',{ph:'obrigatório só para mudar essas datas'}))+
+        (mpEhAcao(r)?'':fwrap('Data de impacto',inp('mpEImpacto',mpLimite(r),{tipo:'date'})))+
+        fwrap(mpEhAcao(r)?'Data limite':'Prev. de remoção',inp('mpEPrazo',r.data_prazo,{tipo:'date'}))+
+        (r.status==='removida'?fwrap(mpEhAcao(r)?'Concluída em':'Removida em',inp('mpEConc',r.data_conclusao,{tipo:'date'})):'')+
+        fwrap(mpEhAcao(r)?'Motivo (se mudar a data limite)':'Motivo (se mudar impacto ou prev. de remoção)',inp('mpEMotivo','',{ph:mpEhAcao(r)?'obrigatório só para mudar a data':'obrigatório só para mudar essas datas'}))+
       '</div>'+
       '<datalist id="mpRespsEd">'+mpResponsaveis().map(function(x){ return '<option value="'+escAttr(x)+'">'; }).join('')+'</datalist>'+
       '<div style="display:flex;gap:8px;margin-top:12px;justify-content:flex-end">'+
@@ -15882,12 +15908,12 @@
     var mudaResp=('responsavel' in patch);
     if(!Object.keys(patch).length&&!mudaImp&&!mudaPrazo){ MP_EDIT=null; renderMedio(); return; }
     var motivo=(mpVal('mpEMotivo')||'').trim();
-    if((mudaImp||mudaPrazo)&&!motivo){ alert('Escreva o motivo: mudar a data de impacto ou a previsão de remoção entra no histórico e mexe no IRR.'); return; }
+    if((mudaImp||mudaPrazo)&&!motivo){ alert(mpEhAcao(r)?'Escreva o motivo: mudar a data limite entra no histórico.':'Escreva o motivo: mudar a data de impacto ou a previsão de remoção entra no histórico e mexe no IRR.'); return; }
     var agora=new Date().toISOString(), quem=window._MEU_EMAIL||'';
     var rev=(Array.isArray(r.revisoes)?r.revisoes:[]).slice();
     if(mudaImp){ rev.push({campo:'impacto',de:mpLimite(r)||null,para:imp,motivo:motivo,em:agora,por:quem}); patch.data_impacto=imp; }
     if(mudaPrazo){ rev.push({campo:'prazo',de:r.data_prazo||null,para:prz,motivo:motivo,em:agora,por:quem});
-      patch.data_prazo=prz; patch.data_prazo_original=r.data_prazo_original||r.data_prazo||prz; }
+      patch.data_prazo=prz; patch.data_prazo_original=r.data_prazo_original||r.data_prazo||prz; if(mpEhAcao(r))patch.data_impacto=prz; }
     if(mudaResp)rev.push({campo:'responsavel',de:r.responsavel||null,para:patch.responsavel||null,em:agora,por:quem});
     if(mudaImp||mudaPrazo||mudaResp)patch.revisoes=rev;
     /* Falhou: o formulário fica aberto com o que foi digitado, em vez de sumir com a edição. */
@@ -15913,18 +15939,18 @@
     if(!removida&&!cancelada){
       acoes='<div class="mpgrid" style="margin-top:4px">'+
         fwrap('Concluir em','<input id="mpConcData" class="einp" type="date" style="width:100%" value="'+todayISO()+'">')+
-        fwrap('&nbsp;','<button class="btn primary" data-mpresolver="'+r.id+'" style="width:100%">✓ Marcar como removida</button>')+
-        fwrap('Nova data de impacto','<input id="mpNovoImpacto" class="einp" type="date" style="width:100%" value="'+escAttr(mpLimite(r))+'">')+
-        fwrap('Nova prev. de remoção','<input id="mpNovoPrazo" class="einp" type="date" style="width:100%" value="'+escAttr(r.data_prazo||'')+'">')+
-        fwrap('Motivo da revisão','<input id="mpMotivo" class="einp" style="width:100%" placeholder="obrigatório pra mudar qualquer uma das datas">')+
+        fwrap('&nbsp;','<button class="btn primary" data-mpresolver="'+r.id+'" style="width:100%">✓ Marcar como '+(mpEhAcao(r)?'concluída':'removida')+'</button>')+
+        (mpEhAcao(r)?'':fwrap('Nova data de impacto','<input id="mpNovoImpacto" class="einp" type="date" style="width:100%" value="'+escAttr(mpLimite(r))+'">'))+
+        fwrap(mpEhAcao(r)?'Nova data limite':'Nova prev. de remoção','<input id="mpNovoPrazo" class="einp" type="date" style="width:100%" value="'+escAttr(r.data_prazo||'')+'">')+
+        fwrap('Motivo da revisão','<input id="mpMotivo" class="einp" style="width:100%" placeholder="'+(mpEhAcao(r)?'obrigatório para mudar a data':'obrigatório pra mudar qualquer uma das datas')+'">')+
       '</div>'+
       '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">'+
         '<button class="btn" data-mprevisar="'+r.id+'">↻ Revisar datas</button>'+
-        '<button class="btn" data-mpcancelar="'+r.id+'">⃠ Cancelar restrição</button>'+
+        '<button class="btn" data-mpcancelar="'+r.id+'">⃠ Cancelar '+(mpEhAcao(r)?'ação':'restrição')+'</button>'+
         '<button class="btn" data-mpdel="'+r.id+'" style="margin-left:auto">✕ Excluir</button></div>';
     } else {
       acoes='<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">'+
-        '<span class="note">'+(removida?('Removida em '+brDate(r.data_conclusao)+'.'):'Cancelada.')+'</span>'+
+        '<span class="note">'+(removida?((mpEhAcao(r)?'Concluída em ':'Removida em ')+brDate(r.data_conclusao)+'.'):'Cancelada.')+'</span>'+
         '<button class="btn" data-mpreabrir="'+r.id+'">↺ Reabrir</button>'+
         '<button class="btn" data-mpdel="'+r.id+'" style="margin-left:auto">✕ Excluir</button></div>';
     }
@@ -15932,8 +15958,8 @@
     var tmr=(r.status==='removida')?mpDias(r.data_identificacao,r.data_conclusao):null;
     return '<div class="assign" style="margin:0;border-radius:0">'+
       '<div style="display:flex;flex-wrap:wrap;gap:16px;margin-bottom:12px">'+
-        '<span class="note">Impacto <b class="mono">'+brDate(mpLimite(r))+'</b></span>'+
-        '<span class="note">Prev. de remoção <b class="mono">'+brDate(r.data_prazo)+'</b></span>'+
+        (mpEhAcao(r)?'':'<span class="note">Impacto <b class="mono">'+brDate(mpLimite(r))+'</b></span>')+
+        '<span class="note">'+(mpEhAcao(r)?'Data limite':'Prev. de remoção')+' <b class="mono">'+brDate(r.data_prazo)+'</b></span>'+
         '<span class="note">Tempo disponível <b class="mono">'+(tmd==null?'—':tmd+' d')+'</b></span>'+
         (tmr!=null?'<span class="note">Tempo de remoção <b class="mono">'+tmr+' d</b></span>':'')+
         (r.pacote?'<span class="note">Pacote <b>'+escAttr(r.pacote)+'</b></span>':'')+
@@ -15942,10 +15968,10 @@
       '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px">'+
         '<span class="note">Responsável <b>'+escAttr(r.responsavel||'—')+'</b></span>'+
         (r.setor?'<span class="note">Setor <b>'+escAttr(r.setor)+'</b></span>':'')+
-        '<button class="btn" data-mpedit="'+r.id+'" style="margin-left:auto" title="Corrigir a ação, categoria, lote, serviço, pacote, local, setor, responsável e datas">✎ Editar restrição</button></div>'+
+        '<button class="btn" data-mpedit="'+r.id+'" style="margin-left:auto" title="Corrigir a ação, categoria, lote, serviço, pacote, local, setor, responsável e datas">✎ Editar '+(mpEhAcao(r)?'ação':'restrição')+'</button></div>'+
       '<div class="mpf" style="margin-bottom:10px"><label>Observação</label>'+
         '<textarea id="mpObs" class="einp" data-mpobs="'+r.id+'" style="width:100%;height:46px;padding:8px;resize:vertical" placeholder="anotações do acompanhamento">'+escAttr(r.observacao||'')+'</textarea></div>'+
-      acoes+hist+'</div>';
+      acoes+hist+envHist(r)+'</div>';
   }
 
   function mpDiasTxt(n){ return n+(Math.abs(n)===1?' dia':' dias'); }
@@ -16033,7 +16059,7 @@
       '<div class="grid g2" style="margin-top:14px">'+porPer+evo+'</div>'+listas+quebras+nota;
   }
 
-  function mpAcharId(id){ return MP.filter(function(x){return x.id===id;})[0]; }
+  function mpAcharId(id){ return mpTodos().filter(function(x){return x.id===id;})[0]; }
   async function mpPatch(id,patch){
     var r=mpAcharId(id); if(!r)return;
     try{ await sbMPAtualizar(id,patch); Object.assign(r,patch); }
@@ -16043,14 +16069,14 @@
   function mpExportar(){
     if(typeof XLSX==='undefined'){ alert('Biblioteca de planilha não carregou.'); return; }
     var cab=['Código','Descrição','Categoria','Pacote','Local','Lote','Serviço','Setor','Responsável','Identificada',
-             'Data de impacto','Prev. remoção','Prazo original','Conclusão','Situação','Dias disponíveis','Dias até remover','Revisões','Observação'];
+             'Data de impacto','Prev. remoção','Prazo original','Conclusão','Situação','Dias disponíveis','Dias até remover','Revisões','Observação'].concat(ENV_LIB?['Tipo']:[]);
     var linhas=mpFiltrada().map(function(r){
       return [r.codigo||'',r.descricao||'',catMeta(r.categoria).label,r.pacote||'',r.local||'',mpLoteNome(r.lote_id),mpServNome(r.servico_id),
         r.setor||'',r.responsavel||'',r.data_identificacao||'',mpLimite(r),r.data_prazo||'',r.data_prazo_original||'',
-        r.data_conclusao||'',MP_SITS[mpSit(r)].lab,
+        r.data_conclusao||'',mpSitLab(r),
         mpDias(r.data_identificacao,mpLimite(r)),
         (r.status==='removida'?mpDias(r.data_identificacao,r.data_conclusao):''),
-        mpNRevDatas(r), r.observacao||''];
+        mpNRevDatas(r), r.observacao||''].concat(ENV_LIB?[mpEhAcao(r)?'Ação':'Restrição']:[]);
     });
     var ws=XLSX.utils.aoa_to_sheet([cab].concat(linhas));
     var wb=XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb,ws,'Restrições');
@@ -16060,8 +16086,9 @@
   function renderMedio(){
     var root=document.getElementById('mpRoot'); if(!root)return;
     if(!selectedObra){ root.innerHTML='<div class="card"><div class="note">Abra uma obra.</div></div>'; return; }
-    var abas=[['janela','Janela'],['acomp','Acompanhamento'],['dash','Dashboard']].map(function(t){
-      return '<button class="subtab'+(MP_TAB===t[0]?' active':'')+'" data-mptab="'+t[0]+'">'+t[1]+'</button>';
+    var nConf=envPendentes().length;
+    var abas=[['janela','Janela'],['acomp','Acompanhamento'],['cobrar','Cobrar responsável'],['contatos','Contatos'],['dash','Dashboard']].filter(function(t){ return t[0]==='cobrar'?ENV_LIB:(t[0]!=='contatos'||(ENV_LIB&&!isReadOnly())); }).map(function(t){
+      return '<button class="subtab'+(MP_TAB===t[0]?' active':'')+'" data-mptab="'+t[0]+'">'+t[1]+(t[0]==='acomp'&&nConf?' <span class="pill envinfo" title="Respostas aguardando confirmação">'+nConf+'</span>':'')+'</button>';
     }).join('');
     var corpo;
     if(MP_ERRO){
@@ -16069,8 +16096,11 @@
         '<br>Se a mensagem fala em coluna que não existe, rode <b>sql/26_restricoes_acompanhamento.sql</b> no Supabase.</div>';
     } else if(!MP_LIDO){ corpo='<div class="note">Carregando…</div>'; }
     else if(MP_TAB==='acomp'){ corpo=mpAcompHTML(); }
+    else if(MP_TAB==='cobrar'&&ENV_LIB){ corpo=envCobrarHTML(); }
+    else if(MP_TAB==='contatos'&&ENV_LIB&&!isReadOnly()){ corpo=envContatosHTML(); }
     else if(MP_TAB==='dash'){ corpo=mpDashHTML(); }
     else { corpo=mpJanelaHTML(); }
+    if(ENV_LIB==='teste')abas+='<span class="pill mut" style="align-self:center;margin-left:auto" title="Envio ao responsável, ações e contatos só aparecem para quem está no teste">Envio em teste, só para você</span>';
     root.innerHTML='<div class="subtabs">'+abas+'</div>'+corpo;
 
     root.querySelectorAll('[data-mptab]').forEach(function(b){
@@ -16079,6 +16109,7 @@
     if(MP_TAB==='janela')mpWireJanela(root);
     if(MP_TAB==='acomp')mpWireAcomp(root);
     if(MP_TAB==='dash')mpWireDash(root);
+    envWire(root);
   }
 
   function mpWireJanela(root){
@@ -16126,7 +16157,13 @@
         x.style.background=on?c.color:'transparent'; x.style.color=on?pickFont(c.color):'var(--ink)';
       });
     }); });
-    var add=document.getElementById('mpAdd'); if(add)add.addEventListener('click',mpSalvarNova);
+    var add=document.getElementById('mpAdd'); if(add)add.addEventListener('click',function(){ mpSalvarNova(); });
+    var adE=document.getElementById('mpAddEnv'); if(adE)adE.addEventListener('click',function(){ mpSalvarNova(true); });
+    root.querySelectorAll('[data-mpacao]').forEach(function(b){ b.addEventListener('click',function(){
+      MP_FORM={cat:'outro', semana:null, equipe:null, loteId:'', servicoId:'', acao:true};
+      renderMedio();
+      var d=document.getElementById('mpDesc'); if(d){ d.focus(); d.scrollIntoView({block:'center'}); }
+    }); });
   }
 
   function mpWireAcomp(root){
@@ -16149,7 +16186,7 @@
       mpPatch(b.getAttribute('data-mpreabrir'),{status:'aberta',data_conclusao:null});
     }); });
     root.querySelectorAll('[data-mpcancelar]').forEach(function(b){ b.addEventListener('click',function(){
-      if(!confirm('Cancelar esta restrição? Ela sai da conta do IRR mas continua no histórico.'))return;
+      if(!confirm('Cancelar este item? Ele sai das contas, mas continua no histórico.'))return;
       mpPatch(b.getAttribute('data-mpcancelar'),{status:'cancelada'});
     }); });
     root.querySelectorAll('[data-mprevisar]').forEach(function(b){ b.addEventListener('click',function(){
@@ -16162,7 +16199,7 @@
       var rev=(Array.isArray(r.revisoes)?r.revisoes:[]).slice(), patch={};
       if(mudaImp){ rev.push({campo:'impacto',de:mpLimite(r)||null,para:novoImp,motivo:motivo,em:agora,por:quem}); patch.data_impacto=novoImp; }
       if(mudaPrazo){ rev.push({campo:'prazo',de:r.data_prazo||null,para:nova,motivo:motivo,em:agora,por:quem});
-        patch.data_prazo=nova; patch.data_prazo_original=r.data_prazo_original||r.data_prazo||nova; }
+        patch.data_prazo=nova; patch.data_prazo_original=r.data_prazo_original||r.data_prazo||nova; if(mpEhAcao(r))patch.data_impacto=nova; }
       patch.revisoes=rev;
       mpPatch(id,patch);
     }); });
@@ -16174,8 +16211,8 @@
     root.querySelectorAll('[data-mpeditsave]').forEach(function(b){ b.addEventListener('click',function(){ mpEditSalvar(b.getAttribute('data-mpeditsave')); }); });
     root.querySelectorAll('[data-mpdel]').forEach(function(b){ b.addEventListener('click',async function(){
       var id=b.getAttribute('data-mpdel');
-      if(!confirm('Excluir esta restrição de vez? Isso tira ela do histórico e dos indicadores.'))return;
-      try{ await sbMPApagar(id); MP=MP.filter(function(x){return x.id!==id;}); MP_DET=null; renderMedio(); toast('Restrição excluída.'); }
+      if(!confirm('Excluir este item de vez? Ele sai do histórico e dos indicadores, junto com as respostas recebidas.'))return;
+      try{ await sbMPApagar(id); var eAc=MP_AC.some(function(x){return x.id===id;}); MP=MP.filter(function(x){return x.id!==id;}); MP_AC=MP_AC.filter(function(x){return x.id!==id;}); MP_DET=null; renderMedio(); toast(eAc?'Ação excluída.':'Restrição excluída.'); }
       catch(e){ alert('Falha ao excluir: '+((e&&e.message)||e)); }
     }); });
     root.querySelectorAll('[data-mpobs]').forEach(function(t){ t.addEventListener('blur',function(){
@@ -16195,6 +16232,381 @@
       b.addEventListener('click',function(){ MP_EVO=b.getAttribute('data-mpevo'); renderMedio(); });
     });
   }
+
+  /* ================= Envio ao responsável (sql/63) =================
+   * A restrição ou ação vai para o responsável por WhatsApp, e-mail ou Teams. O sistema não manda
+   * nada sozinho: abre o canal com a mensagem pronta, e quem clicou confirma o envio lá — a mensagem
+   * sai da conta dele. O link da mensagem abre responder.html, sem login, só com aqueles itens.
+   *
+   * A resposta NÃO muda a restrição: fica "aguardando confirmação" até alguém do planejamento
+   * aceitar ou recusar. O código do link só existe na mensagem; no banco fica o resumo dele.
+   *
+   * Ação usa a mesma tabela (tipo 'acao') e a mesma lista, mas fica em MP_AC, fora de MP — assim
+   * IRR, dashboard, report e gerencial, que leem MP, continuam contando só restrição. */
+  /* Período de teste (sql/64): 'teste' = só quem está na lista; 'todos' = liberado; '' = não aparece.
+   * A trava de verdade é do banco; aqui a tela só deixa de mostrar o que a pessoa não pode usar. */
+  var ENV_LIB='';
+  var MP_AC=[], MP_CT=[], MP_ENV=[], MP_RSP=[], MP_ENV_ERRO='', ENV_EM=0, ENV_IDX={env:{},rsp:{}};
+  function mpTodos(){ return MP_AC.length?MP.concat(MP_AC):MP; }
+  function mpEhAcao(r){ return r.tipo==='acao'; }
+  function mpSitLab(r){ var l=MP_SITS[mpSit(r)].lab; return mpEhAcao(r)?l.replace('Removida','Concluída'):l; }
+  function mpAberta(r){ return r.status!=='removida'&&r.status!=='cancelada'; }
+  async function sbMPAcoes(obraId){
+    var r=await sbTudo(function(){
+      return SB.from('restricoes').select(MP_COLS+',tipo').eq('obra_id',obraId).eq('tipo','acao').order('created_at',{ascending:true}).order('id',{ascending:true});
+    });
+    if(r.error)throw r.error; return r.data||[];
+  }
+  /** Ações, contatos, envios e respostas da obra aberta. Falhou: as restrições continuam na tela. */
+  async function envCarregar(){
+    var ob=selectedObra&&selectedObra.id; if(!ob)return;
+    var le=function(t,c,f){ return sbTudo(function(){ var q=SB.from(t).select(c).eq('obra_id',ob); return (f?f(q):q).order('created_at',{ascending:true}).order('id',{ascending:true}); })
+      .then(function(r){ if(r.error)throw r.error; return r.data||[]; }); };
+    try{
+      var lib=await SB.rpc('recurso_estado',{_recurso:'envio_responsavel'}); if(lib.error)throw lib.error;
+      if(!selectedObra||selectedObra.id!==ob)return;
+      ENV_LIB=lib.data||''; if(!ENV_LIB){ MP_AC=[]; MP_CT=[]; MP_ENV=[]; MP_RSP=[]; MP_ENV_ERRO=''; ENV_EM=Date.now(); envIndexa(); return; }
+      var x=await Promise.all([sbMPAcoes(ob),le('contatos','id,nome,funcao,whatsapp,email,created_at'),
+        le('restricao_envios','id,nome,canal,itens,criado_por,created_at,enviado_em,aberto_em',function(q){ return q.not('enviado_em','is',null); }),
+        le('restricao_respostas','id,restricao_id,envio_id,nome,resposta,data,comentario,created_at,decisao,decidido_por,decidido_em')]);
+      if(!selectedObra||selectedObra.id!==ob)return;
+      MP_AC=x[0]; MP_CT=x[1]; MP_ENV=x[2]; MP_RSP=x[3]; MP_ENV_ERRO='';
+    }catch(e){ MP_ENV_ERRO=(e&&e.message)||String(e); }
+    ENV_EM=Date.now(); envIndexa();
+  }
+  /** O último envio e a última resposta de cada item (as listas vêm da mais antiga para a mais nova). */
+  function envIndexa(){
+    var a={},b={};
+    MP_ENV.slice().sort(function(x,y){ return x.enviado_em<y.enviado_em?-1:1; }).forEach(function(v){ (v.itens||[]).forEach(function(id){ a[id]=v; }); });
+    MP_RSP.forEach(function(r){ if(r.decisao!=='substituida')b[r.restricao_id]=r; });
+    ENV_IDX={env:a,rsp:b};
+  }
+  var ENV_EST={confirmar:'Aguardando confirmação',andamento:'Em andamento, pelo responsável',sem:'Enviada, sem resposta',decidida:'Resposta já analisada',nao:'Não enviada'};
+  function envEstado(r){
+    var v=ENV_IDX.env[r.id], p=ENV_IDX.rsp[r.id];
+    if(p&&!p.decisao&&p.resposta!=='andamento'&&mpAberta(r))return 'confirmar';
+    if(p&&!(v&&new Date(v.enviado_em)>new Date(p.created_at)&&mpAberta(r)))return p.resposta==='andamento'?'andamento':'decidida';
+    return v?'sem':'nao';
+  }
+  function envPendentes(){ return mpTodos().filter(function(r){ return envEstado(r)==='confirmar'; }); }
+  function envHora(iso){ if(!iso)return ''; var d=new Date(iso),p=function(n){ return ('0'+n).slice(-2); };
+    return p(d.getDate())+'/'+p(d.getMonth()+1)+' '+p(d.getHours())+':'+p(d.getMinutes()); }
+  var ENV_CANAL={whatsapp:'WhatsApp',email:'E-mail',teams:'Teams',copia:'Copiada'};
+  var ENV_SVG={
+    whatsapp:'<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="#25A35A" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round"><path d="M4 20l1.3-4A8.5 8.5 0 1 1 8.5 19z"/><path d="M9 8.5c0 4 2.5 6.5 6.500 6.500l1-1.800-2.300-1.200-1 1c-1.200-.5-1.900-1.300-2.400-2.400l1-1L10.700 7.300z" fill="#25A35A" stroke="none"/></svg>',
+    email:'<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="var(--accent)" stroke-width="1.9" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M4 7l8 6 8-6"/></svg>',
+    teams:'<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="#7B70D6" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round"><path d="M4 5h16v11H11l-4 4v-4H4z"/><path d="M9 9h6M12 9v4.500"/></svg>'};
+
+  /* ---- contatos ---- */
+  function envContato(nome){ var n=mpNorm(nome); return n?MP_CT.filter(function(c){ return mpNorm(c.nome)===n; })[0]||null:null; }
+  /** Só os dígitos, com o 55 na frente quando é número do Brasil. '' = vazio; null = não é telefone. */
+  function envFone(v){
+    v=String(v||'').trim(); var d=v.replace(/\D/g,''); if(!d)return v?null:'';
+    if(v.charAt(0)==='+')return d.length>=8&&d.length<=15?d:null;
+    d=d.replace(/^0+/,'');
+    if(d.length===10||d.length===11)return '55'+d;
+    if((d.length===12||d.length===13)&&d.slice(0,2)==='55')return d;
+    return null;
+  }
+  function envFoneTxt(d){
+    d=String(d||''); var m=/^55(\d{2})(\d{4,5})(\d{4})$/.exec(d);
+    return m?'('+m[1]+') '+m[2]+'-'+m[3]:(d?'+'+d:'');
+  }
+  function envEmailOk(v){ return /^[^\s@,;?&]+@[^\s@,;?&]+\.[^\s@,;?&]+$/.test(v); }
+  /** Grava o contato {id?,nome,funcao,whatsapp,email} e devolve o registro já na lista. */
+  async function envContatoSalvar(c){
+    var p={nome:String(c.nome||'').trim(),funcao:String(c.funcao||'').trim()||null,whatsapp:c.whatsapp||null,email:String(c.email||'').trim()||null};
+    var a=c.id&&MP_CT.filter(function(x){ return x.id===c.id; })[0], r;
+    if(a){
+      r=await SB.from('contatos').update(Object.assign({updated_at:new Date().toISOString()},p)).eq('id',a.id); if(r.error)throw r.error;
+      return Object.assign(a,p);
+    }
+    p.id=newUuid(); r=await SB.from('contatos').insert(Object.assign({obra_id:selectedObra.id},p)); if(r.error)throw r.error;
+    MP_CT.push(p); return p;
+  }
+
+  /* ---- mensagem ---- */
+  function envLocal(r){ return [mpLoteNome(r.lote_id)||r.local,mpServNome(r.servico_id)||r.pacote].filter(Boolean).join(' / '); }
+  function envLim(r){ return r.data_prazo||r.data_impacto||''; }
+  function envVencida(r){ var h=todayISO(); return mpAberta(r)&&!!((r.data_prazo&&r.data_prazo<h)||(r.data_impacto&&r.data_impacto<h)); }
+  function envOrdem(l){ return l.slice().sort(function(a,b){
+    var x=envVencida(a)?0:1, y=envVencida(b)?0:1, m=envLim(a)||'9', n=envLim(b)||'9'; return x-y||(m<n?-1:(m>n?1:0)); }); }
+  function envTexto(nome,l){
+    var ob=(selectedObra&&selectedObra.nome)||'', NL=String.fromCharCode(10), ol='Olá, '+nome+'.'+NL+NL;
+    if(l.length===1){
+      var r=l[0], ac=mpEhAcao(r), loc=envLocal(r);
+      return ol+'Há uma '+(ac?'ação':'restrição')+' sob sua responsabilidade na obra '+ob+':'+NL+NL+
+        (r.codigo?r.codigo+' · ':'')+(r.descricao||'').trim()+(loc?NL+'Local: '+loc:'')+
+        (envLim(r)?NL+(ac?'Data limite: ':'Remover até: ')+brDate(envLim(r))+(envVencida(r)?' (atrasada)':''):'')+
+        (!ac&&r.data_impacto&&r.data_impacto!==r.data_prazo?NL+'Impacta a obra em: '+brDate(r.data_impacto):'')+
+        NL+NL+'Atualize a situação por este link:';
+    }
+    /* Mensagem longa demais não abre em alguns canais: vão as 10 primeiras, e o link traz todas. */
+    var vis=l.slice(0,10), parte=function(t,x){ return x.length?NL+NL+t+NL+x.map(function(r){
+      var d=(r.descricao||'').replace(/\s+/g,' ').trim(); if(d.length>90)d=d.slice(0,88)+'…';
+      return '• '+(r.codigo?r.codigo+' · ':'')+d+(envLim(r)?' (limite '+brDate(envLim(r)).slice(0,5)+')':''); }).join(NL):''; };
+    return ol+'Suas pendências na obra '+ob+':'+parte('ATRASADAS',vis.filter(envVencida))+parte('A VENCER',vis.filter(function(r){ return !envVencida(r); }))+
+      (l.length>10?NL+NL+'E mais '+(l.length-10)+' no link.':'')+NL+NL+'Atualize todas por este link:';
+  }
+  function envBase(){ return /^https?:$/.test(location.protocol)?new URL('responder.html',location.href.split('#')[0]).href.split('?')[0]:'https://wellcarvalhof-tech.github.io/LPS-Tripoloni/responder.html'; }
+  /** Código do link: 26 letras e números sorteados. Sem _ nem -, que o WhatsApp lê como formatação. */
+  function envCodigo(){
+    var A='abcdefghijklmnopqrstuvwxyz0123456789', s='', b=new Uint8Array(64);
+    while(s.length<26){ crypto.getRandomValues(b); for(var i=0;i<b.length&&s.length<26;i++)if(b[i]<252)s+=A.charAt(b[i]%36); }
+    return s;
+  }
+  async function envResumo(t){
+    if(!window.crypto||!crypto.subtle)throw new Error('este navegador não gera o link com segurança; abra o sistema pelo endereço https');
+    var h=new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(t))), s='';
+    for(var i=0;i<h.length;i++)s+=('0'+h[i].toString(16)).slice(-2); return s;
+  }
+
+  function envBotoes(attr,nome){
+    var c=envContato(nome)||{};
+    return '<div class="envbts">'+['whatsapp','email','teams'].map(function(k){
+      var falta=k==='whatsapp'?!c.whatsapp:!c.email, t='Enviar por '+ENV_CANAL[k]+(falta?' (falta cadastrar o '+(k==='whatsapp'?'número':'e-mail')+')':'');
+      return '<button class="envbt'+(falta?' falta':'')+'" '+attr+' data-envc="'+k+'" title="'+t+'" aria-label="'+t+'">'+ENV_SVG[k]+'</button>';
+    }).join('')+'</div>';
+  }
+  /** Célula da lista: botões, último envio e o que o responsável respondeu. */
+  function envCelula(r){
+    if(MP_ENV_ERRO)return '<span class="note">—</span>';
+    var v=ENV_IDX.env[r.id], p=ENV_IDX.rsp[r.id], s=envEstado(r), h='';
+    if(mpAberta(r)&&!isReadOnly())h+=(r.responsavel||'').trim()?envBotoes('data-envum="'+r.id+'"',r.responsavel):'<span class="note">sem responsável</span>';
+    if(v&&mpAberta(r))h+='<div class="note" style="white-space:nowrap;margin-top:3px" title="Enviada por '+escAttr(v.criado_por||'')+'">'+ENV_CANAL[v.canal]+' · '+envHora(v.enviado_em)+(s==='sem'?(v.aberto_em?' · link aberto':''):'')+'</div>';
+    if(p&&s!=='sem'){
+      var txt={concluida:'Informou concluída em '+brDate(p.data).slice(0,5),prazo:'Pediu prazo até '+brDate(p.data).slice(0,5),andamento:'Em andamento'}[p.resposta];
+      var cls=s==='confirmar'?'envinfo':(p.decisao==='aceita'?'good':'mut');
+      if(p.decisao==='aceita')txt=p.resposta==='prazo'?'Novo prazo aceito':'Conclusão confirmada';
+      if(p.decisao==='recusada')txt=p.resposta==='prazo'?'Prazo não aceito':'Conclusão não aceita';
+      h+='<div style="margin-top:5px"><span class="pill '+cls+'">'+txt+'</span></div>'+
+        (p.comentario?'<div class="note" style="max-width:190px;white-space:normal;margin-top:2px">“'+escAttr(p.comentario)+'”</div>':'');
+      if(s==='confirmar'&&!isReadOnly())h+='<button class="btn" data-envconf="'+r.id+'" style="padding:3px 10px;margin-top:5px">Analisar</button>';
+    }
+    return h||'<span class="note">—</span>';
+  }
+  function envFaixa(){
+    if(!ENV_LIB)return '';
+    if(MP_ENV_ERRO)return '<div class="banner" style="margin-bottom:12px">Não deu para carregar as ações, os contatos e as respostas: '+escAttr(MP_ENV_ERRO)+'</div>';
+    var n=envPendentes().length; if(!n)return '';
+    return '<div class="envfaixa"><span><b>'+n+(n===1?' resposta aguarda':' respostas aguardam')+' a sua confirmação.</b> Até lá, a restrição e o IRR não mudam.</span>'+
+      '<button class="btn" data-envver="1" style="padding:4px 12px">'+(MP_F.env.length===1&&MP_F.env[0]==='confirmar'?'Ver todas da lista':'Ver só estas')+'</button></div>';
+  }
+  function envHist(r){
+    var l=[];
+    MP_ENV.forEach(function(v){ if((v.itens||[]).indexOf(r.id)>=0)l.push({em:v.enviado_em,q:v.criado_por,t:(v.canal==='copia'?'mensagem copiada':'enviada por '+ENV_CANAL[v.canal])+' para <b>'+escAttr(v.nome)+'</b>'+(v.aberto_em?' · link aberto em '+envHora(v.aberto_em):'')}); });
+    MP_RSP.forEach(function(p){ if(p.restricao_id!==r.id)return;
+      l.push({em:p.created_at,q:p.nome,t:'respondeu <b>'+({concluida:'concluída em '+brDate(p.data),prazo:'precisa de prazo até '+brDate(p.data),andamento:'em andamento'}[p.resposta])+'</b>'+(p.comentario?' “'+escAttr(p.comentario)+'”':'')+
+        (p.decisao&&p.resposta!=='andamento'?' · '+({aceita:'aceita',recusada:'não aceita',substituida:'trocada por outra resposta'}[p.decisao])+(p.decidido_por?' por '+escAttr(p.decidido_por):''):'')}); });
+    if(!l.length)return '';
+    l.sort(function(a,b){ return new Date(a.em)-new Date(b.em); });
+    return '<div class="eyebrow" style="margin:14px 0 6px">Envios e respostas</div><ul class="mp-list">'+l.map(function(x){
+      return '<li class="mp-li"><span>'+x.t+'</span><span class="note" style="margin-left:auto">'+escAttr((x.q||'')+' · '+envHora(x.em))+'</span></li>'; }).join('')+'</ul>';
+  }
+
+  /* ---- janela de envio ---- */
+  function envDialogo(itens,canal){
+    if(isReadOnly()){ alert('Seu perfil é só de visualização.'); return; }
+    itens=envOrdem(itens).slice(0,200); if(!itens.length)return;
+    var nome=(itens[0].responsavel||'').trim(); if(!nome){ alert('Preencha o responsável antes de enviar.'); return; }
+    var c=envContato(nome)||{nome:nome}, tok=envCodigo(), link=envBase()+'#'+tok, NL=String.fromCharCode(10);
+    var env={id:newUuid(),obra_id:selectedObra.id,nome:nome,itens:itens.map(function(r){ return r.id; }),criado_por:window._MEU_EMAIL||null}, pronto=false, fechou=false;
+    var back=document.createElement('div'); back.className='segmenu-backdrop';
+    back.innerHTML='<div class="segmenu-panel card" role="dialog" aria-modal="true" style="max-width:600px;max-height:90vh;overflow:auto">'+
+      '<div class="eyebrow" style="margin-bottom:2px">Enviar para '+escAttr(nome)+'</div>'+
+      '<div class="note" style="margin-bottom:12px">'+(itens.length===1?'':itens.length+' itens em aberto, numa mensagem só. ')+'O botão abre o canal com a mensagem pronta, e você confirma o envio lá.</div>'+
+      '<div class="mpgrid" style="margin-bottom:10px">'+
+        fwrap('WhatsApp, com DDD','<input id="envWa" class="einp" style="width:100%" type="tel" placeholder="(00) 90000-0000" value="'+escAttr(envFoneTxt(c.whatsapp))+'">')+
+        fwrap('E-mail, também usado no Teams','<input id="envEm" class="einp" style="width:100%" type="email" placeholder="nome@empresa.com.br" value="'+escAttr(c.email||'')+'">')+'</div>'+
+      '<div class="mpf"><label>Mensagem</label><textarea id="envTx" class="einp" style="width:100%;height:'+(itens.length===1?190:270)+'px;padding:9px;resize:vertical;line-height:1.45">'+escAttr(envTexto(nome,itens))+'</textarea></div>'+
+      '<div class="note mono" style="margin-top:4px;overflow-wrap:anywhere;font-size:11px">'+escAttr(link)+'</div>'+
+      '<div id="envMsg" class="note" role="status" style="margin-top:8px">Preparando o link…</div>'+
+      '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">'+
+        ['whatsapp','email','teams'].map(function(k){ return '<button class="btn" data-envgo="'+k+'" disabled'+(k===canal?' style="border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)"':'')+'>'+ENV_SVG[k]+' '+ENV_CANAL[k]+'</button>'; }).join('')+
+        '<button class="btn" data-envgo="copia" disabled title="Copia a mensagem com o link, para colar onde quiser">Copiar</button>'+
+        '<button class="btn" id="envNao" style="margin-left:auto">Agora não</button></div></div>';
+    document.body.appendChild(back);
+    var msg=back.querySelector('#envMsg'), aviso=function(t,cor){ msg.textContent=t; msg.style.color=cor?'var('+cor+')':''; };
+    var apaga=function(){ SB.from('restricao_envios').delete().eq('id',env.id).then(function(){},function(){}); };
+    var desiste=function(){ if(fechou)return; fechou=true; back.remove(); if(pronto)apaga(); };
+    back.addEventListener('pointerdown',function(e){ if(e.target===back)desiste(); });
+    back.querySelector('#envNao').addEventListener('click',desiste);
+    /* O link é gravado ANTES de liberar os botões: mensagem nunca sai com link que não abre. */
+    (async function(){
+      try{
+        var r=await SB.from('restricao_envios').insert(Object.assign({token_hash:await envResumo(tok)},env)); if(r.error)throw r.error;
+        pronto=true; if(fechou){ apaga(); return; }
+        aviso(''); back.querySelectorAll('[data-envgo]').forEach(function(b){ b.disabled=false; });
+      }catch(e){ if(!fechou)aviso('Não deu para preparar o link: '+((e&&e.message)||e),'--crit'); }
+    })();
+    back.querySelectorAll('[data-envgo]').forEach(function(b){ b.addEventListener('click',function(){
+      var k=b.getAttribute('data-envgo'), wa=envFone(back.querySelector('#envWa').value), em=back.querySelector('#envEm').value.trim();
+      if(wa===null){ aviso('Confira o WhatsApp: use DDD e número.','--crit'); back.querySelector('#envWa').focus(); return; }
+      if(em&&!envEmailOk(em)){ aviso('Confira o e-mail.','--crit'); back.querySelector('#envEm').focus(); return; }
+      if(k==='whatsapp'&&!wa){ aviso('Preencha o WhatsApp para enviar por aqui.','--crit'); back.querySelector('#envWa').focus(); return; }
+      if((k==='email'||k==='teams')&&!em){ aviso('Preencha o e-mail para enviar por aqui.','--crit'); back.querySelector('#envEm').focus(); return; }
+      var tx=back.querySelector('#envTx').value.replace(/\s+$/,'')+NL+link, E=encodeURIComponent;
+      if(k==='copia'){
+        if(!navigator.clipboard){ aviso('Este navegador não deixa copiar.','--crit'); return; }
+        navigator.clipboard.writeText(tx).then(feito,function(){ aviso('Não deu para copiar.','--crit'); }); return;
+      }
+      if(k==='email'){
+        var a=document.createElement('a'); a.href='mailto:'+em+'?subject='+E((itens.length===1?(itens[0].codigo||'Pendência'):'Suas pendências')+' · '+((selectedObra&&selectedObra.nome)||''))+'&body='+E(tx.split(NL).join(String.fromCharCode(13,10)));
+        document.body.appendChild(a); a.click(); a.remove(); feito(); return;
+      }
+      /* Abrir a janela vem antes de qualquer gravação, senão o navegador bloqueia. */
+      var w=window.open(k==='whatsapp'?'https://wa.me/'+wa+'?text='+E(tx):'https://teams.microsoft.com/l/chat/0/0?users='+E(em)+'&message='+E(tx),'_blank');
+      if(!w){ aviso('O navegador bloqueou a nova janela. Libere as janelas deste site e clique de novo.','--crit'); return; }
+      try{ w.opener=null; }catch(e){}
+      feito();
+      function feito(){
+        if(fechou)return; fechou=true; back.remove();
+        var up={canal:k,enviado_em:new Date().toISOString()}, novo=Object.assign({},c,{whatsapp:wa||null,email:em||null});
+        (async function(){
+          try{
+            if((wa||em)&&(!c.id||(c.whatsapp||'')!==(wa||'')||(c.email||'')!==em))await envContatoSalvar(novo);
+            var r=await SB.from('restricao_envios').update(up).eq('id',env.id); if(r.error)throw r.error;
+            MP_ENV.push(Object.assign({aberto_em:null},env,up)); envIndexa();
+            toast(k==='copia'?'Mensagem copiada.':'Mensagem aberta no '+ENV_CANAL[k]+'. Confirme o envio lá.');
+          }catch(e){ alert('A mensagem foi aberta e o link funciona, mas o registro do envio falhou: '+((e&&e.message)||e)); }
+          if(current==='lp-medio')renderMedio();
+        })();
+      }
+    }); });
+  }
+
+  /* ---- análise da resposta ---- */
+  function envConfDialogo(id){
+    var r=mpAcharId(id), p=ENV_IDX.rsp[id]; if(!r||!p)return;
+    var conc=p.resposta==='concluida', ac=mpEhAcao(r), lim=mpLimite(r), mexeImp=!conc&&!ac&&lim&&p.data>lim;
+    var back=document.createElement('div'); back.className='segmenu-backdrop';
+    var nota=conc?(lim&&p.data>lim?'Se confirmar, conta como '+(ac?'concluída':'removida')+' com atraso, pela data informada.':'Se confirmar, conta como '+(ac?'concluída':'removida')+' no prazo, pela data informada.')+(ac?' Ação não entra no IRR.':'')
+      :(ac?'Se aceitar, a data limite muda e o pedido entra no histórico.':'Se aceitar, muda a previsão de remoção e o pedido entra no histórico. A data de impacto fica como está, e é ela que mede o IRR.');
+    var li=function(a,b){ return '<tr><td class="note" style="white-space:nowrap">'+a+'</td><td>'+b+'</td></tr>'; };
+    back.innerHTML='<div class="segmenu-panel card" role="dialog" aria-modal="true" style="max-width:540px;max-height:90vh;overflow:auto">'+
+      '<div class="eyebrow" style="margin-bottom:2px">'+escAttr(r.codigo||'')+' · resposta de '+escAttr(p.nome)+'</div>'+
+      '<div style="font-weight:600;margin-bottom:10px">'+escAttr(r.descricao||'')+'</div>'+
+      '<table style="font-size:13px;margin-bottom:10px"><tbody>'+li('Resposta','<b>'+(conc?'Concluída em '+brDate(p.data):'Precisa de prazo até '+brDate(p.data))+'</b>')+
+        li(ac?'Data limite':'Prev. de remoção',brDate(r.data_prazo))+(ac?'':li('Data de impacto',brDate(lim)))+
+        (p.comentario?li('Comentário',escAttr(p.comentario)):'')+li('Recebida em',envHora(p.created_at))+'</tbody></table>'+
+      '<div class="note">'+nota+'</div>'+
+      (mexeImp?'<label style="display:flex;gap:8px;align-items:center;font-size:13px;margin-top:10px;cursor:pointer"><input type="checkbox" id="envImp"> Mudar também a data de impacto para '+brDate(p.data)+'</label>':'')+
+      '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px"><button class="btn primary" data-envd="aceita">'+(conc?'Confirmar conclusão':'Aceitar novo prazo')+'</button>'+
+        '<button class="btn" data-envd="recusada">'+(conc?'Ainda não concluída':'Manter o prazo')+'</button><button class="btn" data-envd="" style="margin-left:auto">Fechar</button></div></div>';
+    document.body.appendChild(back);
+    back.addEventListener('pointerdown',function(e){ if(e.target===back)back.remove(); });
+    back.querySelectorAll('[data-envd]').forEach(function(b){ b.addEventListener('click',async function(){
+      var d=b.getAttribute('data-envd'); if(!d){ back.remove(); return; }
+      var ci=back.querySelector('#envImp'), imp=ac||!!(ci&&ci.checked);
+      back.querySelectorAll('button').forEach(function(x){ x.disabled=true; });
+      try{
+        if(d==='aceita'){
+          var patch={}, agora=new Date().toISOString(), quem=window._MEU_EMAIL||'';
+          if(conc)patch={status:'removida',data_conclusao:p.data};
+          else {
+            var mot='Pedido de '+p.nome+(p.comentario?': '+p.comentario:''), rev=(Array.isArray(r.revisoes)?r.revisoes:[]).slice();
+            if(imp&&!ac)rev.push({campo:'impacto',de:lim||null,para:p.data,motivo:mot,em:agora,por:quem});
+            rev.push({campo:'prazo',de:r.data_prazo||null,para:p.data,motivo:mot,em:agora,por:quem});
+            patch={data_prazo:p.data,data_prazo_original:r.data_prazo_original||r.data_prazo||p.data,revisoes:rev};
+            if(imp)patch.data_impacto=p.data;
+          }
+          await sbMPAtualizar(id,patch); Object.assign(r,patch);
+        }
+        var up={decisao:d,decidido_por:window._MEU_EMAIL||null,decidido_em:new Date().toISOString()};
+        var x=await SB.from('restricao_respostas').update(up).eq('id',p.id); if(x.error)throw x.error;
+        Object.assign(p,up);
+        toast(d==='aceita'?(conc?(ac?'Ação concluída.':'Restrição removida.'):'Novo prazo aceito.'):'Resposta não aceita. O item continua em aberto.');
+      }catch(e){ alert('Falha ao salvar: '+((e&&e.message)||e)); }
+      back.remove(); renderMedio();
+    }); });
+  }
+
+  /* ---- aba Cobrar responsável ---- */
+  function envCobrarGrupos(){
+    var g={}, sem=0;
+    mpTodos().forEach(function(r){ if(!mpAberta(r))return; var n=mpNorm(r.responsavel); if(!n){ sem++; return; }
+      (g[n]||(g[n]={nome:(r.responsavel||'').trim(),l:[]})).l.push(r); });
+    var v=Object.keys(g).map(function(k){ var x=g[k]; x.k=k; x.at=x.l.filter(envVencida).length; x.conf=x.l.filter(function(r){ return envEstado(r)==='confirmar'; }).length;
+      x.ult=x.l.map(function(r){ var e=ENV_IDX.env[r.id]; return e?e.enviado_em:''; }).sort().pop(); return x; });
+    v.sort(function(a,b){ return b.at-a.at||b.l.length-a.l.length||a.nome.localeCompare(b.nome,'pt-BR'); });
+    return {v:v,sem:sem};
+  }
+  function envCobrarHTML(){
+    var G=envCobrarGrupos();
+    return envFaixa()+'<div class="card"><h3>Uma mensagem por pessoa, com tudo o que está aberto</h3>'+
+      '<div class="note" style="margin-bottom:10px">As atrasadas vêm primeiro. O link abre a lista da pessoa, para responder item por item.</div>'+
+      (G.v.length?'<div class="tbl-wrap"><table class="edtbl" style="font-size:12.5px"><thead><tr><th>Responsável</th><th>Em aberto</th><th>Último envio</th>'+(isReadOnly()?'':'<th>Enviar</th>')+'</tr></thead><tbody>'+
+        G.v.map(function(x){ var c=envContato(x.nome);
+          return '<tr><td><b>'+escAttr(x.nome)+'</b>'+(c&&c.funcao?'<div class="note">'+escAttr(c.funcao)+'</div>':'')+'</td><td>'+
+            (x.at?'<span class="pill crit">'+x.at+(x.at===1?' atrasada':' atrasadas')+'</span> ':'')+(x.l.length-x.at?'<span class="pill warn">'+(x.l.length-x.at)+' a vencer</span> ':'')+
+            (x.conf?'<span class="pill envinfo">'+x.conf+' a confirmar</span>':'')+'</td><td class="note">'+(x.ult?envHora(x.ult):'nunca')+'</td>'+
+            (isReadOnly()?'':'<td>'+envBotoes('data-envtodas="'+escAttr(x.k)+'"',x.nome)+'</td>')+'</tr>'; }).join('')+'</tbody></table></div>'
+        :'<div class="note">Nenhuma restrição ou ação em aberto com responsável.</div>')+
+      (G.sem?'<div class="note" style="margin-top:8px">'+G.sem+(G.sem===1?' item em aberto está':' itens em aberto estão')+' sem responsável e não '+(G.sem===1?'entra':'entram')+' aqui.</div>':'')+'</div>';
+  }
+
+  /* ---- aba Contatos ---- */
+  var ENV_ROWS=[];
+  function envContatosHTML(){
+    var tem={}, r=MP_CT.slice().sort(function(a,b){ return a.nome.localeCompare(b.nome,'pt-BR'); }).map(function(c){ tem[mpNorm(c.nome)]=1; return Object.assign({},c); });
+    var falta=[]; mpTodos().forEach(function(x){ var n=mpNorm(x.responsavel); if(n&&mpAberta(x)&&!tem[n]){ tem[n]=1; falta.push({nome:x.responsavel.trim(),novo:true}); } });
+    falta.sort(function(a,b){ return a.nome.localeCompare(b.nome,'pt-BR'); });
+    ENV_ROWS=r.concat(falta);
+    if(envContatosHTML.mais){ ENV_ROWS.unshift({nome:''}); envContatosHTML.mais=false; }
+    var cel=function(i,k,v,ph,tp){ return '<td><input class="einp" style="width:100%;min-width:140px" data-ctr="'+i+'" data-ctk="'+k+'" type="'+(tp||'text')+'" placeholder="'+ph+'" aria-label="'+ph+'" value="'+escAttr(v||'')+'"></td>'; };
+    return '<div class="card"><div style="display:flex;gap:10px;align-items:flex-start;flex-wrap:wrap;margin-bottom:10px"><div style="flex:1 1 320px"><h3>Contatos da obra</h3>'+
+      '<div class="note">Visíveis só para quem edita esta obra. O nome precisa ser igual ao do campo Responsável. Cada campo é gravado ao sair dele.</div></div>'+
+      '<button class="btn primary" id="envCtNovo">+ Contato</button></div>'+
+      (ENV_ROWS.length?'<div class="tbl-wrap"><table class="edtbl" style="font-size:12.5px"><thead><tr><th>Nome</th><th>Função ou setor</th><th>WhatsApp</th><th>E-mail (também usado no Teams)</th><th></th></tr></thead><tbody>'+
+        ENV_ROWS.map(function(c,i){ return '<tr>'+(c.novo?'<td><b>'+escAttr(c.nome)+'</b><div class="note">tem item em aberto, falta o contato</div></td>':cel(i,'nome',c.nome,'Nome'))+
+          cel(i,'funcao',c.funcao,'Função')+cel(i,'whatsapp',envFoneTxt(c.whatsapp),'(00) 90000-0000','tel')+cel(i,'email',c.email,'nome@empresa.com.br','email')+
+          '<td class="r">'+(c.id?'<button class="btn" data-ctdel="'+i+'" style="padding:3px 9px" title="Excluir contato" aria-label="Excluir contato">✕</button>':'')+'</td></tr>'; }).join('')+'</tbody></table></div>'
+        :'<div class="note">Nenhum contato ainda.</div>')+'</div>';
+  }
+  function envCampo(inp){
+    var c=ENV_ROWS[+inp.getAttribute('data-ctr')], k=inp.getAttribute('data-ctk'), v=inp.value.trim(), ruim='';
+    if(!c)return Promise.resolve();
+    if(k==='whatsapp'){ v=envFone(v); if(v===null)ruim='Confira o WhatsApp: use DDD e número.'; }
+    if(k==='email'&&v&&!envEmailOk(v))ruim='Confira o e-mail.';
+    if(k==='nome'){ if(!v&&c.id)ruim='O nome não pode ficar vazio.';
+      else { var o=envContato(v); if(o&&o.id!==c.id)ruim='Já existe um contato com esse nome.'; } }
+    inp.style.borderColor=ruim?'var(--crit)':''; inp.title=ruim; if(ruim){ toast(ruim); return Promise.resolve(); }
+    c[k]=v||null; if(k==='whatsapp')inp.value=envFoneTxt(v);
+    if(!c.nome)return Promise.resolve();
+    /* Uma gravação por vez em cada linha: a primeira cria, e as seguintes já atualizam a mesma. */
+    c._p=(c._p||Promise.resolve()).then(async function(){
+      try{ var s=await envContatoSalvar(c); c.id=s.id; toast('Contato salvo.'); }
+      catch(e){ inp.style.borderColor='var(--crit)'; alert('Falha ao salvar o contato: '+((e&&e.message)||e)); }
+    });
+    return c._p;
+  }
+
+  /* ---- ligações da tela ---- */
+  function envWire(root){
+    root.querySelectorAll('[data-envum]').forEach(function(b){ b.addEventListener('click',function(){ var r=mpAcharId(b.getAttribute('data-envum')); if(r)envDialogo([r],b.getAttribute('data-envc')); }); });
+    root.querySelectorAll('[data-envtodas]').forEach(function(b){ b.addEventListener('click',function(){
+      var k=b.getAttribute('data-envtodas'), g=envCobrarGrupos().v.filter(function(x){ return x.k===k; })[0]; if(g)envDialogo(g.l,b.getAttribute('data-envc')); }); });
+    root.querySelectorAll('[data-envconf]').forEach(function(b){ b.addEventListener('click',function(){ envConfDialogo(b.getAttribute('data-envconf')); }); });
+    root.querySelectorAll('[data-envver]').forEach(function(b){ b.addEventListener('click',function(){
+      var so=MP_TAB==='acomp'&&MP_F.env.length===1&&MP_F.env[0]==='confirmar'; MP_F=mpFVazio(); if(!so)MP_F.env=['confirmar']; MP_TAB='acomp'; renderMedio(); }); });
+    root.querySelectorAll('[data-envatu]').forEach(function(b){ b.addEventListener('click',async function(){ b.disabled=true; await envCarregar(); renderMedio(); toast('Respostas atualizadas.'); }); });
+    root.querySelectorAll('[data-ctr]').forEach(function(i){ i.addEventListener('change',function(){ envCampo(i); }); });
+    root.querySelectorAll('[data-ctdel]').forEach(function(b){ b.addEventListener('click',async function(){
+      var c=ENV_ROWS[+b.getAttribute('data-ctdel')]; if(!c||!confirm('Excluir o contato '+c.nome+'? As restrições dele continuam como estão.'))return;
+      var r=await SB.from('contatos').delete().eq('id',c.id); if(r.error){ alert('Falha ao excluir: '+r.error.message); return; }
+      MP_CT=MP_CT.filter(function(x){ return x.id!==c.id; }); renderMedio(); }); });
+    var n=document.getElementById('envCtNovo'); if(n)n.addEventListener('click',function(){ envContatosHTML.mais=true; renderMedio(); var i=root.querySelector('[data-ctk="nome"]'); if(i)i.focus(); });
+  }
+  /** Voltou para a janela (depois de mandar a mensagem, por exemplo): busca resposta nova, sem
+   *  redesenhar por cima de quem está digitando ou com uma janela aberta. */
+  async function envAoVoltar(){
+    if(!ENV_LIB||document.hidden||current!=='lp-medio'||!MP_LIDO||MP_CARREGANDO||!selectedObra||OFFLINE_MODE||Date.now()-ENV_EM<20000)return;
+    var livre=function(){ var a=document.activeElement; return !MP_FORM&&!MP_EDIT&&!MP_DET&&!document.querySelector('.segmenu-backdrop,details.mpMulti[open]')&&!(a&&/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)); };
+    if(!livre())return;
+    var antes=JSON.stringify([MP_RSP,MP_ENV,MP_AC.length]); await envCarregar();
+    if(current==='lp-medio'&&livre()&&JSON.stringify([MP_RSP,MP_ENV,MP_AC.length])!==antes)renderMedio();
+  }
+  window.addEventListener('focus',envAoVoltar); document.addEventListener('visibilitychange',envAoVoltar);
 
   /* ================= Programação Semanal =================
    * O que o Tempo-Caminho e a Linha de Balanço dizem da semana entra aqui como SUGESTÃO: o
@@ -21433,7 +21845,7 @@
         });
       });
     }
-    if(view==='lp-medio'){ renderMedio(); if(!MP_LIDO&&!MP_CARREGANDO)mpCarregar(); }
+    if(view==='lp-medio'){ renderMedio(); if(!MP_LIDO&&!MP_CARREGANDO)mpCarregar(); else if(MP_LIDO&&!ENV_EM)envCarregar().then(function(){ if(current==='lp-medio')renderMedio(); }); }
     if(view==='lp-semana'){ wireProg(); if(!PROG_LIDO&&!PROG_CARREGANDO)progCarregar(); }
     if(view==='lp-check'){ chkWire(); }
     if(view==='ac-prod'){renderProd();}
