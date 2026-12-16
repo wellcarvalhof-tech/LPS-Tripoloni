@@ -582,6 +582,11 @@
   .iconbtn{width:26px;height:26px;border:1px solid var(--line);border-radius:6px;background:var(--surface);color:var(--ink-2);cursor:pointer;display:inline-grid;place-items:center;font-size:12px;line-height:1}
   .iconbtn:disabled{opacity:.35;cursor:not-allowed}
   .iconbtn:hover{border-color:var(--accent);color:var(--ink)}
+  tr.prog-antes>td{box-shadow:inset 0 3px 0 var(--accent)}
+  tr.prog-depois>td{box-shadow:inset 0 -3px 0 var(--accent)}
+  tr.prog-movida>td{background:color-mix(in srgb,var(--accent) 16%,transparent)}
+  .prog-ord{display:grid;grid-template-columns:auto auto;gap:3px;width:max-content}
+  .prog-ord [data-pgrip]{grid-row:span 2;width:20px;height:100%;cursor:grab;touch-action:none;font-size:15px}
   .predwrap{display:flex;flex-wrap:wrap;gap:4px;max-width:280px}
   .predchip{cursor:pointer;border:1px solid var(--line);border-radius:6px;padding:2px 7px;font-size:11px;background:var(--surface);white-space:nowrap}
   .predchip.on{background:var(--accent);color:#1a1200;border-color:var(--accent);font-weight:600}
@@ -2881,7 +2886,7 @@
       p('No gráfico, a linha vertical é o <b>cursor</b>: arraste-a para ler outro período, ou use as setas ←/→ com o gráfico em foco. Os cartões, as barras e o IDP acompanham.'))+
     ajSecao('lps','Last Planner: médio prazo, semana e PPC',
       ul(['<b>Médio Prazo</b>: as restrições que precisam cair antes de o serviço poder ser programado.',
-          '<b>Programação Semanal</b>: crie a semana, use <b>↓ Puxar sugestões</b> para trazer o previsto do cronograma e ajuste. Preencha <b>início e fim</b> de cada linha para dizer em que dias ela acontece, e o <b>responsável</b> e a <b>observação</b> — os dois saem na lista exportada.',
+          '<b>Programação Semanal</b>: crie a semana, use <b>↓ Puxar sugestões</b> para trazer o previsto do cronograma e ajuste. Preencha <b>início e fim</b> de cada linha para dizer em que dias ela acontece, e o <b>responsável</b> e a <b>observação</b> — os dois saem na lista exportada. A sequência é sua: mova linhas e grupos com ↑ ↓, ou arraste a linha pela alça ⋮.',
           '<b>↓ Exportar semana</b> gera o arquivo para os encarregados, em duas abas: a lista (com espaço para assinar) e o quadro da semana, com a quantidade <i>do dia</i> — o previsto da semana dividido pelos dias em que a linha acontece.',
           '<b>PPC</b>: o percentual de compromissos cumpridos. Marcar uma linha como não concluída pede a causa, e é dela que sai o Pareto.']))+
     ajSecao('hist','Histograma de recursos',
@@ -14999,7 +15004,7 @@
      * esconde os campos, em vez de a programação inteira parar de abrir. */
     var le=function(){
       return SB.from('compromissos').select(PROG_COLS+(SEM_COL_PROGDATAS?'':',data_inicio,data_fim')+(SEM_COL_PROGOBS?'':',observacao'))
-        .eq('plano_id',planoId).order('ordem',{ascending:true});
+        .eq('plano_id',planoId).order('ordem',{ascending:true}).order('id',{ascending:true});
     };
     var r=await le();
     while(r.error&&progColunaFalta(r.error))r=await le();
@@ -15104,6 +15109,146 @@
     });
     return sug;
   }
+  /* ---- Sequência das linhas ----
+   * A ordem é da pessoa e fica na coluna `ordem`. O grupo aparece na posição da sua primeira
+   * linha, então mover um grupo é mover as linhas dele, e não existe uma segunda ordem para
+   * guardar. A tela e a planilha exportada leem daqui, para saírem na mesma sequência. */
+  function progGrupoDe(it){ return (it.grupo||'').trim()||'(sem grupo)'; }
+  function progGrupos(){
+    var l=[], por={};
+    PROG_ITENS.forEach(function(it){
+      var g=progGrupoDe(it);
+      if(!por[g]){ por[g]={g:g,itens:[]}; l.push(por[g]); }
+      por[g].itens.push(it);
+    });
+    return l;
+  }
+  function progSequencia(gs){ return [].concat.apply([],(gs||progGrupos()).map(function(x){ return x.itens; })); }
+  function progProxOrdem(){ return PROG_ITENS.reduce(function(m,it){ return Math.max(m,(+it.ordem||0)+1); },0); }
+  async function sbProgReordenar(lista){
+    var rs=await Promise.all(lista.map(function(x){
+      return SB.from('compromissos').update(x.campos).eq('id',x.id).select('id');
+    }));
+    rs.forEach(function(r){
+      if(r.error)throw r.error;
+      if(!r.data||!r.data.length)throw new Error('O banco não gravou a posição de uma das linhas. Ela pode ter sido excluída por outra pessoa, ou falta permissão de escrita nesta obra.');
+    });
+  }
+  var PROG_FILA=Promise.resolve();   // grava um movimento de cada vez, na ordem em que foram feitos
+  /** Assume a nova sequência na tela e grava só o que mudou de posição. `grupoNovo` é a linha
+   *  que trocou de grupo ao ser arrastada. */
+  function progAplicaSequencia(seq,grupoNovo){
+    if(isReadOnly())return;
+    var muda=[], plano=PROG_PLANO;
+    seq.forEach(function(it,i){
+      var c={};
+      if(it.ordem!==i){ it.ordem=i; c.ordem=i; }
+      if(it===grupoNovo)c.grupo=it.grupo||null;
+      if(Object.keys(c).length)muda.push({id:it.id,campos:c});
+    });
+    PROG_ITENS=seq;
+    go('lp-semana');
+    if(!muda.length)return;
+    PROG_FILA=PROG_FILA.then(function(){ return sbProgReordenar(muda); }).catch(async function(e){
+      alert('Falha ao gravar a nova posição: '+((e&&e.message)||e)+' A semana vai ser recarregada.');
+      if(PROG_PLANO&&plano&&PROG_PLANO.id===plano.id)await progCarregar(plano.id);
+    });
+  }
+  /** Troca com a vizinha, dentro do grupo. */
+  function progMoveLinha(id,dir){
+    var gs=progGrupos();
+    for(var k=0;k<gs.length;k++){
+      var l=gs[k].itens, i=-1;
+      l.forEach(function(it,j){ if(it.id===id)i=j; });
+      if(i<0)continue;
+      if(i+dir<0||i+dir>=l.length)return;
+      var t=l[i]; l[i]=l[i+dir]; l[i+dir]=t;
+      progAplicaSequencia(progSequencia(gs));
+      return;
+    }
+  }
+  function progMoveGrupo(g,dir){
+    var gs=progGrupos(), i=-1;
+    gs.forEach(function(x,j){ if(x.g===g)i=j; });
+    if(i<0||i+dir<0||i+dir>=gs.length)return;
+    var t=gs[i]; gs[i]=gs[i+dir]; gs[i+dir]=t;
+    progAplicaSequencia(progSequencia(gs));
+  }
+  /** Solta a linha antes/depois de outra, ou no começo de um grupo (solta no título dele).
+   *  Soltar em outro grupo passa a linha para ele: a posição pedida só existe lá. */
+  function progSoltaLinha(id,alvo){
+    var it=PROG_ITENS.filter(function(x){ return x.id===id; })[0]; if(!it||!alvo||alvo.id===id)return;
+    var gs=progGrupos(), de=progGrupoDe(it), destino=null;
+    gs.forEach(function(x){
+      if(alvo.grupo!=null?x.g===alvo.grupo:x.itens.some(function(y){ return y.id===alvo.id; }))destino=x;
+    });
+    if(!destino)return;
+    gs.forEach(function(x){ x.itens=x.itens.filter(function(y){ return y!==it; }); });
+    var p=0;
+    if(alvo.grupo==null)destino.itens.forEach(function(y,j){ if(y.id===alvo.id)p=j+(alvo.depois?1:0); });
+    destino.itens.splice(p,0,it);
+    var trocou=destino.g!==de;
+    if(trocou)it.grupo=destino.g==='(sem grupo)'?null:destino.g;
+    progAplicaSequencia(progSequencia(gs),trocou?it:null);
+    if(trocou)toast('Linha movida para '+(it.grupo?('o grupo '+it.grupo):'as linhas sem grupo')+'.');
+  }
+  /** Depois de redesenhar: a linha movida fica sob o ponteiro (dá para clicar ↑ várias vezes sem
+   *  correr atrás dela), com o foco no mesmo botão. */
+  function progSegue(sel,topo){
+    requestAnimationFrame(function(){
+      var b=document.querySelector(sel); if(!b)return;
+      var d=b.getBoundingClientRect().top-topo, y=window.scrollY;
+      if(Math.abs(d)>1){
+        window.scrollBy(0,d);
+        if(window.scrollY===y){ var c=document.getElementById('content'); if(c)c.scrollTop+=d; }
+      }
+      try{ b.focus({preventScroll:true}); }catch(e){}
+      progDestaca(b.closest('tr'));
+    });
+  }
+  function progDestaca(tr){
+    if(!tr)return;
+    tr.classList.add('prog-movida'); setTimeout(function(){ tr.classList.remove('prog-movida'); },900);
+  }
+  /** Arraste pela alça, por pointer events — o mesmo mecanismo da matriz (o arraste nativo do
+   *  navegador não inicia em alguns touchpads). Perto da borda da janela a página rola. */
+  function progWireArraste(grip){
+    var id=grip.getAttribute('data-pgrip'), tr=grip.closest('tr'), D=null;
+    var limpa=function(){ document.querySelectorAll('.prog-antes,.prog-depois').forEach(function(x){ x.classList.remove('prog-antes','prog-depois'); }); };
+    var mira=function(){
+      limpa(); D.alvo=null;
+      var el=document.elementFromPoint(D.x,D.y), r=el&&el.closest('tr[data-plin],tr[data-pgrp]');
+      if(!r||r===tr)return;
+      if(r.hasAttribute('data-pgrp')){ D.alvo={grupo:r.getAttribute('data-pgrp')}; r.classList.add('prog-depois'); return; }
+      var q=r.getBoundingClientRect(), depois=D.y>q.top+q.height/2;
+      D.alvo={id:r.getAttribute('data-plin'),depois:depois}; r.classList.add(depois?'prog-depois':'prog-antes');
+    };
+    var passo=function(){
+      if(!D)return;
+      var v=D.y<90?-12:(D.y>window.innerHeight-60?12:0);
+      if(v){ var y=window.scrollY; window.scrollBy(0,v); if(window.scrollY===y){ var c=document.getElementById('content'); if(c)c.scrollTop+=v; } }
+      mira(); D.raf=requestAnimationFrame(passo);
+    };
+    var fim=function(vale){
+      if(!D)return; var d=D; D=null;
+      cancelAnimationFrame(d.raf); limpa(); tr.style.opacity=''; grip.style.cursor='';
+      if(!vale||!d.alvo)return;
+      progSoltaLinha(id,d.alvo);
+      var g=document.querySelector('[data-pgrip="'+id+'"]'); progDestaca(g&&g.closest('tr'));
+    };
+    grip.addEventListener('pointerdown',function(e){
+      if(e.button)return;
+      e.preventDefault();
+      // o campo em edição só grava ao perder o foco, e o preventDefault impediria isso
+      if(document.activeElement&&document.activeElement.blur)document.activeElement.blur();
+      try{ grip.setPointerCapture(e.pointerId); }catch(err){}
+      D={x:e.clientX,y:e.clientY,alvo:null}; tr.style.opacity='.45'; grip.style.cursor='grabbing';
+      D.raf=requestAnimationFrame(passo);
+    });
+    grip.addEventListener('pointermove',function(e){ if(D){ D.x=e.clientX; D.y=e.clientY; } });
+    grip.addEventListener('pointerup',function(e){ if(D){ D.x=e.clientX; D.y=e.clientY; mira(); } fim(true); });
+    grip.addEventListener('pointercancel',function(){ fim(false); });
+  }
   /** Nomes já usados nesta semana e nas restrições da obra — sugestão para o campo Responsável. */
   function progResponsaveis(){
     var m={}; PROG_ITENS.concat(MP||[]).forEach(function(r){ var n=(r.responsavel||'').trim(); if(n)m[n]=1; });
@@ -15146,20 +15291,17 @@
     else {
       // Agrupa pelas chaves do campo "Grupo" (o que estiver vazio cai em "Sem grupo"), cada
       // grupo com a sua chave de abrir/fechar — e a semana inteira também recolhe.
-      var grupos=[], porGrupo={};
-      PROG_ITENS.forEach(function(it){
-        var g=(it.grupo||'').trim()||'(sem grupo)';
-        if(!porGrupo[g]){ porGrupo[g]=[]; grupos.push(g); }
-        porGrupo[g].push(it);
-      });
-      grupos.sort(function(a,b){ if(a==='(sem grupo)')return 1; if(b==='(sem grupo)')return -1; return a.localeCompare(b); });
-      var linhaDoItem=function(it){
+      var grupos=progGrupos();
+      var linhaDoItem=function(it,i,lista){
         var svcOpts='<option value="">— livre —</option>'+svcsOp().map(function(s){ return '<option value="'+escAttr(s.id||'')+'"'+(s.id===it.servico_id?' selected':'')+'>'+escAttr(s.n)+'</option>'; }).join('');
         var mostraCausa=(it.status==='nao_concluido'||it.status==='parcial');
         var causaSel='<select class="esel" data-pitem="'+it.id+'" data-pcampo="causa_id" style="width:160px"'+(mostraCausa?'':' disabled')+'><option value="">— causa —</option>'+
           PROG_CAUSAS.map(function(cz){ return '<option value="'+cz.id+'"'+(cz.id===it.causa_id?' selected':'')+'>'+escAttr(cz.nome)+'</option>'; }).join('')+'</select>';
         var tag=it.origem==='tc'?'<span class="pill" title="Sugerido pelo Tempo-Caminho">TC</span>':(it.origem==='lb'?'<span class="pill" title="Sugerido pela Linha de Balanço">LB</span>':'');
-        return '<tr>'+
+        return '<tr data-plin="'+it.id+'">'+
+          '<td><div class="prog-ord"><button class="iconbtn" data-pgrip="'+it.id+'" title="Arraste para a posição desejada. Soltar em outro grupo passa a linha para ele.">⋮</button>'+
+            '<button class="iconbtn" data-psobe="'+it.id+'" title="Mover para cima"'+(i===0?' disabled':'')+'>↑</button>'+
+            '<button class="iconbtn" data-pdesce="'+it.id+'" title="Mover para baixo"'+(i===lista.length-1?' disabled':'')+'>↓</button></div></td>'+
           '<td style="min-width:200px">'+tag+' <select class="esel" data-pitem="'+it.id+'" data-pcampo="servico_id" style="width:170px">'+svcOpts+'</select>'+
             '<div style="margin-top:3px"><input class="einp" data-pitem="'+it.id+'" data-pcampo="etapa" value="'+escAttr(it.etapa||'')+'" placeholder="etapa (livre)" style="width:170px"></div></td>'+
           '<td><input class="einp" data-pitem="'+it.id+'" data-pcampo="grupo" value="'+escAttr(it.grupo||'')+'" placeholder="grupo" style="width:120px"></td>'+
@@ -15178,11 +15320,13 @@
       };
       var linhas='';
       if(PROG_SEM_ABERTA){
-        grupos.forEach(function(g){
-          var itens=porGrupo[g], aberto=!PROG_GRUPO_FECHADO[g];
+        grupos.forEach(function(gr,gi){
+          var g=gr.g, itens=gr.itens, aberto=!PROG_GRUPO_FECHADO[g];
           var prev=0, real=0, ok=0;
           itens.forEach(function(it){ prev+=(+it.quantidade_prevista||0); real+=(+it.quantidade_realizada||0); if(it.status==='concluido')ok++; });
-          linhas+='<tr style="background:var(--elev)"><td colspan="'+(SEM_COL_PROGDATAS?7:9)+'" style="font-weight:700">'+
+          linhas+='<tr data-pgrp="'+escAttr(g)+'" style="background:var(--elev)"><td colspan="'+(SEM_COL_PROGDATAS?8:10)+'" style="font-weight:700">'+
+            '<button class="iconbtn" data-pgsobe="'+escAttr(g)+'" title="Mover o grupo para cima" style="margin-right:3px"'+(gi===0?' disabled':'')+'>↑</button>'+
+            '<button class="iconbtn" data-pgdesce="'+escAttr(g)+'" title="Mover o grupo para baixo" style="margin-right:10px"'+(gi===grupos.length-1?' disabled':'')+'>↓</button>'+
             '<button class="iconbtn" data-pgrupo="'+escAttr(g)+'" style="margin-right:6px">'+(aberto?'▾':'▸')+'</button>'+escAttr(g)+
             ' <span class="note">'+itens.length+' linha(s)'+(prev>0?(' · previsto '+fmtBR(prev)):'')+'</span></td>'+
             '<td class="note">'+ok+'/'+itens.length+' concluído(s)</td>'+
@@ -15191,12 +15335,13 @@
         });
       }
       corpo='<div class="tbl-wrap"><table class="edtbl" style="font-size:12.5px"><thead>'+
-        '<tr><th colspan="'+(SEM_COL_PROGDATAS?7:9)+'" style="text-align:center;background:var(--elev)">Previsto</th><th colspan="'+(SEM_COL_PROGOBS?3:4)+'" style="text-align:center;background:var(--elev)">Acompanhamento</th><th></th></tr>'+
-        '<tr><th>Serviço / etapa</th><th>Grupo</th><th>Lote início</th><th>Lote fim</th><th>Detalhamento</th><th>Responsável</th>'+
+        '<tr><th colspan="'+(SEM_COL_PROGDATAS?8:10)+'" style="text-align:center;background:var(--elev)">Previsto</th><th colspan="'+(SEM_COL_PROGOBS?3:4)+'" style="text-align:center;background:var(--elev)">Acompanhamento</th><th></th></tr>'+
+        '<tr><th>Ordem</th><th>Serviço / etapa</th><th>Grupo</th><th>Lote início</th><th>Lote fim</th><th>Detalhamento</th><th>Responsável</th>'+
         (SEM_COL_PROGDATAS?'':'<th>Início</th><th>Fim</th>')+'<th class="r">Qtd prevista</th>'+
         '<th>Status</th><th class="r">Qtd realizada</th><th>Causa (se não cumpriu)</th>'+(SEM_COL_PROGOBS?'':'<th>Observação</th>')+'<th></th></tr></thead><tbody>'+linhas+'</tbody></table></div>'+
         '<datalist id="progResps">'+progResponsaveis().map(function(x){ return '<option value="'+escAttr(x)+'">'; }).join('')+'</datalist>'+
-        '<div class="note" style="margin-top:8px">As sugestões (TC/LB) viram linhas comuns da programação — mudar aqui não altera o Tempo-Caminho nem a Linha de Balanço.</div>';
+        '<div class="note" style="margin-top:8px">A sequência das linhas e dos grupos é sua: use ↑ ↓ ou arraste pela alça ⋮. A planilha exportada sai na mesma ordem.</div>'+
+        '<div class="note" style="margin-top:4px">As sugestões (TC/LB) viram linhas comuns da programação — mudar aqui não altera o Tempo-Caminho nem a Linha de Balanço.</div>';
     }
     return head('Programação Semanal','O previsto do cronograma vira sugestão; a programação é sua.',acoes)+
       '<div class="card">'+
@@ -15281,7 +15426,7 @@
       c.alignment={horizontal:'center',vertical:'middle'};
       c.fill=cabFill;
     });
-    PROG_ITENS.forEach(function(it){
+    progSequencia().forEach(function(it){
       var r=wsL.addRow([progNomeServico(it),it.grupo||'',progNomeLote(it),it.detalhamento||'',
         it.quantidade_prevista==null?null:+it.quantidade_prevista,progUnidade(it),
         it.data_inicio?dm(it.data_inicio):'semana toda',it.data_fim?dm(it.data_fim):'',
@@ -15314,7 +15459,7 @@
     /* Uma linha por serviço: é assim que o encarregado lê — "o que a minha frente faz esta
      * semana". O lote e a quantidade vão dentro da célula do dia. */
     var porServico=[], vistos={};
-    PROG_ITENS.forEach(function(it){
+    progSequencia().forEach(function(it){
       var k=(it.servico_id||'')+'::'+(it.etapa||'');
       if(vistos[k]==null){ vistos[k]=porServico.length; porServico.push({nome:progNomeServico(it),itens:[]}); }
       porServico[vistos[k]].itens.push(it);
@@ -15448,7 +15593,7 @@
     if(!novos.length){ alert('As sugestões desta semana já estão na programação.'); return; }
     if(!confirm('Trazer '+novos.length+' linha(s) sugerida(s) pelo cronograma? Elas viram linhas normais da programação — dá pra editar ou apagar depois.'))return;
     try{
-      var base=PROG_ITENS.length;
+      var base=progProxOrdem();
       for(var i=0;i<novos.length;i++){
         await sbProgSalvarItem(Object.assign({id:newUuid(),obra_id:selectedObra.id,plano_id:PROG_PLANO.id,status:'planejado',ordem:base+i},novos[i]));
       }
@@ -15459,7 +15604,7 @@
     if(!PROG_PLANO)return;
     try{
       await sbProgSalvarItem({id:newUuid(),obra_id:selectedObra.id,plano_id:PROG_PLANO.id,origem:'manual',
-        status:'planejado',ordem:PROG_ITENS.length,etapa:'',grupo:'',detalhamento:''});
+        status:'planejado',ordem:progProxOrdem(),etapa:'',grupo:'',detalhamento:''});
       await progCarregar(PROG_PLANO.id);
     }catch(e){ alert('Falha ao incluir: '+((e&&e.message)||e)); }
   }
@@ -15480,6 +15625,16 @@
         go('lp-semana');
       });
     });
+    [['psobe',progMoveLinha,-1],['pdesce',progMoveLinha,1],['pgsobe',progMoveGrupo,-1],['pgdesce',progMoveGrupo,1]].forEach(function(x){
+      document.querySelectorAll('[data-'+x[0]+']').forEach(function(b){
+        b.addEventListener('click',function(){
+          var k=b.getAttribute('data-'+x[0]), topo=b.getBoundingClientRect().top;
+          x[1](k,x[2]);
+          progSegue('[data-'+x[0]+'="'+k.replace(/["\\]/g,'\\$&')+'"]',topo);
+        });
+      });
+    });
+    document.querySelectorAll('[data-pgrip]').forEach(progWireArraste);
     document.querySelectorAll('[data-pitem]').forEach(function(el){
       el.addEventListener('change',async function(){
         var id=el.getAttribute('data-pitem'), campo=el.getAttribute('data-pcampo');
@@ -15497,7 +15652,7 @@
           await sbProgSalvarItem({id:it.id,obra_id:selectedObra.id,plano_id:PROG_PLANO.id,servico_id:it.servico_id||null,etapa:it.etapa||null,
             grupo:it.grupo||null,lote_id:it.lote_id||null,lote_fim_id:it.lote_fim_id||null,detalhamento:it.detalhamento||null,
             quantidade_prevista:it.quantidade_prevista,quantidade_realizada:it.quantidade_realizada,status:it.status||'planejado',
-            causa_id:it.causa_id||null,origem:it.origem||'manual',ordem:it.ordem||0,descricao:progNomeItem(it),
+            causa_id:it.causa_id||null,origem:it.origem||'manual',descricao:progNomeItem(it),
             data_inicio:it.data_inicio||null,data_fim:it.data_fim||null,
             responsavel:it.responsavel||null,observacao:it.observacao||null});
           if(campo==='status')go('lp-semana');
