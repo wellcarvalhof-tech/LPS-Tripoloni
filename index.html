@@ -1529,7 +1529,7 @@
    * da obra. Recarregar a obra zera. */
   var SERV_OBRA_VIVO=null, OBRA_MACRO_VIVO=null, QTY_OBRA_VIVO=null;
   function aplicarCadastro(d){
-    SERV_OBRA_VIVO=null; EAP_MACRO_SNAP=null; OBRA_MACRO_VIVO=null; QTY_OBRA_VIVO=null;
+    INI_OBRA_VIVO=''; SERV_OBRA_VIVO=null; EAP_MACRO_SNAP=null; OBRA_MACRO_VIVO=null; QTY_OBRA_VIVO=null;
     var obra=d.obra, svc=d.svc||[], lot=d.lot||[], q=d.q||[], rec=d.rec||[], apr=d.apr||[], cen=d.cen||[], prod=d.prod||[], apo=d.apo||[];
     SERV=svc.map(function(r,i){return {id:r.id,n:r.nome,u:r.unidade||'un',c:PALVARS[i%6],hex:r.cor||'#64748b',eq:r.teams||1,p:String(r.produtividade||0),lag:r.lag_semanas||0,cfg:r.config||{},codigo:r.codigo||'',eap:r.eap||'',grupo:r.grupo||''};});
     LOTS=lot.map(function(r){return r.nome;});
@@ -3653,7 +3653,7 @@
     };
     var porRec=RECURSOS.map(function(r){
       var prev=h.byResource[r.id]||[], real=[];
-      for(var i=0;i<tw;i++)real.push(+REALIZADO_REC[r.id+'::'+isoDe[i+1]]||0);
+      for(var i=0;i<tw;i++)real.push(realRec(r.id,isoDe[i+1]));
       return {r:r,g:grupo(r),
               picoPrev:pers.map(function(p){ return histPico(prev,p); }),
               picoReal:pers.map(function(p){ return histPico(real,p); })};
@@ -10069,7 +10069,7 @@
     var last=0;
     for(var w=1;w<=tw;w++){
       var d=calWeekDate(w).toISOString().slice(0,10);
-      for(var i=0;i<RECURSOS.length;i++){ if((+REALIZADO_REC[RECURSOS[i].id+'::'+d]||0)>0){ last=w; break; } }
+      for(var i=0;i<RECURSOS.length;i++){ if(realRec(RECURSOS[i].id,d)>0){ last=w; break; } }
     }
     return last;
   }
@@ -10255,8 +10255,12 @@
      * digitado no mês deveria cair. Quem lança, lança na semana. */
     var semTodas=[]; for(var ws=1;ws<=tw;ws++)semTodas.push(ws);
     var pers=histPeriodos(semTodas), nP=pers.length, mes=histPeriodoMes();
+    /* Na semana a célula é o que está gravado, inclusive antes do início do previsto — dá para
+     * corrigir —, só que sem a cor da comparação, porque não conta. No mês, só o que conta. */
+    var le=mes?realRec:realRecBruto, iniH=iniHist();
+    var fora=pers.map(function(pe){ return !!iniH&&calWeekDate(pe.semanas[pe.semanas.length-1]).toISOString().slice(0,10)<iniH; });
     var w, th='<th style="min-width:150px">Recurso</th>';
-    pers.forEach(function(pe){ th+='<th class="r" colspan="4">'+escAttr(pe.lab)+'</th>'; });
+    pers.forEach(function(pe,i){ th+='<th class="r" colspan="4"'+(fora[i]?' style="opacity:.55" title="Antes da primeira semana com previsto: não entra nas contas"':'')+'>'+escAttr(pe.lab)+(fora[i]?' · não conta':'')+'</th>'; });
     var th2='<th></th>';
     for(w=0;w<nP;w++)th2+='<th class="r" style="font-size:9px;font-weight:600" title="Previsto">P</th>'+
       '<th class="r" style="font-size:9px;font-weight:600" title="Realizado com recurso próprio">Próp</th>'+
@@ -10277,7 +10281,7 @@
         var serieP=hist.byResource[r.id]||[], serieTP=(hist.byResourceTerc||{})[r.id]||[];
         var sR=[],sT=[],sPr=[];
         for(var z=1;z<=tw;z++){ var dz=calWeekDate(z).toISOString().slice(0,10);
-          sR[z-1]=realRec(r.id,dz,'todos'); sT[z-1]=realRec(r.id,dz,'terceiro'); sPr[z-1]=realRec(r.id,dz,'proprio');
+          sR[z-1]=le(r.id,dz,'todos'); sT[z-1]=le(r.id,dz,'terceiro'); sPr[z-1]=le(r.id,dz,'proprio');
           totP[z-1]+=(serieP[z-1]||0); totR[z-1]+=sR[z-1]; totT[z-1]+=sT[z-1]; totPr[z-1]+=sPr[z-1];
           catP[z-1]+=(serieP[z-1]||0); catR[z-1]+=sR[z-1]; catT[z-1]+=sT[z-1]; catPr[z-1]+=sPr[z-1]; }
         for(var ip=0;ip<nP;ip++){
@@ -10286,6 +10290,7 @@
           var p=valPer(serieP,pe), rv=valPer(sR,pe), rt=valPer(sT,pe), rp=valPer(sPr,pe), pT=valPer(serieTP,pe);
           var bg=rv>p?'var(--crit-bg)':(rv<p?'var(--warn-bg)':'var(--good-bg)');
           var fg=rv>p?'var(--crit)':(rv<p?'var(--warn)':'var(--good)');
+          if(fora[ip]){ bg='transparent'; fg='var(--muted)'; }
           var inpCel=function(campo,valor){
             if(mes)return '<td class="r mono" style="font-size:10.5px">'+(valor>0?fmtHQ(valor):'—')+'</td>';
             return '<td><input class="einp" type="number" min="0" data-realres="'+r.id+'" data-realdate="'+d+'" data-realcampo="'+campo+'" value="'+(valor||0)+'" style="width:42px;background:transparent;border-color:transparent;color:var(--ink);text-align:right;padding:2px 3px;font-size:10.5px"></td>';
@@ -10303,6 +10308,7 @@
         var pC=valPer(catP,pers[wc2]), rC=valPer(catR,pers[wc2]), tC=valPer(catT,pers[wc2]), prC=valPer(catPr,pers[wc2]);
         var bgC=rC>pC?'var(--crit-bg)':(rC<pC?'var(--warn-bg)':'var(--good-bg)');
         var fgC=rC>pC?'var(--crit)':(rC<pC?'var(--warn)':'var(--good)');
+        if(fora[wc2]){ bgC='transparent'; fgC='var(--muted)'; }
         catCells+='<td class="r mono" style="font-weight:700">'+(pC>0?fmtHQ(pC):'—')+'</td>'+
           '<td class="r mono" style="font-weight:700">'+(prC>0?fmtHQ(prC):'—')+'</td>'+
           '<td class="r mono" style="font-weight:700">'+(tC>0?fmtHQ(tC):'—')+'</td>'+
@@ -10317,6 +10323,7 @@
         var p3=valPer(totP,pers[w3]), r3=valPer(totR,pers[w3]), t3=valPer(totT,pers[w3]), pr3=valPer(totPr,pers[w3]);
         var bg3=r3>p3?'var(--crit-bg)':(r3<p3?'var(--warn-bg)':'var(--good-bg)');
         var fg3=r3>p3?'var(--crit)':(r3<p3?'var(--warn)':'var(--good)');
+        if(fora[w3]){ bg3='transparent'; fg3='var(--muted)'; }
         totCells+='<td class="r mono" style="font-weight:700">'+(p3>0?fmtHQ(p3):'—')+'</td>'+
           '<td class="r mono" style="font-weight:700">'+(pr3>0?fmtHQ(pr3):'—')+'</td>'+
           '<td class="r mono" style="font-weight:700">'+(t3>0?fmtHQ(t3):'—')+'</td>'+
@@ -10755,7 +10762,7 @@
       '</div>';
     var grafico=sectionCard('grafico','Histograma de recursos no tempo',null,
       histFiltrosHTML,
-      RECURSOS.length?'<div class="note" style="margin-bottom:8px">Quantitativo geral por semana — previsto (cinza) × realizado apontado (cor conforme comparação). <b>Origem</b> = onde o recurso está alocado (equipe típica de serviços × Apoio Administrativo). <b>Mão de obra</b> = classificação da categoria da função no cadastro (direto/indireto/terceirizada). <b>Próprio × terceiro</b> separa o que é de terceiro (locado/subcontratado): no previsto, pela caixa <b>Terceiro</b> marcada no dimensionamento; no realizado, pelas colunas Próp/Terc do apontamento — pra ver toda a mão de obra do apoio, use Origem "Alocado no apoio" com Mão de obra "Todas". <b>Contagem</b> decide a semana em que a equipe está na obra sem frente liberada: o padrão é <b>mobilização → desmobilização</b>, em que ela permanece até o fim do serviço. <b>Recurso</b> isola uma função ou equipamento — escolhendo um, Tipo e Mão de obra deixam de valer, porque o recurso já é a escolha mais específica. A exportação pergunta de novo, e aí dá pra gerar o relatório pelo outro critério sem mexer na tela. <b>Clique numa coluna</b> para ver os serviços que a compõem.</div><div class="note" id="histJanela" style="margin-bottom:6px"></div><svg class="chart" id="histSvg" viewBox="0 0 900 290" style="max-height:56vh"></svg><div class="legend" id="histLeg" style="margin-top:8px"></div>':'<div class="note">Nenhum recurso pra exibir.</div>'
+      RECURSOS.length?(iniNotaHist()?('<div class="note" style="margin-bottom:8px">'+iniNotaHist()+'</div>'):'')+'<div class="note" style="margin-bottom:8px">Quantitativo geral por semana — previsto (cinza) × realizado apontado (cor conforme comparação). <b>Origem</b> = onde o recurso está alocado (equipe típica de serviços × Apoio Administrativo). <b>Mão de obra</b> = classificação da categoria da função no cadastro (direto/indireto/terceirizada). <b>Próprio × terceiro</b> separa o que é de terceiro (locado/subcontratado): no previsto, pela caixa <b>Terceiro</b> marcada no dimensionamento; no realizado, pelas colunas Próp/Terc do apontamento — pra ver toda a mão de obra do apoio, use Origem "Alocado no apoio" com Mão de obra "Todas". <b>Contagem</b> decide a semana em que a equipe está na obra sem frente liberada: o padrão é <b>mobilização → desmobilização</b>, em que ela permanece até o fim do serviço. <b>Recurso</b> isola uma função ou equipamento — escolhendo um, Tipo e Mão de obra deixam de valer, porque o recurso já é a escolha mais específica. A exportação pergunta de novo, e aí dá pra gerar o relatório pelo outro critério sem mexer na tela. <b>Clique numa coluna</b> para ver os serviços que a compõem.</div><div class="note" id="histJanela" style="margin-bottom:6px"></div><svg class="chart" id="histSvg" viewBox="0 0 900 290" style="max-height:56vh"></svg><div class="legend" id="histLeg" style="margin-top:8px"></div>':'<div class="note">Nenhum recurso pra exibir.</div>'
     );
 
     // Os quatro cards de cadastro (funções, equipamentos, equipe típica, apoio) ficam dentro de um
@@ -12611,7 +12618,7 @@
     var M=SERV.map(function(){ var a=[]; for(var i=0;i<=tw;i++)a.push(0); return a; });
     var idx={}; SERV.forEach(function(sv,i){ idx[sv.id]=i; });
     var lotIds=window._LOTIDS||[], semDa=mapaSemanaPorData(tw), cache={};
-    (window.PROD_LIST||[]).forEach(function(r){
+    prodConta().forEach(function(r){
       var li=lotIds.indexOf(r.loteId);
       if(li>=0&&!lotInView(li))return;
       var si=idx[r.servId]; if(si==null)return;
@@ -12886,7 +12893,9 @@
      * semana de referência do report é semana de trabalho, que pula o recesso. Casa pela data:
      * pelo número, depois do primeiro recesso o report lia os dados de outra semana. */
     var R=Math.max(1,Math.round((mondayOf(d.wRef)-calWeekDate(1))/6048e5)+1), jan=[];
-    for(var wj=Math.max(1,R-repCfg().janela+1);wj<=R;wj++)jan.push(wj);
+    /* O intervalo não recua para antes da primeira semana prevista: seriam colunas vazias. */
+    var ini=iniHist(), wI=ini?Math.round((new Date(ini+'T00:00:00')-calWeekDate(1))/6048e5)+1:1;
+    for(var wj=Math.max(1,R-repCfg().janela+1,wI<=R?wI:1);wj<=R;wj++)jan.push(wj);
     var iso=function(w){ return calWeekDate(w).toISOString().slice(0,10); };
     var G={mo:{rot:'Mão de obra',un:'pessoas',linhas:{},ord:[]},equip:{rot:'Equipamentos',un:'equipamentos',linhas:{},ord:[]}};
     var T=Math.max(h.tw||1,R), isoW=[], todas=[]; for(var wi=1;wi<=T;wi++){ isoW[wi]=iso(wi); todas.push(wi); }
@@ -12894,8 +12903,8 @@
     RECURSOS.forEach(function(r){
       var g=G[r.tipo==='equipamento'?'equip':'mo'];
       var pv=h.byResource[r.id]||[];
-      for(var wa=1;wa<=T;wa++){ g.pw[wa-1]+=+pv[wa-1]||0; if(wa<=R)g.rw[wa-1]+=+REALIZADO_REC[r.id+'::'+isoW[wa]]||0; }
-      var sem=jan.map(function(w){ return {p:+pv[w-1]||0,r:+REALIZADO_REC[r.id+'::'+isoW[w]]||0}; });
+      for(var wa=1;wa<=T;wa++){ g.pw[wa-1]+=+pv[wa-1]||0; if(wa<=R)g.rw[wa-1]+=realRec(r.id,isoW[wa]); }
+      var sem=jan.map(function(w){ return {p:+pv[w-1]||0,r:realRec(r.id,isoW[w])}; });
       if(!sem.some(function(x){ return x.p>0||x.r>0; }))return;
       var nome=pxNomeRec(r), l=g.linhas[nome];
       if(!l){ l=g.linhas[nome]={nome:nome,sem:jan.map(function(){ return {p:0,r:0}; })}; g.ord.push(l); }
@@ -13200,7 +13209,7 @@
         '<td class="r mono" style="color:'+corIah(l.p,l.r)+'">'+repIahTxt(l.p,l.r)+'</td></tr>';
     }).join('');
     var mRef=g.mes?g.per.filter(function(x){ return x.ref; })[0]:null;
-    var hist='<div class="note" style="margin:0 0 4px">Total de '+g.un+' '+repHistVRot(g)+' · linhas: acumulado desde a 1ª semana da obra'+(g.per.some(function(x){ return x.parcial; })?(' · o mês em curso conta só as semanas até '+d.labRef):'')+'</div>'+repHistSVG(g,largo?1240:620);
+    var hist=(iniNotaHist()?('<div class="note" style="margin:0 0 4px">'+iniNotaHist()+'</div>'):'')+'<div class="note" style="margin:0 0 4px">Total de '+g.un+' '+repHistVRot(g)+' · linhas: acumulado desde a 1ª semana prevista'+(g.per.some(function(x){ return x.parcial; })?(' · o mês em curso conta só as semanas até '+d.labRef):'')+'</div>'+repHistSVG(g,largo?1240:620);
     var tab='<div><div class="note" style="margin:0 0 4px">Semana '+d.labRef+' — previsto '+fmtBR(tp)+', realizado '+fmtBR(tr)+'</div>'+
           '<div class="tbl-wrap" style="max-height:320px"><table class="edtbl" style="min-width:0;font-size:12px"><thead><tr><th>Recurso</th><th class="r">Previsto</th><th class="r">Realizado</th><th class="r">Dif.</th><th class="r">IAH</th></tr></thead><tbody>'+
           linhas+'<tr style="font-weight:700;background:var(--elev)"><td>Total</td><td class="r mono">'+fmtBR(tp)+'</td><td class="r mono">'+fmtBR(tr)+'</td><td class="r mono">'+repSinal(tr-tp)+fmtBR(Math.abs(tr-tp))+'</td>'+
@@ -13237,7 +13246,7 @@
         var on=!!c.blocos[b[0]];
         return '<label class="lotchip'+(on?' on':' other')+'" title="'+escAttr(b[2])+'" style="cursor:pointer"><input type="checkbox" data-repbloco="'+b[0]+'"'+(on?' checked':'')+'> '+escAttr(b[1])+'</label>';
       }).join('')+'</div>'+
-      '<div class="note" style="margin-top:8px">Marque o que entra no report: a tela abaixo é o dashboard e cada bloco vira slide(s) na apresentação. '+
+      (iniNotaProd(iniPrevisto())?('<div class="note" style="margin-top:8px">'+iniNotaProd(iniPrevisto())+'</div>'):'')+'<div class="note" style="margin-top:8px">Marque o que entra no report: a tela abaixo é o dashboard e cada bloco vira slide(s) na apresentação. '+
         'A curva S é sempre ponderada pelo orçamento'+(d.pondOrc?'':' — <b style="color:var(--warn)">mas este orçamento não tem itens vinculados a serviços, então ela está ponderada pela quantidade</b>')+'. '+
         'Previsto: <b>'+escAttr(refRotulo())+'</b> (troque no seletor de cenário, no alto). '+
         'Janela: '+d.janela.length+' semana(s) até '+d.labRef+'. A escolha fica guardada neste navegador.</div></div>';
@@ -13469,7 +13478,7 @@
         [{t:'IAH',al:'l',b:true}].concat(g.per.map(function(x){ return {t:x.r==null?'':repIahTxt(x.iahP,x.iahR),al:'ctr',b:true,cor:iahCor(x.iahP,x.iahR)}; }))],
         {alt:pxCm(0.62),sz:szI,szCab:Math.min(700,szI),marH:18000,spcCab:0});
     }
-    corpo+=pxTexto(id++,PXG.esqX,pxCm(18.05),PXG.regW,pxCm(0.6),'IAH = realizado ÷ previsto. Acumulado (eixo à direita) desde a 1ª semana, até '+d.labRef+': previsto '+fmtBR(Math.round(g.acP))+', realizado '+fmtBR(Math.round(g.acR))+'.'+
+    corpo+=pxTexto(id++,PXG.esqX,pxCm(18.05),PXG.regW,pxCm(0.6),'IAH = realizado ÷ previsto. Acumulado (eixo à direita) desde a 1ª semana prevista, até '+d.labRef+': previsto '+fmtBR(Math.round(g.acP))+', realizado '+fmtBR(Math.round(g.acR))+'.'+
       (g.per.some(function(x){ return x.parcial; })?' O mês em curso conta só as semanas até '+d.labRef+'.':''),{sz:850,cor:PXC.fraca,anchor:'ctr'});
     var cardH=pxCm(13.1);
     if(largo)corpo+=pxTituloBloco(id++,PXG.esqX,pxCm(yI),PXG.regW,g.rot,' em '+d.labRef+', por recurso');
@@ -13723,7 +13732,7 @@
     // O previsto já vem filtrado (weeklyQtyBySvc usa viewSegs); o apontado tem lote, então
     // filtra também — senão o realizado de um lote escondido aparecia como avanço do que está na tela.
     var lotIdsP=window._LOTIDS||[];
-    (window.PROD_LIST||[]).forEach(function(r){
+    prodConta().forEach(function(r){
       var liP=lotIdsP.indexOf(r.loteId);
       if(liP>=0&&!lotInView(liP))return;
       var si=idx[r.servId];
@@ -18810,7 +18819,7 @@
     return avGrava(servId,loteId,function(evs){ return evs.concat([ev]); });
   }
   function avApontado(servId,loteId,ate){
-    var t=0; (window.PROD_LIST||[]).forEach(function(r){ if(r.servId===servId&&r.loteId===loteId&&(!ate||r.data<=ate))t+=+r.qtd||0; });
+    var t=0; prodConta(iniObra()).forEach(function(r){ if(r.servId===servId&&r.loteId===loteId&&(!ate||r.data<=ate))t+=+r.qtd||0; });
     return t;
   }
   /* ---- Avanço: os campos no lançamento ---- */
@@ -18927,7 +18936,7 @@
         .map(function(p){ return '<b>'+AV_PEND[p][0]+':</b> '+escAttr(AV_PEND[p][1]); }).join(' ')+'</div>'):'';
     return '<div class="banner" style="margin-bottom:12px"><div>O avanço é calculado por <b>lote e serviço</b>: apontado ÷ cadastro, travado em 95% enquanto ninguém confirmar. '+
       '<b>Concluído</b> conta 100% com qualquer quantidade; com <b>% informado</b>, o sistema estima a quantidade final e o % sobe com os próximos lançamentos. '+
-      'Vale para todos os cenários e não altera a quantidade cadastrada.</div></div>'+
+      'Vale para todos os cenários e não altera a quantidade cadastrada.'+(iniNotaProd(iniObra())?(' '+iniNotaProd(iniObra())):'')+'</div></div>'+
       '<div class="card"><div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px">'+
         '<div class="subtabs" style="margin:0">'+chips+'</div>'+
         '<select class="inp" id="avServ" style="width:220px"><option value="">Todos os serviços</option>'+
@@ -19050,8 +19059,17 @@
 
     var cadastrado=qtdObra(li,si);
     var apontado=0;
+    var iniO=iniObra(), antes=0;
     (window.PROD_LIST||[]).forEach(function(r){
-      if(r.servId===servId&&r.loteId===loteId)apontado+=+r.qtd||0;
+      if(r.servId!==servId||r.loteId!==loteId)return;
+      if(iniO&&(r.data||'')<iniO)antes+=+r.qtd||0; else apontado+=+r.qtd||0;
+    });
+    /* Vai depois de qualquer um dos desenhos abaixo: sem isto o saldo parece não bater com a
+     * lista de lançamentos. */
+    if(antes>0)Promise.resolve().then(function(){
+      if(alvo.querySelector('.pd-antes'))return;
+      alvo.insertAdjacentHTML('beforeend','<div class="note pd-antes" style="margin:4px 0 0">Mais '+fmtBR(antes)+' '+escAttr((sv&&sv.u)||'')+
+        ' apontados antes de '+brDate(iniO)+', a primeira semana prevista: não entram no saldo.</div>');
     });
     var novo=+(inpQ&&inpQ.value)||0;
     var saldo=cadastrado-apontado;
@@ -22185,12 +22203,14 @@
   function avAvisoCurva(){
     var n={}, tot=0;
     avLista(lotInView).forEach(function(x){ if(x.pend&&x.pend!=='apos'){ n[x.pend]=(n[x.pend]||0)+1; tot++; } });
-    if(!tot)return '';
+    var nota=iniNotaProd(iniPrevisto());
+    nota=nota?('<div class="note" style="margin:8px 0 0">'+nota+'</div>'):'';
+    if(!tot)return nota;
     var parte=[], trav=(n.acima||0)+(n.limite||0)+(n.final||0);
     if(trav)parte.push('<b>'+trav+'</b> em que o apontado chegou ou passou da quantidade e ninguém marcou como concluído nem informou o % (contam no máximo 95%)');
     if(n.semcad)parte.push('<b>'+n.semcad+'</b> com produção e sem quantidade cadastrada (não contam)');
     return '<div class="banner" style="margin:10px 0 0;color:var(--warn)"><div>Avanço a confirmar, por lote e serviço: '+parte.join('; ')+
-      '. <button class="btn" data-iravanco="1" style="padding:3px 10px;font-size:11.5px;margin-left:6px">Ver pendências</button></div></div>';
+      '. <button class="btn" data-iravanco="1" style="padding:3px 10px;font-size:11.5px;margin-left:6px">Ver pendências</button></div></div>'+nota;
   }
   document.addEventListener('click',function(e){
     var b=e.target&&e.target.closest&&e.target.closest('[data-iravanco]'); if(!b)return;
@@ -22235,7 +22255,7 @@
     // realizado: apontamentos reais de Produção Diária, agregados na semana de trabalho correspondente à data
     var realWeekly=[]; for(var w3=0;w3<=tw;w3++)realWeekly[w3]=SERV.map(function(){return 0;});
     var weekIdxCache={}, semDaData=mapaSemanaPorData(tw);
-    (window.PROD_LIST||[]).forEach(function(r){
+    prodConta().forEach(function(r){
       var li0=(window._LOTIDS||[]).indexOf(r.loteId);
       if(li0>=0&&!lotInView(li0))return;
       if(pacote){
@@ -23457,7 +23477,7 @@
     var computed=lines.map(function(l){return Object.assign({},l,totalSeriesFor(l));});
     var maxTw=1; computed.forEach(function(c){maxTw=Math.max(maxTw,c.tw);});
     var realWeekly=[]; for(var w3=0;w3<=maxTw;w3++)realWeekly[w3]=0;
-    (window.PROD_LIST||[]).forEach(function(r){
+    prodConta().forEach(function(r){
       var liR=(window._LOTIDS||[]).indexOf(r.loteId);
       if(liR>=0&&!lotInView(liR))return;
       var mon=mondayOfIso(r.data), w4=null;
@@ -24397,12 +24417,89 @@
     }
     return out;
   }
-  function realizadoPorSemana(svcs){
+  /* ================= Início do previsto: de onde o realizado começa a contar =================
+   * O realizado só entra nas contas a partir da primeira semana com previsto. O que foi apontado
+   * antes é de outro plano: a quantidade cadastrada é o saldo que o plano tem a fazer, e somar a
+   * produção anterior a ele dava avanço a serviço que nem começou — e, no histograma, acumulado
+   * de semanas sem previsto para comparar. O lançamento continua guardado e editável; só não
+   * conta. Sem cronograma não há de onde cortar: '' deixa tudo valendo.
+   *
+   * São duas datas. iniPrevisto() é a do plano que está na tela e vale para curva, histograma e
+   * comparações, que usam a quantidade dele. iniObra() é a do plano da OBRA e vale para o saldo e
+   * o avanço dos lançamentos, que são os mesmos em todos os cenários. */
+  var INI_MEMO=null, INI_DENTRO=false, INI_OBRA_VIVO='';
+  /** O valor vale só até o fim da tarefa em curso: no próximo clique a conta é refeita. */
+  function iniMemo(k,calc){
+    var refs=[selectedObra&&selectedObra.id,SERV,OVR,QTY,CENARIO_VISTA,ACTIVE_CENARIO,REF_DENTRO,TC_START(),activeBaseline()];
+    if(!INI_MEMO||!refs.every(function(x,i){ return INI_MEMO.refs[i]===x; })){
+      INI_MEMO={refs:refs,v:{}};
+      setTimeout(function(){ INI_MEMO=null; },0);
+    }
+    var M=INI_MEMO;
+    if(M.v[k]!==undefined)return M.v[k];
+    if(INI_DENTRO)return '';
+    INI_DENTRO=true;
+    try{ M.v[k]=calc()||''; }catch(e){ M.v[k]=''; }finally{ INI_DENTRO=false; }
+    return M.v[k];
+  }
+  function iniDosSegs(segs){
+    var m=0;
+    (segs||[]).forEach(function(g){
+      for(var i=0;i<g.dur;i++){ if((+(g.wq||[])[i]||0)>0){ var w=g.start+i; if(!m||w<m)m=w; break; } }
+    });
+    return m?mondayOf(m).toISOString().slice(0,10):'';
+  }
+  function iniPrevisto(){ return iniMemo('tela',function(){ return iniDosSegs(buildSchedule()); }); }
+  function iniObra(){
+    var b=activeBaseline();
+    if(b&&b.snap)return iniMemo('base',function(){ return iniDosSegs(scheduleWithSnapshot(b.snap)); })||iniPrevisto();
+    if(ACTIVE_CENARIO)return INI_OBRA_VIVO||iniPrevisto();
+    if(CENARIO_VISTA)return iniMemo('vivo',function(){ return iniDosSegs(buildScheduleVivo()); })||iniPrevisto();
+    return iniPrevisto();
+  }
+  /** Efetivo: a primeira semana com qualquer recurso previsto — o apoio pode chegar antes do
+   *  primeiro serviço. */
+  function iniHist(){
+    return iniMemo('hist',function(){
+      var h=computeHistogram(), m=0;
+      Object.keys(h.byResource||{}).forEach(function(id){
+        var a=h.byResource[id]||[];
+        for(var i=0;i<a.length&&(!m||i+1<m);i++)if(a[i]>0){ m=i+1; break; }
+      });
+      return m?calWeekDate(m).toISOString().slice(0,10):'';
+    });
+  }
+  /** Os lançamentos que contam. `ini`: de quando; sem ele, do plano da tela. */
+  function prodConta(ini){
+    var L=window.PROD_LIST||[], d=ini===undefined?iniPrevisto():ini;
+    return d?L.filter(function(r){ return (r.data||'')>=d; }):L;
+  }
+  /** As marcações de avanço vistas de dentro do plano: concluído antes do início conta desde a
+   *  primeira semana; % informado antes dele falava de outra quantidade e deixa de valer. */
+  function avEvsConta(evs,ini){
+    if(!ini||!(evs||[]).some(function(e){ return e.em<ini; }))return evs||[];
+    return evs.map(function(e){
+      return e.em>=ini?e:Object.assign({},e,{em:ini,tipo:e.tipo==='concluido'?'concluido':'reaberto'});
+    });
+  }
+  /** Uma linha dizendo o que ficou de fora. '' quando nada ficou. */
+  function iniNotaProd(ini){
+    if(!ini)return '';
+    var n=(window.PROD_LIST||[]).filter(function(r){ return (r.data||'')<ini; }).length;
+    return n?('A produção conta a partir de <b>'+brDate(ini)+'</b>, a primeira semana prevista: '+
+      (n===1?'1 lançamento anterior continua guardado, mas não entra':fmtBR(n)+' lançamentos anteriores continuam guardados, mas não entram')+' no avanço.'):'';
+  }
+  function iniNotaHist(){
+    var ini=iniHist(); if(!ini)return '';
+    var tem=Object.keys(REALIZADO_REC).some(function(k){ return (+REALIZADO_REC[k]||0)>0&&k.split('::')[1]<ini; });
+    return tem?('O realizado conta a partir de <b>'+brDate(ini)+'</b>, a primeira semana com previsto. O que foi apontado antes continua guardado, mas não entra.'):'';
+  }
+  function realizadoPorSemana(svcs,soQueConta){
     var m={}, idxS={};
     (svcs||SERV).forEach(function(sv,i){ idxS[sv.id]=i; });
     var lotIds=window._LOTIDS||[];
     var semDe=mapaSemanaPorData(520);
-    (window.PROD_LIST||[]).forEach(function(r){
+    (soQueConta?prodConta():(window.PROD_LIST||[])).forEach(function(r){
       var li=lotIds.indexOf(r.loteId); if(li<0)return;
       var si=idxS[r.servId]; if(si==null)return;
       var w=semDe(r.data);
@@ -24456,16 +24553,16 @@
   }
   /** Produção e marcações agrupadas por lote × serviço, com os índices do SERV em uso. */
   function avGrupos(okLi,soServId){
-    var liDe={}, siDe={}, g={};
+    var liDe={}, siDe={}, g={}, ini=iniPrevisto();
     (window._LOTIDS||[]).forEach(function(id,li){ liDe[id]=li; });
     SERV.forEach(function(s,si){ if(!soServId||s.id===soServId)siDe[s.id]=si; });
     function pega(loteId,servId){
       var li=liDe[loteId], si=siDe[servId];
       if(li==null||si==null||(okLi&&!okLi(li)))return null;
       var k=li+'::'+si;
-      return g[k]||(g[k]={li:li,si:si,cad:orcNum((QTY[li]||[])[si])||0,prod:[],evs:AVANCO[loteId+'::'+servId]||[]});
+      return g[k]||(g[k]={li:li,si:si,cad:orcNum((QTY[li]||[])[si])||0,prod:[],evs:avEvsConta(AVANCO[loteId+'::'+servId],ini)});
     }
-    (window.PROD_LIST||[]).forEach(function(r){
+    prodConta(ini).forEach(function(r){
       var x=pega(r.loteId,r.servId);
       if(x)x.prod.push({d:r.data||'',q:+r.qtd||0});
     });
@@ -24503,11 +24600,12 @@
     var sv=svcsOp()[si], loteId=(window._LOTIDS||[])[li], k=loteId+'::'+(sv&&sv.id);
     var cad=qtdObra(li,si)||0, q=0, ult='';
     if(soma){ q=(soma[k]||{}).q||0; ult=(soma[k]||{}).ult||''; }
-    else (window.PROD_LIST||[]).forEach(function(r){
+    else prodConta(iniObra()).forEach(function(r){
       if(r.loteId!==loteId||!sv||r.servId!==sv.id)return;
       q+=+r.qtd||0; if(r.data>ult)ult=r.data;
     });
-    var evs=AVANCO[k]||[], ev=avEvento(evs);
+    var evs=AVANCO[k]||[], ev=avEvento(evs), iniO=iniObra();
+    if(ev&&ev.tipo==='final'&&iniO&&ev.em<iniO)ev=null;   // % informado sobre a quantidade de antes do plano
     var x={li:li,si:si,sv:sv,loteId:loteId,servId:sv&&sv.id,cad:cad,q:q,ult:ult,evs:evs,ev:ev,
            frac:avFrac(q,cad,ev),saldo:avSaldo(q,cad,ev),pend:'',sit:'andamento'};
     if(ev)x.sit=ev.tipo; else if(!(q>0))x.sit='nao';
@@ -24528,7 +24626,7 @@
   /** Todos os lotes × serviços da obra com a situação de cada um. */
   function avLista(okLi){
     var soma={}, out=[];
-    (window.PROD_LIST||[]).forEach(function(r){
+    prodConta(iniObra()).forEach(function(r){
       var k=r.loteId+'::'+r.servId, s=soma[k]||(soma[k]={q:0,ult:''});
       s.q+=+r.qtd||0; if(r.data>s.ult)s.ult=r.data;
     });
@@ -24543,7 +24641,7 @@
     var loteId=(window._LOTIDS||[])[li], servId=SERV[si]&&SERV[si].id;
     if(!loteId||!servId)return 0;
     var t=0;
-    (window.PROD_LIST||[]).forEach(function(r){ if(r.loteId===loteId&&r.servId===servId)t+=r.qtd||0; });
+    prodConta().forEach(function(r){ if(r.loteId===loteId&&r.servId===servId)t+=r.qtd||0; });
     return t;
   }
   /** Semana de trabalho do primeiro apontamento de Produção Diária desse lote+serviço (ou null se nunca apontado). */
@@ -24551,7 +24649,7 @@
     var loteId=(window._LOTIDS||[])[li], servId=SERV[si]&&SERV[si].id;
     if(!loteId||!servId)return null;
     var minDate=null;
-    (window.PROD_LIST||[]).forEach(function(r){ if(r.loteId===loteId&&r.servId===servId&&(!minDate||r.data<minDate))minDate=r.data; });
+    prodConta().forEach(function(r){ if(r.loteId===loteId&&r.servId===servId&&(!minDate||r.data<minDate))minDate=r.data; });
     if(!minDate)return null;
     return mapaSemanaPorData(520)(minDate);   // apontamento em semana parada cai na anterior
   }
@@ -24664,7 +24762,7 @@
         var realLote=realizadoQtyForLoteServ(li,si);
         /* Com marcação de avanço o saldo é o dela: nada, se concluído; o resto da quantidade
          * final estimada, se há % informado. */
-        var evLote=avRegra()?avEvento(AVANCO[((window._LOTIDS||[])[li])+'::'+s.id]):null;
+        var evLote=avRegra()?avEvento(avEvsConta(AVANCO[((window._LOTIDS||[])[li])+'::'+s.id],iniPrevisto())):null;
         var saldoLote=evLote?avSaldo(realLote,QTY[li][si],evLote):null;
         var earliestPos=predReadyWeek(s,li)-1;
         var svcMin=(s.cfg&&s.cfg.minStartWeek>0)?s.cfg.minStartWeek-1:0;
@@ -25288,6 +25386,7 @@
     if(!c)return;
     if(!jaEhOQueEstaNaTela&&hasAnyDirty()&&!confirm('Há alterações não salvas no cronograma atual. Carregar este cenário substitui o que está em edição agora (o que já foi salvo no banco não é perdido). Continuar?'))return;
     var snap=c.snap||{ovr:{},feriados:{holidayWeeks:[],rainPeriods:[]},servicos:null};
+    if(!ACTIVE_CENARIO)INI_OBRA_VIVO=iniDosSegs(buildScheduleVivo());
     OVR=JSON.parse(JSON.stringify(snap.ovr||{}));
     if(!ACTIVE_CENARIO||!QTY_OBRA_VIVO){   // quantidades da obra, por id, antes de o cenário entrar no lugar delas
       QTY_OBRA_VIVO={};
@@ -25926,8 +26025,14 @@
     REALIZADO_DIRTY[k]=true;
     go('cr-hist');
   }
-  /** Realizado de um recurso numa semana. parte = 'todos' (total), 'proprio' ou 'terceiro'. */
+  /** Realizado de um recurso numa semana. parte = 'todos' (total), 'proprio' ou 'terceiro'.
+   *  Antes da primeira semana com previsto é zero: não conta. Para mostrar ou editar o que está
+   *  gravado, realRecBruto. */
   function realRec(recursoId,dataISO,parte){
+    if(!((+REALIZADO_REC[recursoId+'::'+dataISO]||0)>0))return 0;
+    return dataISO<iniHist()?0:realRecBruto(recursoId,dataISO,parte);
+  }
+  function realRecBruto(recursoId,dataISO,parte){
     var k=recursoId+'::'+dataISO, tot=+REALIZADO_REC[k]||0, terc=Math.min(tot,+REALIZADO_TERC[k]||0);
     if(parte==='terceiro')return terc;
     if(parte==='proprio')return Math.max(0,tot-terc);
@@ -31962,7 +32067,7 @@
       return Math.max(0,Math.min(1,eqT/total));
     }
     var lim=avaFimDoMes(mes).getTime(), feito=0;
-    (window.PROD_LIST||[]).forEach(function(p){
+    prodConta().forEach(function(p){
       if(p.servId!==svcId)return;
       var lp=lotIds.indexOf(p.loteId);
       if(lp>=0&&!lotInView(lp))return;
@@ -32342,8 +32447,9 @@
         }
         if(!tem){
           var lim=avaFimDoMes(m3).getTime();
-          for(var pi=0;pi<(window.PROD_LIST||[]).length;pi++){
-            var pd=window.PROD_LIST[pi];
+          var prodC=prodConta();
+          for(var pi=0;pi<prodC.length;pi++){
+            var pd=prodC[pi];
             if(orcNum(pd.qtd)>0&&new Date(String(pd.data)+'T12:00:00').getTime()<=lim){ tem=true; break; }
           }
         }
@@ -32713,7 +32819,7 @@
     for(var w=1;w<=tw;w++){ var k=orcMesKey(monsFifi[w]||calWeekDate(w)); mesDaSem[w]=k; mesSet[k]=1; }
     (O.meses||[]).forEach(function(k2){ mesSet[k2]=1; });
     var lotIds=window._LOTIDS||[];
-    (window.PROD_LIST||[]).forEach(function(r){
+    prodConta().forEach(function(r){
       var li=lotIds.indexOf(r.loteId);
       if(li>=0&&!lotInView(li))return;
       if(!/^\d{4}-\d{2}-\d{2}$/.test(r.data||''))return;
@@ -32743,7 +32849,7 @@
       // realizado: produção apontada ÷ quantidade cadastrada
       var cad=0; LOTS.forEach(function(l,li2){ if(lotInView(li2))cad+=(QTY[li2]||[])[si]||0; });
       var realQ=zeros();
-      (window.PROD_LIST||[]).forEach(function(r){
+      prodConta().forEach(function(r){
         if(r.servId!==sv.id)return;
         var li3=lotIds.indexOf(r.loteId);
         if(li3>=0&&!lotInView(li3))return;
@@ -35110,9 +35216,9 @@
     var lotIdxs=viewLotIdxs();
     var tw=1; segs.forEach(function(g){ tw=Math.max(tw,g.start+g.dur-1); });
     if(segsLB)segsLB.forEach(function(g){ tw=Math.max(tw,g.start+g.dur-1); });
-    var realSem=realizadoPorSemana();
+    var realSem=realizadoPorSemana(null,true);
     var realTot={};
-    (window.PROD_LIST||[]).forEach(function(r){
+    prodConta().forEach(function(r){
       var li=(window._LOTIDS||[]).indexOf(r.loteId), si=-1;
       SERV.forEach(function(x,i){ if(x.id===r.servId)si=i; });
       if(li<0||si<0)return;
@@ -35340,7 +35446,7 @@
         var linha=[rc.n,(rc.tipo==='equipamento'?'Equipamento':'Mão de obra')];
         for(var i=0;i<h2.tw;i++){
           var d2=calWeekDate(i+1).toISOString().slice(0,10);
-          linha.push(Math.round(serie[i]||0),Math.round(+REALIZADO_REC[rc.id+'::'+d2]||0));
+          linha.push(Math.round(serie[i]||0),Math.round(realRec(rc.id,d2)));
         }
         var r=wsHR.addRow(linha); r.font={size:10};
         r.eachCell(function(c,i){ if(i>2)c.numFmt='#,##0'; });
@@ -36285,7 +36391,7 @@
         var serie=hist.byResource[r.id]||[], v=[cat,r.tipo==='funcao'?'Mão de obra':'Equipamento',r.n];
         sems.forEach(function(w){
           var d=calWeekDate(w).toISOString().slice(0,10), p=+serie[w-1]||0;
-          var rp=pre?realRec(r.id,d,'proprio'):0, rt=pre?realRec(r.id,d,'terceiro'):0;
+          var rp=pre?realRecBruto(r.id,d,'proprio'):0, rt=pre?realRecBruto(r.id,d,'terceiro'):0;
           v.push(p>0?Math.round(p*100)/100:null, rp>0?rp:null, rt>0?rt:null);
         });
         var row=ws.addRow(v); row.font={size:10};
@@ -42723,7 +42829,7 @@
         });
         var lotIdsS=window._LOTIDS||[], vivoS={};
         SERV.forEach(function(sv){ vivoS[sv.id]=sv; });
-        (window.PROD_LIST||[]).forEach(function(ap){
+        prodConta().forEach(function(ap){
           var liA=lotIdsS.indexOf(ap.loteId);
           if(liA>=0&&!lotInView(liA))return;
           var q=+ap.qtd||0; if(!q)return;
