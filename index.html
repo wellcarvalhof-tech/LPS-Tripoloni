@@ -12925,16 +12925,13 @@
         var ate=ja.length?ja[ja.length-1]:0;
         return {lab:pe.lab,w:w0,grupo:repMesDe(w0),p:p,r:r,iahP:pi,iahR:ri,
                 parcial:ja.length>0&&ja.length<pe.semanas.length,ref:ja.length>0&&pe.semanas.indexOf(R)>=0,
-                acP:acP[ult],acR:ja.length?acR[ate]:null,iah:(ja.length&&pi>0)?100*ri/pi:null,
-                iahAc:(ja.length&&acP[ate]>0)?100*acR[ate]/acP[ate]:null};
+                acP:acP[ult],acR:ja.length?acR[ate]:null};
       });
       if(V!=='sem'){   // pontas sem ninguém mobilizado só comem largura
         var vazio=function(x){ return !(x.p>0||x.r>0); };
         while(g.per.length&&vazio(g.per[0]))g.per.shift();
         while(g.per.length&&vazio(g.per[g.per.length-1]))g.per.pop();
       }
-      g.iahs=g.per.filter(function(x){ return x.r!=null; });
-      while(g.iahs.length&&g.iahs[0].iah==null)g.iahs.shift();   // antes do 1º previsto não há aderência a medir
       g.tem=V==='sem'?g.ord.length>0:g.per.length>0;
     });
     return G;
@@ -12942,20 +12939,6 @@
   /** Mês (dez/26) da segunda-feira da semana — a mesma regra da faixa de meses dos gráficos. */
   function repMesDe(w){ var x=calWeekDate(w); return orcMesLabel(x.getFullYear()+'-'+(x.getMonth()+1)); }
   function repHistVRot(g){ return g.v==='mes'?'por mês (pico do mês)':(g.v==='mesmedia'?'por mês (média do mês)':'por semana'); }
-  function repHistIahRot(g){ return g.mes?'IAH do mês':'IAH da semana'; }
-  function repIahTem(g){ return g.iahs.some(function(x){ return x.iah!=null; }); }
-  /** Escala da curva de aderência, em %. O acumulado do começo da obra pode passar de 1.000%
-   *  (gente apontada antes do previsto começar) e achatar a linha que interessa: quem manda na
-   *  escala é o IAH do período, e o acumulado só aparece se couber. O valor dele está na legenda. */
-  function repIahEscala(g){
-    var mx=115, mn=85, ult=g.iahs.length?g.iahs[g.iahs.length-1].iahAc:null;
-    g.iahs.map(function(x){ return x.iah; }).concat([ult<=140?ult:null]).forEach(function(v){ if(v!=null){ mx=Math.max(mx,v); mn=Math.min(mn,v); } });
-    return {min:Math.max(0,Math.floor((mn-12)/20)*20),max:Math.min(250,Math.ceil((mx+8)/10)*10)};
-  }
-  function repIahAcRot(g,e){
-    var u=g.iahs.length?g.iahs[g.iahs.length-1].iahAc:null;
-    return 'IAH acumulado da obra ('+repIahTxt(g.acP,g.acR)+((u!=null&&(u>e.max||u<e.min))?', fora da escala':'')+')';
-  }
   /** Quais pontos levam número quando não cabem todos: de trás para a frente, para o último
    *  (o da semana de referência) sempre aparecer. */
   function repPasso(i,n,passo){ return (n-1-i)%Math.max(1,passo)===0; }
@@ -13159,7 +13142,7 @@
   }
   /** Previsto × realizado em colunas e os dois acumulados em linha, no eixo da direita. */
   function repHistSVG(g,W){
-    var per=g.per, n=per.length||1, H=W>700?300:270, pl=40, pr=50, pt=24, gwT=(W-pl-pr)/n, pb=g.mes?22:(gwT<30?48:36);
+    var per=g.per, n=per.length||1, H=W>700?300:270, pl=40, pr=50, pt=24, gwT=(W-pl-pr)/n, comIah=per.length<=14, pb=(g.mes?22:(gwT<30?48:36))+(comIah?16:0);
     var iw=W-pl-pr, ih=H-pt-pb, gw=iw/n, bw=Math.min(30,gw*0.42), X=function(i){ return pl+gw*(i+0.5); };
     var mx=1, ma=1; per.forEach(function(x){ mx=Math.max(mx,x.p,x.r||0); ma=Math.max(ma,x.acP,x.acR||0); });
     mx*=1.14; ma*=1.05;
@@ -13171,6 +13154,14 @@
         '<text class="axm" x="'+(W-pr+5)+'" y="'+(y+3).toFixed(1)+'">'+fmtBR(Math.round(ma*k/4))+'</text>';
     }
     s+=repHistEixo(per,g.mes,X,gw,pt+ih,pl,W-pr);
+    if(comIah){
+      s+='<text x="'+(pl-5)+'" y="'+(H-4)+'" text-anchor="end" style="font-size:9px;font-weight:700" fill="var(--ink-2)">IAH</text>';
+      per.forEach(function(x,i){
+        if(x.r==null||!(x.iahP>0))return;
+        var c=({good:'good',warn:'warn',crit:'crit',info:'muted'})[repIahCls(x.iahP,x.iahR)];
+        s+='<text x="'+X(i).toFixed(1)+'" y="'+(H-4)+'" text-anchor="middle" style="font-size:'+(n>10?8:9)+'px;font-weight:700" fill="var(--'+c+')">'+repIahTxt(x.iahP,x.iahR)+'</text>';
+      });
+    }
     var deita=bw<24, fs=deita?7.5:8.5, rot='';
     per.forEach(function(x,i){
       [['Previsto',x.p,REP_COR.histPrev,-bw],['Realizado',x.r,REP_COR.col,0]].forEach(function(b){
@@ -13197,38 +13188,6 @@
       '<span><span class="swatch" style="background:var(--muted);height:3px"></span>Previsto acumulado (tracejado, eixo à direita)</span>'+
       '<span><span class="swatch" style="background:#'+REP_COR.real+';height:3px"></span>Realizado acumulado (eixo à direita)</span></div>';
   }
-  /** Curva de aderência: o IAH de cada período e o acumulado da obra. Faixa verde = 95% a 105%. */
-  function repIahSVG(g,W){
-    if(!repIahTem(g))return '<div class="note">Sem previsto até a semana de referência: não há IAH para calcular.</div>';
-    var per=g.iahs, n=per.length, e=repIahEscala(g), pl=44, pr=16, pt=16, gwT=(W-pl-pr)/n, pb=g.mes?22:(gwT<30?48:36), H=220;
-    var iw=W-pl-pr, ih=H-pt-pb, gw=iw/n, X=function(i){ return pl+gw*(i+0.5); };
-    var Y=function(v){ return pt+ih*(1-(v-e.min)/(e.max-e.min)); }, cid='repIah'+Math.random().toString(36).slice(2,8);
-    var s='<defs><clipPath id="'+cid+'"><rect x="'+pl+'" y="'+(pt-3)+'" width="'+iw+'" height="'+(ih+6)+'"/></clipPath></defs>'+
-      '<rect x="'+pl+'" y="'+Y(105).toFixed(1)+'" width="'+iw+'" height="'+(Y(95)-Y(105)).toFixed(1)+'" fill="var(--good)" opacity=".16"/>';
-    for(var k=0;k<=4;k++){ var v0=e.min+(e.max-e.min)*k/4;
-      s+='<line x1="'+pl+'" y1="'+Y(v0).toFixed(1)+'" x2="'+(W-pr)+'" y2="'+Y(v0).toFixed(1)+'" stroke="var(--line)"/><text class="axm" x="'+(pl-5)+'" y="'+(Y(v0)+3).toFixed(1)+'" text-anchor="end">'+fmtBR(Math.round(v0))+'%</text>'; }
-    s+='<line x1="'+pl+'" y1="'+Y(100).toFixed(1)+'" x2="'+(W-pr)+'" y2="'+Y(100).toFixed(1)+'" stroke="var(--good)" stroke-width="1.3" stroke-dasharray="5 3"/>'+
-      repHistEixo(per,g.mes,X,gw,pt+ih,pl,W-pr);
-    var linha=function(c,cor,trac,nome){
-      var p='', cai=false, pts=''; per.forEach(function(x,i){
-        var v=x[c]; if(v==null){ cai=false; return; }
-        p+=(cai?'L':'M')+X(i).toFixed(1)+' '+Y(v).toFixed(1)+' '; cai=true;
-        pts+='<circle cx="'+X(i).toFixed(1)+'" cy="'+Y(v).toFixed(1)+'" r="'+(trac?1.8:3)+'" fill="'+cor+'"><title>'+escAttr(nome+' · '+x.lab+': '+fmtDec(v,1)+'%')+'</title></circle>';
-      });
-      return '<path d="'+p+'" fill="none" stroke="'+cor+'" stroke-width="'+(trac?1.8:2.4)+'"'+(trac?' stroke-dasharray="6 4"':'')+'/>'+pts;
-    };
-    s+='<g clip-path="url(#'+cid+')">'+linha('iahAc','var(--muted)',true,'IAH acumulado da obra')+linha('iah','#'+REP_COR.col,false,repHistIahRot(g))+'</g>';
-    var passo=Math.ceil(36/gw);
-    per.forEach(function(x,i){
-      if(x.iah==null||!repPasso(i,n,passo))return;
-      var y=Y(Math.min(x.iah,e.max)), ant=i?per[i-1].iah:null, baixo=(ant!=null&&ant>x.iah&&Y(e.min)-y>16)||y<pt+10;
-      s+='<text style="font-size:9px;font-weight:700;'+REP_HALO+'" fill="#'+REP_COR.col+'" x="'+X(i).toFixed(1)+'" y="'+(y+(baixo?13:-7)).toFixed(1)+'" text-anchor="middle">'+fmtDec(x.iah,1)+'%</text>';
-    });
-    return '<svg class="chart" viewBox="0 0 '+W+' '+H+'" style="width:100%;height:auto">'+s+'</svg>'+
-      '<div class="legend" style="margin-top:2px"><span><span class="swatch" style="background:#'+REP_COR.col+'"></span>'+repHistIahRot(g)+'</span>'+
-      '<span><span class="swatch" style="background:var(--muted);height:3px"></span>'+repIahAcRot(g,e)+'</span>'+
-      '<span><span class="swatch" style="background:var(--good);opacity:.4"></span>Faixa de 95% a 105%</span></div>';
-  }
   function repHistCard(G,k,d){
     var g=G[k];
     if(!g.tem)return '<div class="card" style="margin-bottom:12px"><div class="eyebrow">Histograma realizado — '+g.rot+'</div><div class="note">Sem previsto nem realizado na janela.</div></div>';
@@ -13242,9 +13201,8 @@
     }).join('');
     var mRef=g.mes?g.per.filter(function(x){ return x.ref; })[0]:null;
     var hist='<div class="note" style="margin:0 0 4px">Total de '+g.un+' '+repHistVRot(g)+' · linhas: acumulado desde a 1ª semana da obra'+(g.per.some(function(x){ return x.parcial; })?(' · o mês em curso conta só as semanas até '+d.labRef):'')+'</div>'+repHistSVG(g,largo?1240:620);
-    var iah='<div class="note" style="margin:0 0 4px">Curva de aderência — IAH = realizado ÷ previsto, até '+d.labRef+'</div>'+repIahSVG(g,620);
     var tab='<div><div class="note" style="margin:0 0 4px">Semana '+d.labRef+' — previsto '+fmtBR(tp)+', realizado '+fmtBR(tr)+'</div>'+
-          '<div class="tbl-wrap" style="max-height:'+(largo?260:520)+'px"><table class="edtbl" style="min-width:0;font-size:12px"><thead><tr><th>Recurso</th><th class="r">Previsto</th><th class="r">Realizado</th><th class="r">Dif.</th><th class="r">IAH</th></tr></thead><tbody>'+
+          '<div class="tbl-wrap" style="max-height:320px"><table class="edtbl" style="min-width:0;font-size:12px"><thead><tr><th>Recurso</th><th class="r">Previsto</th><th class="r">Realizado</th><th class="r">Dif.</th><th class="r">IAH</th></tr></thead><tbody>'+
           linhas+'<tr style="font-weight:700;background:var(--elev)"><td>Total</td><td class="r mono">'+fmtBR(tp)+'</td><td class="r mono">'+fmtBR(tr)+'</td><td class="r mono">'+repSinal(tr-tp)+fmtBR(Math.abs(tr-tp))+'</td>'+
           '<td class="r mono" style="color:'+corIah(tp,tr)+'">'+repIahTxt(tp,tr)+'</td></tr></tbody></table></div></div>';
     return '<div class="card" style="margin-bottom:12px"><div class="eyebrow" style="margin-bottom:6px">Histograma realizado — '+g.rot+'</div>'+
@@ -13254,8 +13212,8 @@
         kpi(repIahCls(g.janP,g.janR),'IAH no intervalo',repIahTxt(g.janP,g.janR),n+' semana(s) até '+d.labRef)+
         kpi(repIahCls(g.acP,g.acR),'IAH acumulado da obra',repIahTxt(g.acP,g.acR),fmtBR(Math.round(g.acR))+' realizado ÷ '+fmtBR(Math.round(g.acP))+' previsto')+
       '</div>'+
-      (largo?('<div style="margin-bottom:12px">'+hist+'</div><div class="grid g2" style="gap:12px;align-items:start"><div>'+iah+'</div>'+tab+'</div>')
-            :('<div class="grid g2" style="gap:12px;align-items:start"><div>'+hist+'<div style="margin-top:12px">'+iah+'</div></div>'+tab+'</div>'))+
+      (largo?('<div style="margin-bottom:12px">'+hist+'</div>'+tab)
+            :('<div class="grid g2" style="gap:12px;align-items:start"><div>'+hist+'</div>'+tab+'</div>'))+
       '</div>';
   }
   function repHTML(){
@@ -13501,28 +13459,22 @@
       Object.assign({nome:'Realizado',vals:g.per.map(function(x){ return x.r; }),cor:REP_COR.col},rB),
       {nome:'Previsto acumulado',tipo:'line',eixo2:true,cor:'6B7280',vals:repArr(g.per.map(function(x){ return x.acP; }),0)},
       {nome:'Realizado acumulado',tipo:'line',eixo2:true,solida:true,marcador:!largo,cor:REP_COR.real,vals:repArr(g.per.map(function(x){ return x.acR; }),0)}]}),
-      PXG.esqX,pxCm(5.4),hW,pxCm(largo?7.3:6.9));
-    // curva de aderência
-    var yI=largo?12.8:12.4;
-    corpo+=pxTituloBloco(id++,PXG.esqX,pxCm(yI),PXG.esqW,'Curva de aderência',' — IAH até '+d.labRef);
-    if(repIahTem(g)){
-      var e=repIahEscala(g), A=g.iahs, nA=A.length, cte=function(v){ return A.map(function(){ return v; }); }, pas=Math.ceil(nA/(g.mes?12:11));
-      graf(deck.chart({cats:A.map(function(x){ return x.lab; }),grupos:meses(A),numFmt:'0"%"',yMin:e.min,yMax:e.max,passo:(e.max-e.min)>80?20:10,semGrade:true,limpo:true,szLegenda:800,legendaSem:[0,1],aba:'IAH',series:[
-        {nome:'Base da faixa',tipo:'area',cor:'FFFFFF',vals:cte(95)},{nome:'Faixa de 95% a 105%',tipo:'area',cor:'D7EFE1',vals:cte(10)},
-        {nome:repIahAcRot(g,e),tipo:'line',cor:'6B7280',vals:repArr(A.map(function(x){ return x.iahAc; }),1)},
-        {nome:repHistIahRot(g),tipo:'line',solida:true,marcador:true,cor:REP_COR.col,rotulo:true,rotuloLinha:true,corRotulo:REP_COR.col,posRotulo:'t',szRotulo:nA<=8?900:700,fmtRotulo:'0.0"%"',
-         posPonto:A.map(function(x,i){
-           if(x.iah==null||x.iah>e.max||!repPasso(i,nA,pas))return '';
-           var a=i?A[i-1].iah:null; return (a!=null&&a>x.iah&&x.iah-e.min>0.2*(e.max-e.min))?'b':'t';
-         }),vals:repArr(A.map(function(x){ return x.iah; }),1)}]}),
-        PXG.esqX,pxCm(yI+0.6),PXG.esqW,pxCm(largo?4.6:4.95));
-    } else corpo+=pxTexto(id++,PXG.esqX,pxCm(yI+1.6),PXG.esqW,pxCm(1),'Sem previsto até a semana de referência: não há IAH para calcular.',{sz:1000,cor:PXC.fraca,anchor:'ctr'});
-    corpo+=pxTexto(id++,PXG.esqX,pxCm(18.05),PXG.regW,pxCm(0.6),'IAH = realizado ÷ previsto; faixa verde de 95% a 105%. Acumulado (eixo à direita) desde a 1ª semana, até '+d.labRef+': previsto '+fmtBR(Math.round(g.acP))+', realizado '+fmtBR(Math.round(g.acR))+'.'+
+      PXG.esqX,pxCm(5.4),hW,pxCm(largo?7.3:10.7));
+    var yI=12.8;
+    if(!largo){   // IAH de cada coluna, embaixo do gráfico
+      var cI0=pxCm(2.2), cIN=Math.floor((PXG.esqW-cI0)/nP), colsI=[cI0]; g.per.forEach(function(){ colsI.push(cIN); });
+      var szI=nP>8?650:800;
+      corpo+=pxTabela(id++,PXG.esqX,pxCm(16.3),colsI,[
+        [{t:g.mes?'MÊS':'SEMANA'}].concat(g.per.map(function(x){ return {t:x.lab,al:'ctr'}; })),
+        [{t:'IAH',al:'l',b:true}].concat(g.per.map(function(x){ return {t:x.r==null?'':repIahTxt(x.iahP,x.iahR),al:'ctr',b:true,cor:iahCor(x.iahP,x.iahR)}; }))],
+        {alt:pxCm(0.62),sz:szI,szCab:Math.min(700,szI),marH:18000,spcCab:0});
+    }
+    corpo+=pxTexto(id++,PXG.esqX,pxCm(18.05),PXG.regW,pxCm(0.6),'IAH = realizado ÷ previsto. Acumulado (eixo à direita) desde a 1ª semana, até '+d.labRef+': previsto '+fmtBR(Math.round(g.acP))+', realizado '+fmtBR(Math.round(g.acR))+'.'+
       (g.per.some(function(x){ return x.parcial; })?' O mês em curso conta só as semanas até '+d.labRef+'.':''),{sz:850,cor:PXC.fraca,anchor:'ctr'});
     var cardH=pxCm(13.1);
-    if(largo)corpo+=pxTituloBloco(id++,PXG.dirX,pxCm(yI),PXG.dirW,g.rot,' em '+d.labRef+', por recurso');
+    if(largo)corpo+=pxTituloBloco(id++,PXG.esqX,pxCm(yI),PXG.regW,g.rot,' em '+d.labRef+', por recurso');
     else{ corpo+=pxCard(id,PXG.dirX,PXG.corpoY,PXG.dirW,cardH,(g.rot+' · '+d.labRef).toUpperCase(),PXH.tarja,PXC.escuro); id+=3; }
-    var MAXL=largo?9:22, lst=g.lista.slice(), resto=[];
+    var MAXL=largo?18:22, lst=g.lista.slice(), resto=[];
     if(lst.length>MAXL){ resto=lst.slice(MAXL-1); lst=lst.slice(0,MAXL-1); }
     var lin=function(nome,p,r,o){
       o=o||{}; var c=pxDifCel(r-p,o.fundo||''); if(o.b)c.b=true;
@@ -13533,9 +13485,11 @@
     lst.forEach(function(l){ linhas.push(lin(l.nome.length>46?(l.nome.slice(0,44)+'…'):l.nome,l.p,l.r)); });
     if(resto.length){ var rp=0, rr=0; resto.forEach(function(l){ rp+=l.p; rr+=l.r; }); linhas.push(lin('outros ('+resto.length+')',rp,rr)); }
     linhas.push(lin('TOTAL',tp,tr,{b:true,fundo:PXC.cabec}));
-    if(largo){   // a tabela divide o rodapé com a curva de aderência: os maiores e o resto somado
-      var l0=Math.round(PXG.dirW*0.46), lN=Math.round((PXG.dirW-l0)/4);
-      corpo+=pxTabela(id++,PXG.dirX,pxCm(yI+0.7),[l0,lN,lN,lN,lN],linhas,{alt:pxCm(0.4),sz:700,szCab:600,marV:0,marH:25400,spcCab:0});
+    if(largo){   // embaixo do gráfico de ponta a ponta: a tabela em duas colunas
+      var l0=Math.round(PXG.dirW*0.46), lN=Math.round((PXG.dirW-l0)/4), corpoT=linhas.slice(1), meio=corpoT.length>6?Math.ceil(corpoT.length/2):corpoT.length;
+      [[PXG.esqX,corpoT.slice(0,meio)],[PXG.dirX,corpoT.slice(meio)]].forEach(function(t){
+        if(t[1].length)corpo+=pxTabela(id++,t[0],pxCm(yI+0.7),[l0,lN,lN,lN,lN],[linhas[0]].concat(t[1]),{alt:pxCm(0.4),sz:700,szCab:600,marV:0,marH:25400,spcCab:0});
+      });
       deck.add(corpo,rels); return;
     }
     var c0=Math.round(PXG.tabW*0.44), cN=Math.round((PXG.tabW-c0)/4);
