@@ -3470,7 +3470,7 @@
     var miolo=function(pos){
       return '<c:numFmt formatCode="'+pxEsc(o.fmt||'#,##0')+'" sourceLinked="0"/>'+
         '<c:spPr><a:noFill/><a:ln><a:noFill/></a:ln></c:spPr>'+
-        '<c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="'+(o.sz||800)+'" b="1">'+
+        '<c:txPr>'+(o.emPe?'<a:bodyPr rot="-5400000" vert="horz"/>':'<a:bodyPr/>')+'<a:lstStyle/><a:p><a:pPr><a:defRPr sz="'+(o.sz||800)+'" b="'+(o.emPe?0:1)+'">'+
         '<a:solidFill><a:srgbClr val="'+(cor||PXC.tinta)+'"/></a:solidFill><a:latin typeface="Arial"/></a:defRPr></a:pPr>'+
         '<a:endParaRPr lang="pt-BR"/></a:p></c:txPr>'+
         (pos?('<c:dLblPos val="'+pos+'"/>'):'')+
@@ -3486,11 +3486,22 @@
   function pxChartXML(cfg,n){
     var aba=cfg.aba||'Dados', ax1=200000000+n*2, ax2=200000001+n*2;
     var nC=cfg.cats.length;
+    /* cfg.grupos: o mês de cada semana — vira um segundo andar no eixo, e na planilha embutida
+     * uma coluna a mais antes das séries. */
+    var dc=cfg.grupos?1:0, cat;
+    if(!dc)cat='<c:strRef><c:f>'+pxEsc(pxRef(aba,'A',nC))+'</c:f>'+pxStrCache(cfg.cats)+'</c:strRef>';
+    else{
+      var ptCat=function(v,i){ return '<c:pt idx="'+i+'"><c:v>'+pxEsc(v)+'</c:v></c:pt>'; };
+      cat='<c:multiLvlStrRef><c:f>'+pxEsc("'"+aba+"'!$A$2:$B$"+(nC+1))+'</c:f><c:multiLvlStrCache><c:ptCount val="'+nC+'"/>'+
+        '<c:lvl>'+cfg.cats.map(ptCat).join('')+'</c:lvl>'+
+        '<c:lvl>'+cfg.grupos.map(function(v,i){ return (i&&cfg.grupos[i-1]===v)?'':ptCat(v,i); }).join('')+'</c:lvl>'+
+        '</c:multiLvlStrCache></c:multiLvlStrRef>';
+    }
     var barras=[], linhas=[], linhas2=[], areas=[];
     var ax3=700000000+n*2, ax4=700000001+n*2;
     cfg.series.forEach(function(s,i){
       var ser='<c:ser><c:idx val="'+i+'"/><c:order val="'+i+'"/>'+
-        '<c:tx><c:strRef><c:f>'+pxEsc("'"+aba+"'!$"+pxColLetra(i)+"$1")+'</c:f>'+
+        '<c:tx><c:strRef><c:f>'+pxEsc("'"+aba+"'!$"+pxColLetra(i+dc)+"$1")+'</c:f>'+
           '<c:strCache><c:ptCount val="1"/><c:pt idx="0"><c:v>'+pxEsc(s.nome)+'</c:v></c:pt></c:strCache></c:strRef></c:tx>'+
         (s.semLinha?'<c:spPr><a:ln><a:noFill/></a:ln></c:spPr>':'')+
         ((s.cor&&!s.semLinha)?('<c:spPr>'+((s.tipo==='line')
@@ -3504,9 +3515,9 @@
             (pt.borda?('<a:ln w="12700"><a:solidFill><a:srgbClr val="'+pt.borda+'"/></a:solidFill></a:ln>'):'<a:ln><a:noFill/></a:ln>')+
             '</c:spPr></c:dPt>';
         }).join(''):'')+
-        ((s.rotulo&&(s.tipo!=='line'||s.semLinha||s.rotuloLinha))?pxDLbls(s.corRotulo,{pos:s.posRotulo,sz:s.szRotulo,fmt:s.fmtRotulo,porPonto:s.posPonto}):'')+
-        '<c:cat><c:strRef><c:f>'+pxEsc(pxRef(aba,'A',nC))+'</c:f>'+pxStrCache(cfg.cats)+'</c:strRef></c:cat>'+
-        '<c:val><c:numRef><c:f>'+pxEsc(pxRef(aba,pxColLetra(i),nC))+'</c:f>'+pxNumCache(s.vals)+'</c:numRef></c:val>'+
+        ((s.rotulo&&(s.tipo!=='line'||s.semLinha||s.rotuloLinha))?pxDLbls(s.corRotulo,{pos:s.posRotulo,sz:s.szRotulo,fmt:s.fmtRotulo,porPonto:s.posPonto,emPe:s.rotuloEmPe}):'')+
+        '<c:cat>'+cat+'</c:cat>'+
+        '<c:val><c:numRef><c:f>'+pxEsc(pxRef(aba,pxColLetra(i+dc),nC))+'</c:f>'+pxNumCache(s.vals)+'</c:numRef></c:val>'+
         (s.tipo==='line'?'<c:smooth val="0"/>':'')+'</c:ser>';
       (s.tipo==='line'?(s.eixo2?linhas2:linhas):(s.tipo==='area'?areas:barras)).push(ser);
     });
@@ -3541,10 +3552,12 @@
           '<c:lblAlgn val="ctr"/><c:lblOffset val="100"/>'+(cfg.pulaRot>1?('<c:tickLblSkip val="'+cfg.pulaRot+'"/>'):'')+'<c:noMultiLvlLbl val="0"/></c:catAx>'+
         '<c:valAx><c:axId val="'+ax2+'"/><c:scaling><c:orientation val="minMax"/>'+
           (cfg.yMax!=null?('<c:max val="'+cfg.yMax+'"/>'):'')+(cfg.yMin!=null?('<c:min val="'+cfg.yMin+'"/>'):'')+'</c:scaling>'+
-          '<c:delete val="'+(cfg.semEixoY?'1':'0')+'"/><c:axPos val="'+(cfg.horiz?'b':'l')+'"/>'+
+          /* Com segundo eixo o da esquerda não pode ser apagado: o PowerPoint passaria as colunas
+           * para a escala do outro. Ele fica, só que sem números. */
+          '<c:delete val="'+((cfg.semEixoY&&!linhas2.length)?'1':'0')+'"/><c:axPos val="'+(cfg.horiz?'b':'l')+'"/>'+
           (cfg.semGrade?'':'<c:majorGridlines><c:spPr><a:ln><a:solidFill><a:srgbClr val="F1F3F7"/></a:solidFill></a:ln></c:spPr></c:majorGridlines>')+
           '<c:numFmt formatCode="'+pxEsc(cfg.numFmt||'#,##0')+'" sourceLinked="0"/>'+
-          (cfg.limpo?'<c:majorTickMark val="none"/><c:minorTickMark val="none"/><c:tickLblPos val="nextTo"/><c:spPr><a:ln><a:noFill/></a:ln></c:spPr>':'')+
+          (cfg.limpo?'<c:majorTickMark val="none"/><c:minorTickMark val="none"/><c:tickLblPos val="'+(cfg.semEixoY?'none':'nextTo')+'"/><c:spPr><a:ln><a:noFill/></a:ln></c:spPr>':'')+
           txPr(800)+
           '<c:crossAx val="'+ax1+'"/><c:crosses val="autoZero"/><c:crossBetween val="between"/>'+(cfg.passo?('<c:majorUnit val="'+cfg.passo+'"/>'):'')+'</c:valAx>'+
         /* Segundo eixo: o de categorias fica escondido, o de valores sai à direita. */
@@ -3567,9 +3580,10 @@
     if(typeof ExcelJS==='undefined')return null;
     var wb=new ExcelJS.Workbook();
     var ws=wb.addWorksheet(cfg.aba||'Dados');
-    ws.addRow([''].concat(cfg.series.map(function(s){ return s.nome; })));
+    var gr=cfg.grupos;
+    ws.addRow((gr?['','']:['']).concat(cfg.series.map(function(s){ return s.nome; })));
     cfg.cats.forEach(function(c,i){
-      ws.addRow([c].concat(cfg.series.map(function(s){ var v=s.vals[i]; return (v==null||isNaN(v))?null:v; })));
+      ws.addRow((gr?[(i&&gr[i-1]===gr[i])?null:gr[i],c]:[c]).concat(cfg.series.map(function(s){ var v=s.vals[i]; return (v==null||isNaN(v))?null:v; })));
     });
     return await wb.xlsx.writeBuffer();
   }
@@ -11002,7 +11016,7 @@
       '<div class="print-only" style="margin:2px 0 8px"><h2 id="cvPrintTitle" style="margin:0;font-family:\'Archivo\',sans-serif;font-size:16px"></h2></div>'+
       '<div class="tc-svctoggle" id="cvChips" style="margin:6px 0 2px"></div>'+
       '<svg class="chart" id="scv2" viewBox="0 0 700 210" style="max-height:40vh"></svg>'+
-      '<div class="note" style="margin-top:4px;font-size:10px">Marque nos chips acima quais curvas aparecem. A contratual e a executiva da planilha são ponderadas por venda; as daqui, pelos pesos cadastrados (ou pela quantidade). A linha vertical marca o período escolhido ao lado — o mesmo dos cartões.</div>'+
+      '<div class="note" style="margin-top:4px;font-size:10px">Marque nos chips acima quais curvas aparecem. '+(CURVA_CONTRATUAL?'A contratual e a executiva da planilha são ponderadas':'A executiva da planilha é ponderada')+' por venda; as daqui, pelos pesos cadastrados (ou pela quantidade). A linha vertical marca o período escolhido ao lado — o mesmo dos cartões.</div>'+
     '</div>'+
     '<div class="grid g2" style="gap:14px">'+
       '<div class="card" style="padding:10px 14px;display:flex;flex-direction:column"><div class="eyebrow" style="margin-bottom:2px" id="cvBarsTit">Previsto × realizado por semana</div><svg class="chart" id="cvBars" viewBox="0 0 480 180" style="max-height:34vh;flex:1"></svg></div>'+
@@ -12536,7 +12550,9 @@
     var rot=gap<30, s='';   // o rótulo com ano só cabe deitado a partir de ~30px por semana
     weekNums.forEach(function(w,i){
       var lbl=rotSem(dateFn(w)), x=xAt(i);
-      if(rot)s+='<text class="axm" font-size="'+(gap<12?7:8)+'" transform="translate('+(x+3).toFixed(1)+','+(yTop+4)+') rotate(90)" text-anchor="start">'+lbl+'</text>';
+      /* O tamanho vai no style: a classe .axm fixa 9px e ganha do atributo, e com 9px o rótulo
+       * em pé descia por cima da faixa dos meses. */
+      if(rot)s+='<text class="axm" style="font-size:7px" transform="translate('+(x+3).toFixed(1)+','+(yTop+4)+') rotate(90)" text-anchor="start">'+lbl+'</text>';
       else s+='<text class="axm" x="'+x.toFixed(1)+'" y="'+(yTop+12)+'" text-anchor="middle">'+lbl+'</text>';
     });
     var yBand=yTop+(rot?30:18);
@@ -12725,6 +12741,9 @@
     ['irr','IRR','restrições removidas no prazo, semana a semana'],
     ['restr','Restrições do médio prazo','restrições por semana, evolução do TMD e do TMR, próximas a vencer e críticas']];
   var REP_JANELAS=[4,6,8,12];
+  /* Como o histograma do report é lido: as mesmas leituras da tela do Histograma. */
+  var REP_HIST_VIS=[['sem','Semanal — intervalo do report'],['semtudo','Semanal — obra inteira'],
+    ['mes','Mensal, pico do mês — obra inteira'],['mesmedia','Mensal, média do mês — obra inteira']];
   var REP_COR={prev:'C98A2B',lb:'B42318',real:'2E9E6B',
     /* gráficos semanais: realizado em colunas azuis, a meta (previsto) em linha preta e a média
      * do realizado no período em linha vermelha; no histograma o previsto vira coluna cinza */
@@ -12742,7 +12761,7 @@
     c.ref=+c.ref||0;
     c.blocos=c.blocos||{}; REP_BLOCOS.forEach(function(b){ if(c.blocos[b[0]]==null)c.blocos[b[0]]=true; });
     if(['ambos','mo','equip'].indexOf(c.hist)<0)c.hist='ambos';
-    c.soExec=!!c.soExec;       // obra sem contratual: curvas, barras, IDP e slides só com o executivo
+    if(!REP_HIST_VIS.some(function(v){ return v[0]===c.histV; }))c.histV='sem';
     c.semServ=c.semServ||{};   // serviços DESMARCADOS: serviço novo entra marcado
     REP.cfg=c; REP.cfgObra=ob;
     return c;
@@ -12791,7 +12810,6 @@
    *  semana de referência. IDP = realizado ÷ previsto, os dois acumulados. */
   function repPrazo(d,sel){
     var E=d._eixo||(d._eixo=curvaEixo(d.tw)), S=curvaSeriesNoEixo(d,sel,E.eixo,E.pre);
-    if(repCfg().soExec)S.contratual=null;
     var v=function(a,w){ return curvaValorNaSemana(a,E.eixo,E.pre,w); };
     var passo=function(a,w){ var x=v(a,w); return x==null?null:(x-(v(a,w-1)||0)); };
     var idp=function(a,w){ var p=v(a,w); return (p!=null&&p>0)?((v(S.realizado,w)||0)/p):null; };
@@ -12854,36 +12872,93 @@
     });
     return out;
   }
-  /** Histograma da janela: previsto (cronograma) × realizado (apontado), semana a semana, por
-   *  recurso, separado em mão de obra e equipamentos. A lista é a da semana de referência. */
+  /** Semanas agrupadas para o histograma do report ('sem'/'semtudo' = uma a uma; 'mes'/'mesmedia'). */
+  function repHistPers(semanas,v){
+    var a=HIST_PERIODO; HIST_PERIODO=(v==='mes'||v==='mesmedia')?v:'semana';
+    try{ return histPeriodos(semanas); } finally{ HIST_PERIODO=a; }
+  }
+  /** Histograma: previsto (cronograma) × realizado (apontado até a semana de referência), separado
+   *  em mão de obra e equipamentos. g.per são as colunas do gráfico na visão escolhida, com o IAH
+   *  de cada uma e os acumulados desde a 1ª semana; a lista por recurso é a da semana de referência. */
   function repHist(d){
-    var h=computeHistogram(HIST_MODO);
+    var h=computeHistogram(HIST_MODO), V=repCfg().histV, mes=(V==='mes'||V==='mesmedia');
+    /* O histograma anda em semanas de CALENDÁRIO (no recesso a equipe continua mobilizada); a
+     * semana de referência do report é semana de trabalho, que pula o recesso. Casa pela data:
+     * pelo número, depois do primeiro recesso o report lia os dados de outra semana. */
+    var R=Math.max(1,Math.round((mondayOf(d.wRef)-calWeekDate(1))/6048e5)+1), jan=[];
+    for(var wj=Math.max(1,R-repCfg().janela+1);wj<=R;wj++)jan.push(wj);
     var iso=function(w){ return calWeekDate(w).toISOString().slice(0,10); };
-    var G={mo:{rot:'Mão de obra',un:'pessoas',linhas:{},ord:[],acP:0,acR:0},equip:{rot:'Equipamentos',un:'equipamentos',linhas:{},ord:[],acP:0,acR:0}};
-    var isoW=[]; for(var wi=1;wi<=d.wRef;wi++)isoW[wi]=iso(wi);
+    var G={mo:{rot:'Mão de obra',un:'pessoas',linhas:{},ord:[]},equip:{rot:'Equipamentos',un:'equipamentos',linhas:{},ord:[]}};
+    var T=Math.max(h.tw||1,R), isoW=[], todas=[]; for(var wi=1;wi<=T;wi++){ isoW[wi]=iso(wi); todas.push(wi); }
+    ['mo','equip'].forEach(function(k){ G[k].pw=todas.map(function(){ return 0; }); G[k].rw=todas.map(function(){ return 0; }); });
     RECURSOS.forEach(function(r){
       var g=G[r.tipo==='equipamento'?'equip':'mo'];
       var pv=h.byResource[r.id]||[];
-      /* IAH acumulado da obra: da semana 1 até a de referência, todos os recursos do grupo */
-      for(var wa=1;wa<=d.wRef;wa++){ g.acP+=+pv[wa-1]||0; g.acR+=+REALIZADO_REC[r.id+'::'+isoW[wa]]||0; }
-      var sem=d.janela.map(function(w){ return {p:+pv[w-1]||0,r:+REALIZADO_REC[r.id+'::'+iso(w)]||0}; });
+      for(var wa=1;wa<=T;wa++){ g.pw[wa-1]+=+pv[wa-1]||0; if(wa<=R)g.rw[wa-1]+=+REALIZADO_REC[r.id+'::'+isoW[wa]]||0; }
+      var sem=jan.map(function(w){ return {p:+pv[w-1]||0,r:+REALIZADO_REC[r.id+'::'+isoW[w]]||0}; });
       if(!sem.some(function(x){ return x.p>0||x.r>0; }))return;
       var nome=pxNomeRec(r), l=g.linhas[nome];
-      if(!l){ l=g.linhas[nome]={nome:nome,sem:d.janela.map(function(){ return {p:0,r:0}; })}; g.ord.push(l); }
+      if(!l){ l=g.linhas[nome]={nome:nome,sem:jan.map(function(){ return {p:0,r:0}; })}; g.ord.push(l); }
       sem.forEach(function(x,i){ l.sem[i].p+=x.p; l.sem[i].r+=x.r; });
     });
+    var junta=function(serie,sem){   // valor do período: a semana, o pico ou a média do mês
+      var t=0, m=0; sem.forEach(function(w){ var v=serie[w-1]||0; t+=v; m=Math.max(m,v); });
+      return V==='mesmedia'?(sem.length?t/sem.length:0):m;
+    };
     ['mo','equip'].forEach(function(k){
-      var g=G[k], n=d.janela.length;
+      var g=G[k], n=jan.length; g.n=n;
       g.lista=g.ord.map(function(l){ var u=l.sem[n-1]; return {nome:l.nome,p:Math.round(u.p),r:Math.round(u.r)}; })
         .filter(function(l){ return l.p>0||l.r>0; })
         .sort(function(a,b){ return (b.p-a.p)||(b.r-a.r)||a.nome.localeCompare(b.nome,'pt-BR'); });
-      g.totP=d.janela.map(function(_,i){ var t=0; g.ord.forEach(function(l){ t+=l.sem[i].p; }); return Math.round(t); });
-      g.totR=d.janela.map(function(_,i){ var t=0; g.ord.forEach(function(l){ t+=l.sem[i].r; }); return Math.round(t); });
+      g.totP=jan.map(function(w){ return Math.round(g.pw[w-1]); });
+      g.totR=jan.map(function(w){ return Math.round(g.rw[w-1]); });
       g.janP=0; g.janR=0; g.totP.forEach(function(v,i){ g.janP+=v; g.janR+=g.totR[i]; });
-      g.tem=g.ord.length>0;
+      var sp=0, sr=0, acP=[0], acR=[0];
+      for(var w=1;w<=T;w++){ sp+=g.pw[w-1]; sr+=g.rw[w-1]; acP.push(sp); acR.push(sr); }
+      g.acP=acP[R]; g.acR=acR[R]; g.v=V; g.mes=mes;
+      g.per=repHistPers(V==='sem'?jan:todas,V).map(function(pe){
+        /* No mês em curso, previsto e realizado contam só as semanas já passadas: pôr as futuras
+         * na conta faria a aderência cair sem ninguém ter faltado. */
+        var ja=pe.semanas.filter(function(w){ return w<=R; }), ult=pe.semanas[pe.semanas.length-1], w0=pe.semanas[0];
+        var p=Math.round(junta(g.pw,ja.length?ja:pe.semanas)), r=ja.length?Math.round(junta(g.rw,ja)):null, pi=junta(g.pw,ja), ri=junta(g.rw,ja);
+        if(!mes){ pi=Math.round(pi); ri=Math.round(ri); }
+        var ate=ja.length?ja[ja.length-1]:0;
+        return {lab:pe.lab,w:w0,grupo:repMesDe(w0),p:p,r:r,iahP:pi,iahR:ri,
+                parcial:ja.length>0&&ja.length<pe.semanas.length,ref:ja.length>0&&pe.semanas.indexOf(R)>=0,
+                acP:acP[ult],acR:ja.length?acR[ate]:null,iah:(ja.length&&pi>0)?100*ri/pi:null,
+                iahAc:(ja.length&&acP[ate]>0)?100*acR[ate]/acP[ate]:null};
+      });
+      if(V!=='sem'){   // pontas sem ninguém mobilizado só comem largura
+        var vazio=function(x){ return !(x.p>0||x.r>0); };
+        while(g.per.length&&vazio(g.per[0]))g.per.shift();
+        while(g.per.length&&vazio(g.per[g.per.length-1]))g.per.pop();
+      }
+      g.iahs=g.per.filter(function(x){ return x.r!=null; });
+      while(g.iahs.length&&g.iahs[0].iah==null)g.iahs.shift();   // antes do 1º previsto não há aderência a medir
+      g.tem=V==='sem'?g.ord.length>0:g.per.length>0;
     });
     return G;
   }
+  /** Mês (dez/26) da segunda-feira da semana — a mesma regra da faixa de meses dos gráficos. */
+  function repMesDe(w){ var x=calWeekDate(w); return orcMesLabel(x.getFullYear()+'-'+(x.getMonth()+1)); }
+  function repHistVRot(g){ return g.v==='mes'?'por mês (pico do mês)':(g.v==='mesmedia'?'por mês (média do mês)':'por semana'); }
+  function repHistIahRot(g){ return g.mes?'IAH do mês':'IAH da semana'; }
+  function repIahTem(g){ return g.iahs.some(function(x){ return x.iah!=null; }); }
+  /** Escala da curva de aderência, em %. O acumulado do começo da obra pode passar de 1.000%
+   *  (gente apontada antes do previsto começar) e achatar a linha que interessa: quem manda na
+   *  escala é o IAH do período, e o acumulado só aparece se couber. O valor dele está na legenda. */
+  function repIahEscala(g){
+    var mx=115, mn=85, ult=g.iahs.length?g.iahs[g.iahs.length-1].iahAc:null;
+    g.iahs.map(function(x){ return x.iah; }).concat([ult<=140?ult:null]).forEach(function(v){ if(v!=null){ mx=Math.max(mx,v); mn=Math.min(mn,v); } });
+    return {min:Math.max(0,Math.floor((mn-12)/20)*20),max:Math.min(250,Math.ceil((mx+8)/10)*10)};
+  }
+  function repIahAcRot(g,e){
+    var u=g.iahs.length?g.iahs[g.iahs.length-1].iahAc:null;
+    return 'IAH acumulado da obra ('+repIahTxt(g.acP,g.acR)+((u!=null&&(u>e.max||u<e.min))?', fora da escala':'')+')';
+  }
+  /** Quais pontos levam número quando não cabem todos: de trás para a frente, para o último
+   *  (o da semana de referência) sempre aparecer. */
+  function repPasso(i,n,passo){ return (n-1-i)%Math.max(1,passo)===0; }
   function repPpc(){
     var c=repCfg(), a=PPC_JANELA, D;
     PPC_JANELA=c.janela;
@@ -13075,10 +13150,89 @@
       '</div></div>';
   }
   function repSinal(v){ return v>0?'+':(v<0?'−':''); }
+  var REP_HALO='paint-order:stroke;stroke:var(--surface);stroke-width:2.5px;stroke-linejoin:round;';
+  /** Eixo do tempo dos gráficos do histograma: semanas com a faixa dos meses embaixo, ou só os meses. */
+  function repHistEixo(per,mes,X,gw,y,xl,xr){
+    if(!mes)return weekAxisSVG(per.map(function(x){ return x.w; }),X,gw,y,xl,xr);
+    var passo=Math.max(1,Math.ceil(40/gw));
+    return per.map(function(x,i){ return repPasso(i,per.length,passo)?('<text class="axm" x="'+X(i).toFixed(1)+'" y="'+(y+13)+'" text-anchor="middle">'+escAttr(x.lab)+'</text>'):''; }).join('');
+  }
+  /** Previsto × realizado em colunas e os dois acumulados em linha, no eixo da direita. */
+  function repHistSVG(g,W){
+    var per=g.per, n=per.length||1, H=W>700?300:270, pl=40, pr=50, pt=24, gwT=(W-pl-pr)/n, pb=g.mes?22:(gwT<30?48:36);
+    var iw=W-pl-pr, ih=H-pt-pb, gw=iw/n, bw=Math.min(30,gw*0.42), X=function(i){ return pl+gw*(i+0.5); };
+    var mx=1, ma=1; per.forEach(function(x){ mx=Math.max(mx,x.p,x.r||0); ma=Math.max(ma,x.acP,x.acR||0); });
+    mx*=1.14; ma*=1.05;
+    var Y=function(v){ return pt+ih-ih*v/mx; }, Z=function(v){ return pt+ih-ih*v/ma; }, s='';
+    for(var k=0;k<=4;k++){
+      var y=pt+ih-ih*k/4;
+      s+='<line x1="'+pl+'" y1="'+y.toFixed(1)+'" x2="'+(W-pr)+'" y2="'+y.toFixed(1)+'" stroke="var(--line)"/>'+
+        '<text class="axm" x="'+(pl-5)+'" y="'+(y+3).toFixed(1)+'" text-anchor="end">'+fmtBR(Math.round(mx*k/4))+'</text>'+
+        '<text class="axm" x="'+(W-pr+5)+'" y="'+(y+3).toFixed(1)+'">'+fmtBR(Math.round(ma*k/4))+'</text>';
+    }
+    s+=repHistEixo(per,g.mes,X,gw,pt+ih,pl,W-pr);
+    var deita=bw<24, fs=deita?7.5:8.5, rot='';
+    per.forEach(function(x,i){
+      [['Previsto',x.p,REP_COR.histPrev,-bw],['Realizado',x.r,REP_COR.col,0]].forEach(function(b){
+        var v=b[1], x0=X(i)+b[3]; if(!(v>0))return;
+        s+='<rect x="'+x0.toFixed(1)+'" y="'+Y(v).toFixed(1)+'" width="'+Math.max(1,bw-1).toFixed(1)+'" height="'+(pt+ih-Y(v)).toFixed(1)+'" fill="#'+b[2]+'">'+
+          '<title>'+escAttr(b[0]+' · '+x.lab+': '+fmtBR(v)+(x.parcial?' (mês em curso)':''))+'</title></rect>';
+        if(bw<5)return;
+        var xc=x0+(bw-1)/2, yt=Y(v)-3;
+        rot+=deita?('<text style="font-size:'+fs+'px;'+REP_HALO+'" fill="var(--ink-2)" transform="translate('+(xc+fs*0.35).toFixed(1)+','+yt.toFixed(1)+') rotate(-90)">'+fmtBR(v)+'</text>')
+                  :('<text style="font-size:'+fs+'px;'+REP_HALO+'" fill="var(--ink-2)" x="'+xc.toFixed(1)+'" y="'+yt.toFixed(1)+'" text-anchor="middle">'+fmtBR(v)+'</text>');
+      });
+    });
+    var linha=function(c,cor,trac,nome){
+      var p='', pts=''; per.forEach(function(x,i){
+        var v=x[c]; if(v==null)return; p+=(p?'L':'M')+X(i).toFixed(1)+' '+Z(v).toFixed(1)+' ';
+        pts+='<circle cx="'+X(i).toFixed(1)+'" cy="'+Z(v).toFixed(1)+'" r="'+(trac?1.6:2.6)+'" fill="'+cor+'"><title>'+escAttr(nome+' até '+x.lab+': '+fmtBR(Math.round(v)))+'</title></circle>';
+      });
+      return '<path d="'+p+'" fill="none" stroke="'+cor+'" stroke-width="2.2"'+(trac?' stroke-dasharray="6 4"':'')+'/>'+pts;
+    };
+    s+=linha('acP','var(--muted)',true,'Previsto acumulado')+linha('acR','#'+REP_COR.real,false,'Realizado acumulado')+rot;
+    return '<svg class="chart" viewBox="0 0 '+W+' '+H+'" style="width:100%;height:auto">'+s+'</svg>'+
+      '<div class="legend" style="margin-top:2px"><span><span class="swatch" style="background:#'+REP_COR.histPrev+'"></span>Previsto</span>'+
+      '<span><span class="swatch" style="background:#'+REP_COR.col+'"></span>Realizado</span>'+
+      '<span><span class="swatch" style="background:var(--muted);height:3px"></span>Previsto acumulado (tracejado, eixo à direita)</span>'+
+      '<span><span class="swatch" style="background:#'+REP_COR.real+';height:3px"></span>Realizado acumulado (eixo à direita)</span></div>';
+  }
+  /** Curva de aderência: o IAH de cada período e o acumulado da obra. Faixa verde = 95% a 105%. */
+  function repIahSVG(g,W){
+    if(!repIahTem(g))return '<div class="note">Sem previsto até a semana de referência: não há IAH para calcular.</div>';
+    var per=g.iahs, n=per.length, e=repIahEscala(g), pl=44, pr=16, pt=16, gwT=(W-pl-pr)/n, pb=g.mes?22:(gwT<30?48:36), H=220;
+    var iw=W-pl-pr, ih=H-pt-pb, gw=iw/n, X=function(i){ return pl+gw*(i+0.5); };
+    var Y=function(v){ return pt+ih*(1-(v-e.min)/(e.max-e.min)); }, cid='repIah'+Math.random().toString(36).slice(2,8);
+    var s='<defs><clipPath id="'+cid+'"><rect x="'+pl+'" y="'+(pt-3)+'" width="'+iw+'" height="'+(ih+6)+'"/></clipPath></defs>'+
+      '<rect x="'+pl+'" y="'+Y(105).toFixed(1)+'" width="'+iw+'" height="'+(Y(95)-Y(105)).toFixed(1)+'" fill="var(--good)" opacity=".16"/>';
+    for(var k=0;k<=4;k++){ var v0=e.min+(e.max-e.min)*k/4;
+      s+='<line x1="'+pl+'" y1="'+Y(v0).toFixed(1)+'" x2="'+(W-pr)+'" y2="'+Y(v0).toFixed(1)+'" stroke="var(--line)"/><text class="axm" x="'+(pl-5)+'" y="'+(Y(v0)+3).toFixed(1)+'" text-anchor="end">'+fmtBR(Math.round(v0))+'%</text>'; }
+    s+='<line x1="'+pl+'" y1="'+Y(100).toFixed(1)+'" x2="'+(W-pr)+'" y2="'+Y(100).toFixed(1)+'" stroke="var(--good)" stroke-width="1.3" stroke-dasharray="5 3"/>'+
+      repHistEixo(per,g.mes,X,gw,pt+ih,pl,W-pr);
+    var linha=function(c,cor,trac,nome){
+      var p='', cai=false, pts=''; per.forEach(function(x,i){
+        var v=x[c]; if(v==null){ cai=false; return; }
+        p+=(cai?'L':'M')+X(i).toFixed(1)+' '+Y(v).toFixed(1)+' '; cai=true;
+        pts+='<circle cx="'+X(i).toFixed(1)+'" cy="'+Y(v).toFixed(1)+'" r="'+(trac?1.8:3)+'" fill="'+cor+'"><title>'+escAttr(nome+' · '+x.lab+': '+fmtDec(v,1)+'%')+'</title></circle>';
+      });
+      return '<path d="'+p+'" fill="none" stroke="'+cor+'" stroke-width="'+(trac?1.8:2.4)+'"'+(trac?' stroke-dasharray="6 4"':'')+'/>'+pts;
+    };
+    s+='<g clip-path="url(#'+cid+')">'+linha('iahAc','var(--muted)',true,'IAH acumulado da obra')+linha('iah','#'+REP_COR.col,false,repHistIahRot(g))+'</g>';
+    var passo=Math.ceil(36/gw);
+    per.forEach(function(x,i){
+      if(x.iah==null||!repPasso(i,n,passo))return;
+      var y=Y(Math.min(x.iah,e.max)), ant=i?per[i-1].iah:null, baixo=(ant!=null&&ant>x.iah&&Y(e.min)-y>16)||y<pt+10;
+      s+='<text style="font-size:9px;font-weight:700;'+REP_HALO+'" fill="#'+REP_COR.col+'" x="'+X(i).toFixed(1)+'" y="'+(y+(baixo?13:-7)).toFixed(1)+'" text-anchor="middle">'+fmtDec(x.iah,1)+'%</text>';
+    });
+    return '<svg class="chart" viewBox="0 0 '+W+' '+H+'" style="width:100%;height:auto">'+s+'</svg>'+
+      '<div class="legend" style="margin-top:2px"><span><span class="swatch" style="background:#'+REP_COR.col+'"></span>'+repHistIahRot(g)+'</span>'+
+      '<span><span class="swatch" style="background:var(--muted);height:3px"></span>'+repIahAcRot(g,e)+'</span>'+
+      '<span><span class="swatch" style="background:var(--good);opacity:.4"></span>Faixa de 95% a 105%</span></div>';
+  }
   function repHistCard(G,k,d){
     var g=G[k];
     if(!g.tem)return '<div class="card" style="margin-bottom:12px"><div class="eyebrow">Histograma realizado — '+g.rot+'</div><div class="note">Sem previsto nem realizado na janela.</div></div>';
-    var n=d.janela.length, tp=g.totP[n-1], tr=g.totR[n-1];
+    var n=g.n, tp=g.totP[n-1], tr=g.totR[n-1], largo=g.per.length>14;
     var corIah=function(p,r){ return 'var(--'+({good:'good',warn:'warn',crit:'crit',info:'muted'})[repIahCls(p,r)]+')'; };
     var linhas=g.lista.map(function(l){
       var df=l.r-l.p;
@@ -13086,24 +13240,23 @@
         '<td class="r mono" style="color:var('+(df<0?'--crit':(df>0?'--good':'--muted'))+')">'+repSinal(df)+fmtBR(Math.abs(df))+'</td>'+
         '<td class="r mono" style="color:'+corIah(l.p,l.r)+'">'+repIahTxt(l.p,l.r)+'</td></tr>';
     }).join('');
+    var mRef=g.mes?g.per.filter(function(x){ return x.ref; })[0]:null;
+    var hist='<div class="note" style="margin:0 0 4px">Total de '+g.un+' '+repHistVRot(g)+' · linhas: acumulado desde a 1ª semana da obra'+(g.per.some(function(x){ return x.parcial; })?(' · o mês em curso conta só as semanas até '+d.labRef):'')+'</div>'+repHistSVG(g,largo?1240:620);
+    var iah='<div class="note" style="margin:0 0 4px">Curva de aderência — IAH = realizado ÷ previsto, até '+d.labRef+'</div>'+repIahSVG(g,620);
+    var tab='<div><div class="note" style="margin:0 0 4px">Semana '+d.labRef+' — previsto '+fmtBR(tp)+', realizado '+fmtBR(tr)+'</div>'+
+          '<div class="tbl-wrap" style="max-height:'+(largo?260:520)+'px"><table class="edtbl" style="min-width:0;font-size:12px"><thead><tr><th>Recurso</th><th class="r">Previsto</th><th class="r">Realizado</th><th class="r">Dif.</th><th class="r">IAH</th></tr></thead><tbody>'+
+          linhas+'<tr style="font-weight:700;background:var(--elev)"><td>Total</td><td class="r mono">'+fmtBR(tp)+'</td><td class="r mono">'+fmtBR(tr)+'</td><td class="r mono">'+repSinal(tr-tp)+fmtBR(Math.abs(tr-tp))+'</td>'+
+          '<td class="r mono" style="color:'+corIah(tp,tr)+'">'+repIahTxt(tp,tr)+'</td></tr></tbody></table></div></div>';
     return '<div class="card" style="margin-bottom:12px"><div class="eyebrow" style="margin-bottom:6px">Histograma realizado — '+g.rot+'</div>'+
       '<div class="kpis" style="margin-bottom:10px">'+
         kpi(repIahCls(tp,tr),'IAH em '+d.labRef,repIahTxt(tp,tr),fmtBR(tr)+' realizado ÷ '+fmtBR(tp)+' previsto')+
-        kpi(repIahCls(g.janP,g.janR),'IAH no período',repIahTxt(g.janP,g.janR),n+' semana(s) da janela')+
-        kpi(repIahCls(g.acP,g.acR),'IAH acumulado da obra',repIahTxt(g.acP,g.acR),'da 1ª semana até '+d.labRef)+
+        (mRef?kpi(repIahCls(mRef.iahP,mRef.iahR),'IAH em '+mRef.lab,repIahTxt(mRef.iahP,mRef.iahR),(g.v==='mes'?'pico do mês':'média do mês')+(mRef.parcial?(', até '+d.labRef):'')):'')+
+        kpi(repIahCls(g.janP,g.janR),'IAH no intervalo',repIahTxt(g.janP,g.janR),n+' semana(s) até '+d.labRef)+
+        kpi(repIahCls(g.acP,g.acR),'IAH acumulado da obra',repIahTxt(g.acP,g.acR),fmtBR(Math.round(g.acR))+' realizado ÷ '+fmtBR(Math.round(g.acP))+' previsto')+
       '</div>'+
-      '<div class="grid g2" style="gap:12px;align-items:start">'+
-        '<div><div class="note" style="margin:0 0 4px">Total de '+g.un+' por semana · IAH = realizado ÷ previsto</div>'+
-          repBarrasSVG(d.janela.map(function(w){ return rotSem(mondayOf(w)); }),
-            [{nome:'Previsto',cor:REP_COR.histPrev,vals:g.totP},{nome:'Realizado',cor:REP_COR.col,vals:g.totR}],
-            {fmt:function(v){ return fmtBR(Math.round(v)); },subRot:'IAH',
-             sub:g.totP.map(function(p,i){ return p>0?repIahTxt(p,g.totR[i]):''; }),
-             subCor:g.totP.map(function(p,i){ return corIah(p,g.totR[i]); })})+'</div>'+
-        '<div><div class="note" style="margin:0 0 4px">Semana '+d.labRef+' — previsto '+fmtBR(tp)+', realizado '+fmtBR(tr)+'</div>'+
-          '<div class="tbl-wrap" style="max-height:300px"><table class="edtbl" style="min-width:0;font-size:12px"><thead><tr><th>Recurso</th><th class="r">Previsto</th><th class="r">Realizado</th><th class="r">Dif.</th><th class="r">IAH</th></tr></thead><tbody>'+
-          linhas+'<tr style="font-weight:700;background:var(--elev)"><td>Total</td><td class="r mono">'+fmtBR(tp)+'</td><td class="r mono">'+fmtBR(tr)+'</td><td class="r mono">'+repSinal(tr-tp)+fmtBR(Math.abs(tr-tp))+'</td>'+
-          '<td class="r mono" style="color:'+corIah(tp,tr)+'">'+repIahTxt(tp,tr)+'</td></tr></tbody></table></div></div>'+
-      '</div></div>';
+      (largo?('<div style="margin-bottom:12px">'+hist+'</div><div class="grid g2" style="gap:12px;align-items:start"><div>'+iah+'</div>'+tab+'</div>')
+            :('<div class="grid g2" style="gap:12px;align-items:start"><div>'+hist+'<div style="margin-top:12px">'+iah+'</div></div>'+tab+'</div>'))+
+      '</div>';
   }
   function repHTML(){
     if(!SERV.length||!LOTS.length)return '<div class="card"><div class="note">Cadastre serviços, lotes e quantidades para montar o report.</div></div>';
@@ -13119,8 +13272,8 @@
       '<div class="field" style="margin:0"><label>Histograma</label><select class="inp" id="repHistSel" style="width:230px">'+
         [['ambos','Mão de obra e equipamentos'],['mo','Só mão de obra'],['equip','Só equipamentos']].map(function(o){
           return '<option value="'+o[0]+'"'+(c.hist===o[0]?' selected':'')+'>'+o[1]+'</option>'; }).join('')+'</select></div>'+
-      '<div class="field" style="margin:0"><label>Previsto nas curvas</label><select class="inp" id="repPrev" style="width:200px" title="Vale para as curvas, as barras, o IDP e os slides">'+
-        '<option value="0"'+(c.soExec?'':' selected')+'>Contratual e executivo</option><option value="1"'+(c.soExec?' selected':'')+'>Só executivo</option></select></div>'+
+      '<div class="field" style="margin:0"><label>Visão do histograma</label><select class="inp" id="repHistV" style="width:270px" title="Por semana ou por mês. O acumulado é sempre soma de semanas.">'+
+        REP_HIST_VIS.map(function(o){ return '<option value="'+o[0]+'"'+(c.histV===o[0]?' selected':'')+'>'+o[1]+'</option>'; }).join('')+'</select></div>'+
       '<button class="btn primary" id="repPptx" style="margin-left:auto">📊 Gerar apresentação (.pptx)</button></div>'+
       '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:12px">'+REP_BLOCOS.map(function(b){
         var on=!!c.blocos[b[0]];
@@ -13205,7 +13358,7 @@
     var re=function(){ repGrava(); renderTorreTab(); };
     var j=document.getElementById('repJanela'); if(j)j.addEventListener('change',function(){ c.janela=+j.value||6; re(); });
     var r=document.getElementById('repRef'); if(r)r.addEventListener('change',function(){ c.ref=+r.value||0; re(); });
-    var pv=document.getElementById('repPrev'); if(pv)pv.addEventListener('change',function(){ c.soExec=pv.value==='1'; re(); });
+    var hv=document.getElementById('repHistV'); if(hv)hv.addEventListener('change',function(){ c.histV=hv.value; re(); });
     var h=document.getElementById('repHistSel'); if(h)h.addEventListener('change',function(){ c.hist=h.value; re(); });
     document.querySelectorAll('[data-repbloco]').forEach(function(cb){
       cb.addEventListener('change',function(){ c.blocos[cb.getAttribute('data-repbloco')]=cb.checked; re(); });
@@ -13331,29 +13484,45 @@
   }
   function repSlideHist(deck,d,G,k){
     var g=G[k]; if(!g.tem)return;
-    var n=d.janela.length, tp=g.totP[n-1], tr=g.totR[n-1], df=tr-tp;
+    var n=g.n, tp=g.totP[n-1], tr=g.totR[n-1], df=tr-tp;
     var titulo=g.rot+' em '+d.labRef+': '+fmtBR(tr)+' '+g.un+' no realizado'+
       (df===0?', em linha com o previsto':(', '+fmtBR(Math.abs(df))+(df<0?' abaixo':' acima')+' do previsto ('+fmtBR(tp)+')'));
+    var nP=g.per.length, largo=nP>14;
     var corpo=pxCabecalho('Report · Histograma realizado · '+g.rot,titulo,
-      'IAH (realizado ÷ previsto): '+d.labRef+' '+repIahTxt(tp,tr)+' · período '+repIahTxt(g.janP,g.janR)+' · acumulado da obra '+repIahTxt(g.acP,g.acR)+' · intervalo de '+n+' semanas');
-    var id=10, rels=[];
-    corpo+=pxTituloBloco(id++,PXG.esqX,pxCm(4.94),PXG.esqW,g.rot,', '+g.un+' por semana, previsto × realizado');
-    var szR=n<=6?1000:(n<=8?850:700);
-    rels.push({tipo:'chart',i:deck.chart({cats:d.janela.map(function(w){ return rotSem(mondayOf(w)); }),semEixoY:true,semGrade:true,szLegenda:1000,aba:'Histograma',series:[
-      {nome:'Previsto',vals:g.totP,cor:REP_COR.histPrev,rotulo:true,corRotulo:PXC.tinta,posRotulo:'outEnd',szRotulo:szR,fmtRotulo:'#,##0;-#,##0;;'},
-      {nome:'Realizado',vals:g.totR,cor:REP_COR.col,rotulo:true,corRotulo:PXC.tinta,posRotulo:'outEnd',szRotulo:szR,fmtRotulo:'#,##0;-#,##0;;'}]})});
-    corpo+=pxGraficoFrame(id++,PXG.esqX,pxCm(5.71),PXG.esqW,pxCm(10.4),'rId2');
-    // IAH semana a semana, embaixo do gráfico
-    var iahCor=function(p,r){ var k=repIahCls(p,r); return k==='good'?PXC.verde:(k==='warn'?'9A6700':(k==='crit'?PXC.vermelho:PXC.fraca)); };
-    var cI0=pxCm(2.2), cIN=Math.floor((PXG.esqW-cI0)/n), colsI=[cI0]; d.janela.forEach(function(){ colsI.push(cIN); });
-    var szI=n>8?650:800;
-    corpo+=pxTabela(id++,PXG.esqX,pxCm(16.3),colsI,[
-      [{t:'SEMANA'}].concat(d.janela.map(function(w){ return {t:rotSem(mondayOf(w)),al:'ctr'}; })),
-      [{t:'IAH',al:'l',b:true}].concat(g.totP.map(function(p,i){ return {t:repIahTxt(p,g.totR[i]),al:'ctr',b:true,cor:iahCor(p,g.totR[i])}; }))],
-      {alt:pxCm(0.62),sz:szI,szCab:Math.min(700,szI),marH:18000,spcCab:0});
+      'IAH (realizado ÷ previsto): '+d.labRef+' '+repIahTxt(tp,tr)+' · últimas '+n+' semanas '+repIahTxt(g.janP,g.janR)+' · acumulado da obra '+repIahTxt(g.acP,g.acR)+
+      ' · gráfico '+repHistVRot(g)+(g.v==='sem'?'':', obra inteira'));
+    var id=10, rels=[], iahCor=function(p,r){ var k=repIahCls(p,r); return k==='good'?PXC.verde:(k==='warn'?'9A6700':(k==='crit'?PXC.vermelho:PXC.fraca)); };
+    var graf=function(i,x,y,w,h){ rels.push({tipo:'chart',i:i}); corpo+=pxGraficoFrame(id++,x,y,w,h,'rId'+(rels.length+1)); };
+    var hW=largo?PXG.regW:PXG.esqW, meses=function(a){ return g.mes?null:a.map(function(x){ return x.grupo; }); };
+    corpo+=pxTituloBloco(id++,PXG.esqX,pxCm(4.75),hW,g.rot,', '+g.un+' '+repHistVRot(g));
+    var rB={rotulo:true,corRotulo:PXC.tinta,posRotulo:'outEnd',szRotulo:nP<=6?900:(nP<=10?750:(nP<=24?650:600)),rotuloEmPe:nP>(largo?24:10),fmtRotulo:'#,##0;-#,##0;;'};
+    graf(deck.chart({cats:g.per.map(function(x){ return x.lab; }),grupos:meses(g.per),semEixoY:true,semGrade:true,limpo:true,szLegenda:900,aba:'Histograma',series:[
+      Object.assign({nome:'Previsto',vals:g.per.map(function(x){ return x.p; }),cor:REP_COR.histPrev},rB),
+      Object.assign({nome:'Realizado',vals:g.per.map(function(x){ return x.r; }),cor:REP_COR.col},rB),
+      {nome:'Previsto acumulado',tipo:'line',eixo2:true,cor:'6B7280',vals:repArr(g.per.map(function(x){ return x.acP; }),0)},
+      {nome:'Realizado acumulado',tipo:'line',eixo2:true,solida:true,marcador:!largo,cor:REP_COR.real,vals:repArr(g.per.map(function(x){ return x.acR; }),0)}]}),
+      PXG.esqX,pxCm(5.4),hW,pxCm(largo?7.3:6.9));
+    // curva de aderência
+    var yI=largo?12.8:12.4;
+    corpo+=pxTituloBloco(id++,PXG.esqX,pxCm(yI),PXG.esqW,'Curva de aderência',' — IAH até '+d.labRef);
+    if(repIahTem(g)){
+      var e=repIahEscala(g), A=g.iahs, nA=A.length, cte=function(v){ return A.map(function(){ return v; }); }, pas=Math.ceil(nA/(g.mes?12:11));
+      graf(deck.chart({cats:A.map(function(x){ return x.lab; }),grupos:meses(A),numFmt:'0"%"',yMin:e.min,yMax:e.max,passo:(e.max-e.min)>80?20:10,semGrade:true,limpo:true,szLegenda:800,legendaSem:[0,1],aba:'IAH',series:[
+        {nome:'Base da faixa',tipo:'area',cor:'FFFFFF',vals:cte(95)},{nome:'Faixa de 95% a 105%',tipo:'area',cor:'D7EFE1',vals:cte(10)},
+        {nome:repIahAcRot(g,e),tipo:'line',cor:'6B7280',vals:repArr(A.map(function(x){ return x.iahAc; }),1)},
+        {nome:repHistIahRot(g),tipo:'line',solida:true,marcador:true,cor:REP_COR.col,rotulo:true,rotuloLinha:true,corRotulo:REP_COR.col,posRotulo:'t',szRotulo:nA<=8?900:700,fmtRotulo:'0.0"%"',
+         posPonto:A.map(function(x,i){
+           if(x.iah==null||x.iah>e.max||!repPasso(i,nA,pas))return '';
+           var a=i?A[i-1].iah:null; return (a!=null&&a>x.iah&&x.iah-e.min>0.2*(e.max-e.min))?'b':'t';
+         }),vals:repArr(A.map(function(x){ return x.iah; }),1)}]}),
+        PXG.esqX,pxCm(yI+0.6),PXG.esqW,pxCm(largo?4.6:4.95));
+    } else corpo+=pxTexto(id++,PXG.esqX,pxCm(yI+1.6),PXG.esqW,pxCm(1),'Sem previsto até a semana de referência: não há IAH para calcular.',{sz:1000,cor:PXC.fraca,anchor:'ctr'});
+    corpo+=pxTexto(id++,PXG.esqX,pxCm(18.05),PXG.regW,pxCm(0.6),'IAH = realizado ÷ previsto; faixa verde de 95% a 105%. Acumulado (eixo à direita) desde a 1ª semana, até '+d.labRef+': previsto '+fmtBR(Math.round(g.acP))+', realizado '+fmtBR(Math.round(g.acR))+'.'+
+      (g.per.some(function(x){ return x.parcial; })?' O mês em curso conta só as semanas até '+d.labRef+'.':''),{sz:850,cor:PXC.fraca,anchor:'ctr'});
     var cardH=pxCm(13.1);
-    corpo+=pxCard(id,PXG.dirX,PXG.corpoY,PXG.dirW,cardH,(g.rot+' · '+d.labRef).toUpperCase(),PXH.tarja,PXC.escuro); id+=3;
-    var MAXL=22, lst=g.lista.slice(), resto=[];
+    if(largo)corpo+=pxTituloBloco(id++,PXG.dirX,pxCm(yI),PXG.dirW,g.rot,' em '+d.labRef+', por recurso');
+    else{ corpo+=pxCard(id,PXG.dirX,PXG.corpoY,PXG.dirW,cardH,(g.rot+' · '+d.labRef).toUpperCase(),PXH.tarja,PXC.escuro); id+=3; }
+    var MAXL=largo?9:22, lst=g.lista.slice(), resto=[];
     if(lst.length>MAXL){ resto=lst.slice(MAXL-1); lst=lst.slice(0,MAXL-1); }
     var lin=function(nome,p,r,o){
       o=o||{}; var c=pxDifCel(r-p,o.fundo||''); if(o.b)c.b=true;
@@ -13364,6 +13533,11 @@
     lst.forEach(function(l){ linhas.push(lin(l.nome.length>46?(l.nome.slice(0,44)+'…'):l.nome,l.p,l.r)); });
     if(resto.length){ var rp=0, rr=0; resto.forEach(function(l){ rp+=l.p; rr+=l.r; }); linhas.push(lin('outros ('+resto.length+')',rp,rr)); }
     linhas.push(lin('TOTAL',tp,tr,{b:true,fundo:PXC.cabec}));
+    if(largo){   // a tabela divide o rodapé com a curva de aderência: os maiores e o resto somado
+      var l0=Math.round(PXG.dirW*0.46), lN=Math.round((PXG.dirW-l0)/4);
+      corpo+=pxTabela(id++,PXG.dirX,pxCm(yI+0.7),[l0,lN,lN,lN,lN],linhas,{alt:pxCm(0.4),sz:700,szCab:600,marV:0,marH:25400,spcCab:0});
+      deck.add(corpo,rels); return;
+    }
     var c0=Math.round(PXG.tabW*0.44), cN=Math.round((PXG.tabW-c0)/4);
     var nL=linhas.length-1, util=cardH-PXG.tabDY-pxCm(1.15);
     var alt=Math.max(pxCm(0.3),Math.min(pxCm(0.62),Math.round(util/(nL+1.6))));
@@ -21572,7 +21746,7 @@
         '<td class="lk lk2 mono">'+brDate(x.iso)+'</td>'+
         '<td style="text-align:right"><input class="einp rs-i" data-k="sem" data-i="'+i+'" value="'+rsemFmt(x.sem)+'"'+(ro?' disabled':'')+' style="width:72px;text-align:right"></td>'+
         '<td style="text-align:right"><input class="einp rs-i" data-k="ac" data-i="'+i+'" value="'+rsemFmt(x.ac)+'"'+(ro?' disabled':'')+' style="width:78px;text-align:right"></td>'+
-        '<td class="mono" style="text-align:right;color:var(--muted)">'+rsemFmt(x.c)+'</td>'+
+        (CURVA_CONTRATUAL?('<td class="mono" style="text-align:right;color:var(--muted)">'+rsemFmt(x.c)+'</td>'):'')+
         '<td class="mono" style="text-align:right;color:var(--muted)">'+rsemFmt(x.e)+'</td>'+
         '<td style="color:var(--muted);font-size:11px">'+(x.plano?'plano':'antes do plano')+'</td>'+
       '</tr>';
@@ -21585,7 +21759,7 @@
           'Digite o avanço de cada semana em % da obra. O acumulado é a soma, e é ele que a curva desenha e a emenda com o plano usa — as duas colunas são editáveis e uma recalcula a outra.'+
           '<br><br>É o mesmo lugar que a importação da planilha grava: importar sobrescreve, digitar ajusta. '+
           'As semanas antes da largada do plano estão aqui de propósito — é o avanço que a plataforma não tem como calcular.'+
-          (temImp?'':'<br><br>Nenhuma Curva S importada ainda: as colunas Contratual e Executiva ficam vazias até você importar a planilha.')+
+          (temImp?'':'<br><br>Nenhuma Curva S importada ainda: '+(CURVA_CONTRATUAL?'as colunas Contratual e Executiva ficam vazias':'a coluna Executiva fica vazia')+' até você importar a planilha.')+
           '</span></span></div>'+
         '<div class="note" style="margin:4px 0 0" id="rsemResumo"></div></div>'+
         (ro?'':'<button class="btn primary" id="rsemSave" disabled>💾 Salvar realizado</button>')+
@@ -21596,7 +21770,7 @@
         '<th class="lk lk0"></th><th class="lk lk1">Semana</th><th class="lk lk2">Segunda</th>'+
         '<th style="text-align:right">Realizado<br>semanal %</th>'+
         '<th style="text-align:right">Realizado<br>acum. %</th>'+
-        '<th style="text-align:right">Contratual<br>acum. %</th>'+
+        (CURVA_CONTRATUAL?'<th style="text-align:right">Contratual<br>acum. %</th>':'')+
         '<th style="text-align:right">Executiva<br>acum. %</th>'+
         '<th>Período</th>'+
       '</tr></thead><tbody>'+corpo+'</tbody></table></div></div>';
@@ -22520,6 +22694,9 @@
    * cronograma daqui. São versões diferentes do mesmo compromisso, e ver as três juntas é o
    * ponto: dá pra enxergar o quanto o plano de hoje já se afastou do que foi contratado e do
    * que a revisão anterior previa. */
+  /* Contratual desligada (dez/2026): a maioria das obras não tem essa curva fechada. O que foi
+   * importado continua guardado; para ela voltar a aparecer em todo lugar, basta true aqui. */
+  var CURVA_CONTRATUAL=false;
   var CURVAS_DEF=[
     {id:'contratual', rot:'Contratual',          cor:'var(--crit)', w:1.5, dash:'',    ref:true },
     {id:'execPlan',   rot:'Executiva da planilha',cor:'var(--c5)',  w:1.2, dash:'1 2', ref:true },
@@ -22545,10 +22722,10 @@
     };
     var ref=(sel==='total')?histCurvaNoEixo(eixo):null;
     return {
-      contratual: ref?ref.contratual:desloca(curveSeries(data.cliente,sel)),
+      contratual: !CURVA_CONTRATUAL?null:(ref?ref.contratual:desloca(curveSeries(data.cliente,sel))),
       execPlan:   ref?ref.executiva:null,
       execAtual:  desloca(curveSeries(data.executivo,sel)),
-      base:       ref?desloca(curveSeries(data.cliente,sel)):null,
+      base:       (CURVA_CONTRATUAL&&ref)?desloca(curveSeries(data.cliente,sel)):null,
       projecao:   data.projetado?desloca(curveSeries(data.projetado,sel)):null,
       realizado:  (function(){
         /* Realizado é um só: o da planilha até onde ela vai, o do app dali em diante. Duas
@@ -22596,7 +22773,9 @@
     var refEl=document.getElementById('cvRef');
     if(refEl){
       var c=histCurva();
-      refEl.innerHTML=(c
+      refEl.innerHTML=(!CURVA_CONTRATUAL
+        ? (c?('Executiva da planilha: <b>'+escAttr(c.fonte||'arquivo importado')+'</b> — ponderada por venda.'):('Previsto: <b>'+escAttr(refRotulo())+'</b>.'))
+        : c
         ? ('Contratual e executiva da planilha: <b>'+escAttr(c.fonte||'arquivo importado')+'</b> — ponderadas por venda.')
         : ('Sem Curva S importada — a contratual usa a <b>'+(data.baseline?('linha de base '+data.baseline.revisao):'nenhuma linha de base')+'</b> daqui.'))+
         (data.pacote?(' &nbsp;·&nbsp; Pacote: <b>'+data.pacote+'</b>'):'');
@@ -22617,11 +22796,11 @@
     if(cardsEl){
       var html='';
       html+=kpiCardCv('good','Físico realizado',vReal.toFixed(1)+'%','acumulado · '+atRot);
-      html+=vContrat!=null?kpiCardCv('crit','Previsto contratual',vContrat.toFixed(1)+'%',histCurva()?'curva contratual da planilha':'linha de base daqui')
+      if(CURVA_CONTRATUAL)html+=vContrat!=null?kpiCardCv('crit','Previsto contratual',vContrat.toFixed(1)+'%',histCurva()?'curva contratual da planilha':'linha de base daqui')
                           :kpiCardCv('mut','Previsto contratual','—','sem contratual importada nem linha de base');
       html+=vExec!=null?kpiCardCv('warn','Previsto executivo',vExec.toFixed(1)+'%','cronograma atual daqui')
                        :kpiCardCv('mut','Previsto executivo','—','fora do horizonte do plano');
-      html+=idpContrat!=null?kpiCardCv('crit','IDP contratual',idpContrat.toFixed(2),'realizado ÷ previsto contratual')
+      if(CURVA_CONTRATUAL)html+=idpContrat!=null?kpiCardCv('crit','IDP contratual',idpContrat.toFixed(2),'realizado ÷ previsto contratual')
                             :kpiCardCv('mut','IDP contratual','—','sem previsto contratual');
       html+=idpExec!=null?kpiCardCv('warn','IDP executivo',idpExec.toFixed(2),'realizado ÷ previsto executivo')
                          :kpiCardCv('mut','IDP executivo','—','sem previsto executivo');
@@ -22666,7 +22845,7 @@
      * pra olhar outra semana, e deixar estes dois presos em hoje fazia a tela mostrar duas
      * semanas diferentes ao mesmo tempo. Hoje continua marcado quando cai na janela. */
     var wC=(wSel>0&&wSel<=data.tw)?wSel:hojeW;
-    var cCliente=curveSeries(data.cliente,sel), cExec=curveSeries(data.executivo,sel), cReal=curveSeries(data.real,sel);
+    var cCliente=CURVA_CONTRATUAL?curveSeries(data.cliente,sel):null, cExec=curveSeries(data.executivo,sel), cReal=curveSeries(data.real,sel);
     var weeks=[]; for(var w=wC-3;w<=wC+3;w++)weeks.push(w);
     var tit=document.getElementById('cvBarsTit');
     if(tit)tit.textContent='Previsto × realizado por semana (±3 semanas de '+rotSem(mondayOf(wC))+')';
@@ -22703,7 +22882,7 @@
     var el=document.getElementById('cvIdp'); if(!el)return;
     var hojeW=data.hojeW>0?data.hojeW:1;
     var wC=(wSel>0&&wSel<=data.tw)?wSel:hojeW;   // a escolhida fecha a serie, na direita
-    var cCliente=curveSeries(data.cliente,sel), cExec=curveSeries(data.executivo,sel), cReal=curveSeries(data.real,sel);
+    var cCliente=CURVA_CONTRATUAL?curveSeries(data.cliente,sel):null, cExec=curveSeries(data.executivo,sel), cReal=curveSeries(data.real,sel);
     var weeks=[]; for(var w=wC-5;w<=wC;w++)weeks.push(w);
     var titI=document.getElementById('cvIdpTit');
     if(titI)titI.textContent='IDP — Índice de Desempenho de Prazo por semana (até '+rotSem(mondayOf(wC))+')';
@@ -22728,7 +22907,8 @@
     [minV,1,maxV].forEach(function(val){ s+='<text x="'+(pl-4)+'" y="'+(yy(val)+2.5)+'" text-anchor="end" font-size="7" fill="var(--muted)">'+val.toFixed(2)+'</text>'; });
     function path(key){var d='',started=false;for(var j=0;j<vals.length;j++){var v=vals[j][key];if(v==null){started=false;continue;}d+=(started?'L':'M')+xx(j).toFixed(1)+' '+yy(v).toFixed(1)+' ';started=true;}return d;}
     s+='<path d="'+path('cli')+'" fill="none" stroke="var(--ink)" stroke-width="1.6"/>';
-    s+='<path d="'+path('exe')+'" fill="none" stroke="var(--crit)" stroke-width="1.6"/>';
+    var corExe=CURVA_CONTRATUAL?'var(--crit)':'var(--warn)';   // sozinho, o IDP executivo usa a cor do executivo
+    s+='<path d="'+path('exe')+'" fill="none" stroke="'+corExe+'" stroke-width="1.6"/>';
     vals.forEach(function(v,i){
       var wLbl=v.w>=1?(rotSem(mondayOf(v.w))):'—';
       var ehSelI=v.w===wC, ehHojeI=v.w===hojeW;
@@ -22736,7 +22916,7 @@
       s+='<text x="'+xx(i)+'" y="'+(H-5)+'" text-anchor="middle" font-size="8" fill="'+corI+'"'+(ehSelI?' font-weight="700"':'')+'>'+wLbl+
         (ehSelI||ehHojeI?('<title>'+(ehSelI?'Semana selecionada':'')+(ehSelI&&ehHojeI?' · ':'')+(ehHojeI?'Semana de hoje':'')+'</title>'):'')+'</text>';
       if(v.cli!=null)s+='<circle cx="'+xx(i)+'" cy="'+yy(v.cli)+'" r="2.2" fill="var(--ink)"/><text x="'+xx(i)+'" y="'+(yy(v.cli)-4)+'" text-anchor="middle" font-size="6.5" fill="var(--ink)">'+v.cli.toFixed(2)+'</text>';
-      if(v.exe!=null)s+='<circle cx="'+xx(i)+'" cy="'+yy(v.exe)+'" r="2.2" fill="var(--crit)"/><text x="'+xx(i)+'" y="'+(yy(v.exe)+9)+'" text-anchor="middle" font-size="6.5" fill="var(--crit)">'+v.exe.toFixed(2)+'</text>';
+      if(v.exe!=null)s+='<circle cx="'+xx(i)+'" cy="'+yy(v.exe)+'" r="2.2" fill="'+corExe+'"/><text x="'+xx(i)+'" y="'+(yy(v.exe)+9)+'" text-anchor="middle" font-size="6.5" fill="'+corExe+'">'+v.exe.toFixed(2)+'</text>';
     });
     el.setAttribute('viewBox','0 0 '+W+' '+H); el.innerHTML=s;
   }
