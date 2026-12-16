@@ -1507,12 +1507,17 @@
       (async function(){
         var r=await sbTudo(function(){return SB.from('rdo_dia').select('*').eq('obra_id',obraId).order('data',{ascending:false});});
         return r.error?{data:[],semTabela:true}:{data:r.data||[]};
+      })(),
+      /* Avanço por lote × serviço (migração 62): mesma tolerância do RDO. */
+      (async function(){
+        var r=await sbTudo(function(){return SB.from('avanco_lote_servico').select('lote_id,servico_id,eventos').eq('obra_id',obraId).order('id',{ascending:true});});
+        return r.error?{data:null}:{data:r.data||[]};
       })()
     ]);
     res.forEach(function(x){if(x.error)throw x.error;});
     return {obra:res[0].data,svc:res[1].data||[],lot:res[2].data||[],q:res[3].data||[],rec:res[4].data||[],
             apr:res[5].data||[],cen:res[6].data||[],prod:res[7].data||[],apo:res[8].data||[],
-            rdo:res[9].data||[],semRdo:!!res[9].semTabela};
+            rdo:res[9].data||[],semRdo:!!res[9].semTabela,avanco:res[10].data};
   }
   /* Os serviços da obra como estão no banco, guardados quando um cenário é aberto no editor
    * (o SERV passa a ser o do cenário). Serve para comparar a equipe típica do cenário com a
@@ -1545,6 +1550,10 @@
      * RDO em vez de sumir com o campo. */
     RDO_DIA={}; (d.rdo||[]).forEach(function(r){ if(r&&r.data)RDO_DIA[r.data]=r; });
     SEM_TAB_RDO=!!d.semRdo;
+    /* Sem a migração 62 (ou num retrato offline anterior a ela) a regra de avanço fica desligada:
+     * travar em 95% sem ter onde marcar "concluído" deixaria a obra sem saída. */
+    AVANCO={}; SEM_TAB_AVANCO=!d.avanco;
+    (d.avanco||[]).forEach(function(r){ AVANCO[r.lote_id+'::'+r.servico_id]=avOrdena(r.eventos); });
     APOIO=apo.map(function(r){return {id:r.id,n1:r.nivel1||'',n2:r.nivel2||'',n3:r.nivel3||'',cfg:r.config||{}};});
     /* Equipe por macro-grupo (migração 36). Coluna ausente = recurso ainda não disponível;
      * a tela avisa na hora de salvar em vez de quebrar a carga da obra. */
@@ -6335,6 +6344,21 @@
       });
     }
     soma(prev); soma(real);
+    /* O realizado vira o equivalente da regra de avanço: concluído enche o lote, e apontado sem
+     * conclusão para em 95%. */
+    if(avRegra()){
+      var lotIdsR=window._LOTIDS||[];
+      avGrupos(lotInView).forEach(function(g){ if(g.evs.length)cel(real,g.si+'::'+g.li,0); });
+      Object.keys(real).forEach(function(k){
+        var p=k.split('::'), si=+p[0], li=+p[1], a=real[k], cad=orcNum((QTY[li]||[])[si])||0;
+        if(!(cad>0))return;
+        var evs=AVANCO[lotIdsR[li]+'::'+SERV[si].id]||[];
+        for(var w=1;w<=N;w++){
+          var prox=cols[w+1]&&cols[w+1].mon;
+          a[w]=avFrac(a[w]||0,cad,avEvento(evs,prox?prox.toISOString().slice(0,10):null))*cad;
+        }
+      });
+    }
     return {prev:prev,real:real,tw:N,twPlano:maxW,plan0:off,cols:cols,
             mondays:cols.map(function(c){ return c?c.mon:null; })};
   }
@@ -17689,6 +17713,7 @@
         '<div class="note" id="pcCtx" style="min-height:2.4em"></div>'+
         '<label>Data<input class="einp" type="date" id="pcData" value="'+padrao+'" min="'+isoSeg+'" max="'+isoFim+'" style="width:100%"></label>'+
         '<label>Quantidade <span id="pcUn"></span><input class="einp" type="number" id="pcQtd" placeholder="0" style="width:100%;text-align:right"></label>'+
+        (avRegra()?('<div>'+avCamposHTML('pc')+'</div>'):'')+
       '</div><div id="pcHist"></div>'+
       '<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px">'+
         '<button class="btn" id="pcCancel">Fechar</button>'+
@@ -17714,6 +17739,7 @@
        * dois números. E a tabela herdava a largura mínima das tabelas de cadastro (760px):
        * numa caixa de 420px a coluna da data ficava fora da vista, e sobrava só a quantidade. */
       var fq=function(n){ return (+n||0).toLocaleString('pt-BR',{maximumFractionDigits:3}); };
+      if(avRegra())avCamposAviso('pc',avSituacao(li,+selServ.value),+back.querySelector('#pcQtd').value||0);
       var dias={}; daSem.forEach(function(r){ dias[r.data]=1; });
       back.querySelector('#pcHist').innerHTML=daSem.length?(
         '<div class="note" style="margin:12px 0 4px">Lançamentos desta semana ('+fmtDate(seg)+' a '+fmtDate(fim)+'): <b>'+daSem.length+'</b> em '+
@@ -17737,6 +17763,10 @@
       });
     }
     selServ.addEventListener('change',pinta);
+    avCamposWire(back,'pc');
+    back.querySelector('#pcQtd').addEventListener('input',function(){
+      if(avRegra())avCamposAviso('pc',avSituacao(li,+selServ.value),+this.value||0);
+    });
     function fecha(){ back.remove(); }
     back.addEventListener('pointerdown',function(e){ if(e.target===back)fecha(); });
     back.querySelector('#pcCancel').addEventListener('click',fecha);
@@ -17747,15 +17777,261 @@
       if(qtd<=0){ toast('Informe a quantidade.'); return; }
       if(data<isoSeg||data>isoFim){ toast('A data precisa cair dentro da semana desta célula.'); return; }
       var x=svAtual();
+      var av=avCamposLe(back,'pc'); if(!av)return;
+      var volta=await avPerguntaConcluido([{servId:x.id,loteId:loteId}],av.conc||av.p>0); if(!volta)return;
       ok.disabled=true; ok.textContent='Lançando…';
       try{
         var id=await sbCreateProducao(selectedObra.id,{servico_id:x.id,lote_id:loteId,data:data,quantidade:qtd});
         window.PROD_LIST.unshift({id:id,data:data,servId:x.id,loteId:loteId,qtd:qtd});
+        await avDepoisDeLancar(x.id,loteId,data,av,volta);
         fecha(); renderProd(); toast('Produção lançada.');
       }catch(e){ alert('Falha ao lançar: '+((e&&e.message)||e)); ok.disabled=false; ok.textContent='+ Lançar'; }
     });
     pinta();
     var q=back.querySelector('#pcQtd'); if(q)q.focus();
+  }
+  /* ---- Avanço: gravar ---- */
+  function avNomePar(servId,loteId){ var s=servPorId(servId); return (s?s.n:'?')+' em '+loteNomeDe(loteId); }
+  /** Relê a linha antes de gravar: a marcação que outra pessoa fez com a minha tela aberta não
+   *  pode sumir porque a minha cópia é mais antiga. */
+  async function avGrava(servId,loteId,muda){
+    await sbRequireSession();
+    var r=await SB.from('avanco_lote_servico').select('eventos').eq('lote_id',loteId).eq('servico_id',servId);
+    if(r.error)throw r.error;
+    var evs=avOrdena(muda(avOrdena(((r.data||[])[0]||{}).eventos)));
+    var g=await SB.from('avanco_lote_servico').upsert({obra_id:selectedObra.id,lote_id:loteId,servico_id:servId,eventos:evs,
+      updated_at:new Date().toISOString()},{onConflict:'lote_id,servico_id'}).select('lote_id');
+    if(g.error)throw g.error;
+    if(!g.data||!g.data.length)throw new Error('O banco não gravou a marcação de avanço. Normalmente é permissão de escrita nesta obra.');
+    AVANCO[loteId+'::'+servId]=evs;
+  }
+  function avMarca(servId,loteId,ev){
+    ev=Object.assign({por:window._MEU_EMAIL||'',ts:new Date().toISOString()},ev);
+    return avGrava(servId,loteId,function(evs){ return evs.concat([ev]); });
+  }
+  function avApontado(servId,loteId,ate){
+    var t=0; (window.PROD_LIST||[]).forEach(function(r){ if(r.servId===servId&&r.loteId===loteId&&(!ate||r.data<=ate))t+=+r.qtd||0; });
+    return t;
+  }
+  /* ---- Avanço: os campos no lançamento ---- */
+  function avCamposHTML(px){
+    return '<div class="pd-saldo" style="display:flex;gap:12px;align-items:center;flex-wrap:wrap">'+
+      '<label style="display:inline-flex;align-items:center;gap:6px;margin:0;cursor:pointer"><input type="checkbox" id="'+px+'Conc" style="width:16px;height:16px"> Serviço concluído</label>'+
+      '<label style="display:inline-flex;align-items:center;gap:6px;margin:0">ou avanço de <input class="einp" id="'+px+'Perc" type="number" min="1" max="99" step="0.1" placeholder="—" style="width:74px;text-align:right"> %</label>'+
+      '<div class="note" id="'+px+'AvInfo" style="margin:0;flex-basis:100%"></div></div>';
+  }
+  function avCamposWire(el,px){
+    var c=el.querySelector('#'+px+'Conc'), p=el.querySelector('#'+px+'Perc');
+    if(!c||!p)return;
+    c.addEventListener('change',function(){ p.disabled=c.checked; if(c.checked)p.value=''; });
+  }
+  /** Lê os dois campos. null = digitação inválida (já avisou). */
+  function avCamposLe(el,px){
+    var c=el.querySelector('#'+px+'Conc'), p=el.querySelector('#'+px+'Perc');
+    if(!c)return {conc:false,p:null};
+    if(c.checked)return {conc:true,p:null};
+    if(p.value==='')return {conc:false,p:null};
+    var v=+p.value;
+    if(!(v>0&&v<100)){ toast('O avanço informado precisa ficar entre 1 e 99%. Para 100%, marque Serviço concluído.'); return null; }
+    return {conc:false,p:v/100};
+  }
+  function avCamposAviso(px,x,novo){
+    var el=document.getElementById(px+'AvInfo'); if(!el||!x)return;
+    var q=x.q+(novo||0), txt='';
+    if(x.ev&&x.ev.tipo==='concluido')txt='Este serviço já está marcado como concluído neste lote.';
+    else if(!(x.cad>0))txt='<span style="color:var(--warn)">Sem quantidade cadastrada: a produção é gravada, mas não conta no avanço.</span>';
+    else if(x.ev){ if(q/x.ev.qf>AV_TETO)txt='<span style="color:var(--warn)">Chega na quantidade final estimada: marque concluído ou informe um novo %.</span>'; }
+    else if(q>x.cad*1.0005)txt='<span style="color:var(--crit)">Passa do cadastro: marque concluído ou informe o %. Sem isso o avanço fica travado em 95%.</span>';
+    el.innerHTML=txt||'Opcional. O % informado vale sobre o total apontado até aqui.';
+  }
+  /** Lançamento em serviço já concluído: complemento ou reabertura? Resolve 'mantem', 'reabre',
+   *  'nada' (nenhum concluído) ou null (cancelou). */
+  function avPerguntaConcluido(pares,vaiConcluir){
+    var ja=[], visto={};
+    if(avRegra()&&!vaiConcluir)pares.forEach(function(p){
+      var k=p.loteId+'::'+p.servId, e=avEvento(AVANCO[k]);
+      if(e&&e.tipo==='concluido'&&!visto[k]){ visto[k]=1; ja.push(avNomePar(p.servId,p.loteId)+' ('+brDate(e.em)+')'); }
+    });
+    if(!ja.length)return Promise.resolve('nada');
+    return new Promise(function(res){
+      var b=document.createElement('div'); b.className='segmenu-backdrop';
+      b.innerHTML='<div class="segmenu-panel card" style="max-width:480px"><div class="eyebrow" style="margin-bottom:6px">Serviço já concluído</div>'+
+        '<div style="font-size:13px">'+ja.map(escAttr).join('<br>')+'</div>'+
+        '<div class="note" style="margin:8px 0 0">O lançamento é só um complemento, ou o serviço voltou a andar? Reabrindo, o avanço volta a ser calculado pela quantidade.</div>'+
+        '<div style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;margin-top:14px">'+
+        '<button class="btn" data-avr="">Cancelar</button><button class="btn" data-avr="reabre">Lançar e reabrir</button>'+
+        '<button class="btn primary" data-avr="mantem">Lançar e manter concluído</button></div></div>';
+      document.body.appendChild(b);
+      b.querySelectorAll('[data-avr]').forEach(function(x){ x.addEventListener('click',function(){ b.remove(); res(x.getAttribute('data-avr')||null); }); });
+    });
+  }
+  /** Depois de gravar a produção. A marcação falhar não desfaz o lançamento: avisa e segue. */
+  async function avDepoisDeLancar(servId,loteId,data,av,volta){
+    if(!avRegra())return;
+    var evs=AVANCO[loteId+'::'+servId]||[], ev=avEvento(evs), concl=!!(ev&&ev.tipo==='concluido'), novo=null;
+    if(av.conc){ if(!concl)novo={tipo:'concluido',em:data}; }
+    else if(av.p>0){ var q=avApontado(servId,loteId); if(q>0)novo={tipo:'final',em:data,p:av.p,qf:q/av.p}; }
+    else if(concl&&volta==='reabre')novo={tipo:'reaberto',em:data};
+    else if(concl&&volta==='mantem'&&data>ev.em)novo={tipo:'concluido',em:data};
+    if(!novo)return;
+    /* Lançamento retroativo: a marcação nova nunca fica atrás da última, senão não valeria. */
+    var ult=evs.length?evs[evs.length-1].em:'';
+    if(novo.em>todayISO())novo.em=todayISO();   // lançamento com data futura não conclui nada no futuro
+    if(novo.em<ult)novo.em=ult;
+    try{ await avMarca(servId,loteId,novo); }
+    catch(e){ alert('A produção foi lançada, mas a marcação de avanço não gravou: '+((e&&e.message)||e)+'. Marque de novo na aba Avanço.'); }
+  }
+  /* ---- Avanço: a tela ---- */
+  var AV_TELA={f:'',serv:'',obra:''};
+  var AV_FILTROS=[['pend','Pendências'],['andamento','Em andamento'],['final','% informado'],['concluido','Concluídos'],['nao','Não iniciados'],['todos','Todos']];
+  function avPassa(x,f){ return f==='todos'||(f==='pend'?!!x.pend:(x.sit===f)); }
+  function avTelaHTML(){
+    if(!avRegra())
+      return '<div class="banner" style="border-color:var(--crit)"><div>A migração <b>sql/62_avanco_conclusao.sql</b> ainda não rodou no Supabase. '+
+        'Até lá o avanço continua sendo o apontado ÷ quantidade cadastrada. Depois de rodar, recarregue a página.</div></div>';
+    var L=avLista();
+    if(!L.length)return '<div class="card"><div class="note">Nenhum lote com quantidade cadastrada nem produção lançada.</div></div>';
+    var nPend=L.filter(function(x){ return x.pend; }).length, ob=(selectedObra&&selectedObra.id)||'';
+    if(AV_TELA.obra!==ob){ AV_TELA.obra=ob; AV_TELA.serv=''; if(AV_TELA.f!=='pend')AV_TELA.f=''; }
+    if(!AV_TELA.f)AV_TELA.f=nPend?'pend':'todos';
+    var ro=isReadOnly();
+    var chips=AV_FILTROS.map(function(f){
+      return '<button class="subtab'+(AV_TELA.f===f[0]?' active':'')+'" data-avf="'+f[0]+'">'+f[1]+' <span style="opacity:.6;font-weight:500">'+
+        L.filter(function(x){ return avPassa(x,f[0]); }).length+'</span></button>';
+    }).join('');
+    var V=L.filter(function(x){ return avPassa(x,AV_TELA.f)&&(!AV_TELA.serv||x.servId===AV_TELA.serv); });
+    var sit=function(x){
+      var s;
+      if(x.ev&&x.ev.tipo==='concluido')s='<span class="pill good">✓ Concluído</span>';
+      else if(x.ev)s='<span class="pill mut">% informado</span>';
+      else if(x.sit==='nao')s='<span class="pill mut">Não iniciado</span>';
+      else s='<span class="pill mut">Em andamento</span>';
+      if(x.ev)s+=' <span class="note" style="margin:0" title="'+escAttr(x.ev.por||'')+'">'+brDate(x.ev.em)+(x.ev.por?(' · '+escAttr(String(x.ev.por).split('@')[0])):'')+'</span>';
+      if(x.pend)s+='<div class="note" style="margin:3px 0 0;color:var(--warn)" title="'+escAttr(AV_PEND[x.pend][1])+'"><b>'+AV_PEND[x.pend][0]+'</b></div>';
+      return s;
+    };
+    var linhas=V.map(function(x){
+      var dif=x.q-x.cad, u=escAttr(x.sv.u||''), k=x.loteId+'::'+x.servId, concl=x.ev&&x.ev.tipo==='concluido';
+      return '<tr>'+(ro?'':'<td style="width:26px">'+(concl?'':'<input type="checkbox" data-avsel="'+k+'">')+'</td>')+
+        '<td><span style="display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:6px;background:'+svcColor(x.sv)+'"></span>'+escAttr(x.sv.n)+'</td><td>'+escAttr(LOTS[x.li])+'</td>'+
+        '<td class="r mono">'+(x.cad>0?fmtBR(x.cad)+' '+u:'—')+'</td><td class="r mono">'+fmtBR(x.q)+' '+u+'</td>'+
+        '<td class="r mono"'+(x.cad>0&&dif>0.5?' style="color:var(--warn)"':'')+'>'+(x.cad>0?((dif>0.5?'+':'')+fmtBR(dif)):'—')+'</td>'+
+        '<td class="r mono"><b>'+(x.cad>0?(fmtDec(100*x.frac,1)+'%'):'não conta')+'</b></td>'+
+        '<td class="r mono">'+(x.cad>0||x.ev?fmtBR(x.saldo):'—')+'</td>'+
+        '<td>'+sit(x)+'</td>'+
+        '<td style="white-space:nowrap">'+(ro?'':((concl?'':'<button class="btn" data-avconc="'+k+'" style="padding:3px 9px;font-size:11.5px">✓ Concluir</button> ')+
+          '<button class="btn" data-avabre="'+k+'" style="padding:3px 9px;font-size:11.5px">'+(concl?'Alterar':'Informar %')+'</button>'))+'</td></tr>';
+    }).join('');
+    var dica=AV_TELA.f==='pend'&&V.length?('<div class="note" style="margin:0 0 8px">'+
+      Object.keys(AV_PEND).filter(function(p){ return V.some(function(x){ return x.pend===p; }); })
+        .map(function(p){ return '<b>'+AV_PEND[p][0]+':</b> '+escAttr(AV_PEND[p][1]); }).join(' ')+'</div>'):'';
+    return '<div class="banner" style="margin-bottom:12px"><div>O avanço é calculado por <b>lote e serviço</b>: apontado ÷ cadastro, travado em 95% enquanto ninguém confirmar. '+
+      '<b>Concluído</b> conta 100% com qualquer quantidade; com <b>% informado</b>, o sistema estima a quantidade final e o % sobe com os próximos lançamentos. '+
+      'Vale para todos os cenários e não altera a quantidade cadastrada.</div></div>'+
+      '<div class="card"><div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px">'+
+        '<div class="subtabs" style="margin:0">'+chips+'</div>'+
+        '<select class="inp" id="avServ" style="width:220px"><option value="">Todos os serviços</option>'+
+          svcsOp().map(function(s){ return '<option value="'+s.id+'"'+(AV_TELA.serv===s.id?' selected':'')+'>'+escAttr(s.n)+'</option>'; }).join('')+'</select>'+
+        (ro?'':'<button class="btn" id="avConcSel" disabled style="margin-left:auto">✓ Concluir selecionados</button>')+
+      '</div>'+dica+
+      (V.length?('<div class="tbl-wrap"><table class="edtbl" style="font-size:12.5px"><thead><tr>'+(ro?'':'<th><input type="checkbox" id="avSelTudo" title="Selecionar todos"></th>')+
+        '<th>Serviço</th><th>Lote</th><th class="r">Cadastro</th><th class="r">Apontado</th><th class="r">Diferença</th>'+
+        '<th class="r">Avanço que conta</th><th class="r">Falta produzir</th><th>Situação</th><th></th></tr></thead><tbody>'+linhas+'</tbody></table></div>')
+        :'<div class="note">'+(AV_TELA.f==='pend'?'Nenhuma pendência: todo avanço desta obra está confirmado ou abaixo do cadastro.':'Nada neste filtro.')+'</div>')+'</div>';
+  }
+  function avTelaWire(root){
+    root.querySelectorAll('[data-avf]').forEach(function(b){ b.addEventListener('click',function(){ AV_TELA.f=b.getAttribute('data-avf'); renderProd(); }); });
+    var s=root.querySelector('#avServ'); if(s)s.addEventListener('change',function(){ AV_TELA.serv=s.value; renderProd(); });
+    var par=function(k){ var p=k.split('::'); return {loteId:p[0],servId:p[1]}; };
+    root.querySelectorAll('[data-avconc]').forEach(function(b){ b.addEventListener('click',function(){ avDialogo([par(b.getAttribute('data-avconc'))],'concluido'); }); });
+    root.querySelectorAll('[data-avabre]').forEach(function(b){ b.addEventListener('click',function(){ avDialogo([par(b.getAttribute('data-avabre'))]); }); });
+    var bs=root.querySelector('#avConcSel'), cx=[].slice.call(root.querySelectorAll('[data-avsel]')), tudo=root.querySelector('#avSelTudo');
+    function conta(){ var n=cx.filter(function(c){ return c.checked; }).length; if(bs){ bs.disabled=!n; bs.textContent='✓ Concluir selecionados'+(n?' ('+n+')':''); } }
+    cx.forEach(function(c){ c.addEventListener('change',conta); });
+    if(tudo)tudo.addEventListener('change',function(){ cx.forEach(function(c){ c.checked=tudo.checked; }); conta(); });
+    if(bs)bs.addEventListener('click',function(){
+      avDialogo(cx.filter(function(c){ return c.checked; }).map(function(c){ return par(c.getAttribute('data-avsel')); }),'concluido');
+    });
+  }
+  /** Marcar um lote × serviço (concluído, %, em andamento) ou concluir vários de uma vez. */
+  function avDialogo(pares,tipo){
+    if(isReadOnly()){ toast('Seu perfil é só de visualização.'); return; }
+    if(!pares.length)return;
+    var um=pares.length===1, P=pares[0], li=(window._LOTIDS||[]).indexOf(P.loteId), si=-1;
+    svcsOp().forEach(function(s,i){ if(s.id===P.servId)si=i; });
+    if(um&&(li<0||si<0))return;
+    var x=um?avSituacao(li,si):null, u=x?(' '+escAttr(x.sv.u||'')):'';
+    tipo=tipo||(x.ev&&x.ev.tipo==='concluido'?'concluido':'final');
+    var op=function(v,rot,desc){
+      return '<label style="display:flex;gap:8px;align-items:flex-start;margin:0 0 8px;cursor:pointer;color:var(--ink)"><input type="radio" name="avT" value="'+v+'"'+(v===tipo?' checked':'')+' style="margin-top:3px">'+
+        '<span><b>'+rot+'</b><br><span class="note" style="margin:0;font-weight:400">'+desc+'</span></span></label>';
+    };
+    var back=document.createElement('div'); back.className='segmenu-backdrop';
+    back.innerHTML='<div class="segmenu-panel card" style="max-width:500px">'+
+      '<div class="eyebrow" style="margin-bottom:2px">Avanço do serviço</div>'+
+      (um?('<div style="font-size:16px;font-weight:700;margin-bottom:8px">'+escAttr(x.sv.n)+' · '+escAttr(LOTS[li])+'</div>'+
+        '<div class="note" style="margin:0 0 12px">Cadastro <b>'+(x.cad>0?fmtBR(x.cad)+u:'sem quantidade')+'</b> · apontado <b>'+fmtBR(x.q)+u+'</b>'+
+          (x.cad>0?(' ('+fmtDec(100*x.q/x.cad,1)+'% do cadastro) · conta hoje <b>'+fmtDec(100*x.frac,1)+'%</b>'):'')+'</div>'+
+        op('concluido','Concluído',x.cad>0?'Conta 100% e o saldo zera, com a quantidade que tiver sido executada.':'Sem quantidade cadastrada ainda não conta: passa a valer 100% quando alguém cadastrar.')+
+        op('final','Em andamento, com % informado','Para quando a quantidade de campo não vai bater com o cadastro.')+
+        '<div id="avPBox" style="margin:0 0 10px 24px"><div style="display:flex;gap:8px;align-items:center"><input class="einp" id="avP" type="number" min="1" max="99" step="0.1" style="width:90px;text-align:right" value="'+
+          (x.ev&&x.ev.tipo==='final'?Math.round(1000*x.frac)/10:'')+'"> % de avanço</div><div class="note" id="avPInfo" style="margin:4px 0 0"></div></div>'+
+        (x.ev?op('reaberto','Em andamento, pelo cadastro','Tira a marcação: volta a apontado ÷ cadastro, travado em 95%.'):''))
+        :('<div style="font-size:16px;font-weight:700;margin-bottom:8px">Concluir '+pares.length+' serviços</div><div class="note" style="max-height:150px;overflow:auto;margin:0 0 12px">'+
+          pares.map(function(p){ return escAttr(avNomePar(p.servId,p.loteId)); }).join('<br>')+'</div>'))+
+      '<div class="mpf" style="max-width:200px"><label>Data da marcação</label><input class="einp" type="date" id="avD" value="'+todayISO()+'" max="'+todayISO()+'"></div>'+
+      '<div class="note" style="margin:6px 0 0">A Curva S muda a partir da semana desta data; as anteriores ficam como estavam.</div>'+
+      (um&&x.evs.length?('<div class="eyebrow" style="margin:14px 0 4px">Marcações</div><table class="edtbl" style="font-size:12px;min-width:0"><tbody>'+x.evs.slice().reverse().map(function(e,i){
+          return '<tr><td class="mono">'+brDate(e.em)+'</td><td>'+(e.tipo==='concluido'?'Concluído':(e.tipo==='final'?(fmtDec(100*(+e.p||0),1)+'% · final estimado '+fmtBR(e.qf)+u):'Reaberto'))+
+            '</td><td class="note">'+escAttr(String(e.por||'').split('@')[0])+'</td><td style="width:30px"><button class="iconbtn" data-avdel="'+(x.evs.length-1-i)+'" title="Apagar esta marcação">✕</button></td></tr>';
+        }).join('')+'</tbody></table>'):'')+
+      '<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px"><button class="btn" id="avCancel">Cancelar</button><button class="btn primary" id="avOk">Salvar</button></div></div>';
+    document.body.appendChild(back);
+    var fecha=function(){ back.remove(); }, q$=function(s){ return back.querySelector(s); };
+    var lido=function(){ var r=back.querySelector('[name="avT"]:checked'); return um?(r?r.value:''):'concluido'; };
+    function info(){
+      if(!um)return;
+      q$('#avPBox').style.display=lido()==='final'?'':'none';
+      var v=+q$('#avP').value, q=avApontado(P.servId,P.loteId,q$('#avD').value);
+      q$('#avPInfo').innerHTML=!(q>0)?'Sem produção apontada até esta data: não há de onde tirar a quantidade final.'
+        :(v>0&&v<100?('Quantidade final estimada: <b>'+fmtBR(q*100/v)+u+'</b> · falta <b>'+fmtBR(q*100/v-q)+u+'</b>'+(x.cad>0?(' · cadastro '+fmtBR(x.cad)+u):'')):'Entre 1 e 99%.');
+    }
+    back.querySelectorAll('[name="avT"]').forEach(function(r){ r.addEventListener('change',info); });
+    if(um){ q$('#avP').addEventListener('input',info); q$('#avD').addEventListener('change',info); info(); }
+    back.addEventListener('pointerdown',function(e){ if(e.target===back)fecha(); });
+    q$('#avCancel').addEventListener('click',fecha);
+    back.querySelectorAll('[data-avdel]').forEach(function(b){
+      b.addEventListener('click',async function(){
+        var e=x.evs[+b.getAttribute('data-avdel')];
+        if(!confirm('Apagar a marcação de '+brDate(e.em)+'?'))return;
+        b.disabled=true;
+        try{
+          await avGrava(P.servId,P.loteId,function(evs){ return evs.filter(function(z){ return !(z.em===e.em&&z.ts===e.ts&&z.tipo===e.tipo); }); });
+          fecha(); renderProd(); toast('Marcação apagada.');
+        }catch(er){ alert('Falha ao apagar: '+((er&&er.message)||er)); b.disabled=false; }
+      });
+    });
+    q$('#avOk').addEventListener('click',async function(){
+      var tp=lido(), em=q$('#avD').value||todayISO(), ev={tipo:tp,em:em};
+      if(em>todayISO()){ toast('A data não pode ser futura.'); return; }
+      if(tp==='final'){
+        var v=+q$('#avP').value, q=avApontado(P.servId,P.loteId,em);
+        if(!(v>0&&v<100)){ toast('Informe um % entre 1 e 99. Para 100%, marque Concluído.'); return; }
+        if(!(q>0)){ toast('Sem produção apontada até esta data.'); return; }
+        ev.p=v/100; ev.qf=q/ev.p;
+      }
+      var ult='';
+      pares.forEach(function(p){ var es=AVANCO[p.loteId+'::'+p.servId]||[]; if(es.length&&es[es.length-1].em>ult)ult=es[es.length-1].em; });
+      if(em<ult){ toast('Já existe marcação em '+brDate(ult)+'. Use essa data ou uma posterior, ou apague a marcação antes.'); return; }
+      var ok=q$('#avOk'), feitos=0; ok.disabled=true; ok.textContent='Salvando…';
+      try{
+        for(var i=0;i<pares.length;i++){ await avMarca(pares[i].servId,pares[i].loteId,ev); feitos++; }
+        fecha(); renderProd(); toast(um?'Avanço atualizado.':(pares.length+' serviços concluídos.'));
+      }catch(er){
+        alert('Falha ao salvar: '+((er&&er.message)||er)+(feitos?('. '+feitos+' de '+pares.length+' foram gravados.'):''));
+        fecha(); renderProd();
+      }
+    });
   }
   /** Saldo do serviço no lote escolhido, ao vivo no formulário de lançamento.
    *  Lançar sem ver o saldo é como medir no escuro: só na Curva S é que apareceria que o
@@ -17781,11 +18057,29 @@
     var saldo=cadastrado-apontado;
     var depois=saldo-novo;
     var u=sv.u||'';
+    var avx=avRegra()?avSituacao(li,si):null, avf=avx&&avx.ev;
+    avCamposAviso('pd',avx,novo);
 
     if(!(cadastrado>0)){
       alvo.innerHTML='<div class="pd-linha"><b style="color:var(--warn)">Sem quantidade cadastrada</b>'+
         '<span class="note" style="margin:0">'+escAttr(sv.n)+' não tem quantidade em '+escAttr(LOTS[li])+
         ' (Lotes &amp; Quantidades). Já apontado: '+fmtBR(apontado)+' '+escAttr(u)+'.</span></div>';
+      return;
+    }
+    /* Concluído ou com % informado: o saldo é o da marcação, e a diferença para o cadastro
+     * continua à vista — o cadastro não muda. */
+    if(avf){
+      var itm=function(rot,val,cor){ return '<span class="pd-item"><em>'+rot+'</em><b'+(cor?(' style="color:'+cor+'"'):'')+'>'+val+'</b></span>'; };
+      var fr2=avFrac(apontado+novo,cadastrado,avf);
+      alvo.innerHTML='<div class="pd-linha">'+
+          itm('Cadastrado',fmtBR(cadastrado)+' '+escAttr(u))+itm('Já apontado',fmtBR(apontado)+' '+escAttr(u))+
+          (avf.tipo==='final'?(itm('Final estimado',fmtBR(avf.qf)+' '+escAttr(u))+itm('Falta',fmtBR(Math.max(0,avf.qf-apontado-novo))+' '+escAttr(u)))
+            :itm('Saldo','0 '+escAttr(u),'var(--good)'))+
+          itm(novo>0?'Avanço depois deste':'Avanço',fmtDec(100*fr2,1)+'%')+
+        '</div><div class="pd-barra"><i style="width:'+(100*fr2).toFixed(1)+'%;background:var(--good)"></i></div>'+
+        '<div class="note" style="margin:4px 0 0">'+(avf.tipo==='concluido'
+          ?('<b>Concluído em '+brDate(avf.em)+'</b>'+(Math.abs(saldo)>0.5?(' com '+fmtBR(Math.abs(saldo))+' '+escAttr(u)+(saldo>0?' a menos':' a mais')+' que o cadastro.'):'.'))
+          :('% informado em '+brDate(avf.em)+': '+fmtDec(100*(+avf.p||0),1)+'%.'))+'</div>';
       return;
     }
     var pc=Math.max(0,Math.min(1,apontado/cadastrado));
@@ -17998,6 +18292,7 @@
         L.servId=g('serv'); L.loteId=g('lote');
         L.estIni=(g('ini')||'').trim(); L.estFim=(g('fim')||'').trim();
         L.qtd=+g('qtd')||0; L.obs=(g('obs')||'').trim();
+        var cx=tr.querySelector('[data-rdof="conc"]'); L.conc=!!(cx&&cx.checked);
       });
     }
     function cabDom(){
@@ -18010,7 +18305,7 @@
     function linhasHTML(){
       if(!linhas.length)return '<div class="note">Nenhum serviço neste dia. Use <b>+ Adicionar serviço</b>.</div>';
       return '<div class="tbl-wrap"><table class="edtbl" style="font-size:12px"><thead><tr>'+
-        '<th>Serviço</th><th>Lote</th><th>Estaca inicial</th><th>Estaca final</th><th class="r">Quantidade</th><th>Detalhes</th><th></th>'+
+        '<th>Serviço</th><th>Lote</th><th>Estaca inicial</th><th>Estaca final</th><th class="r">Quantidade</th><th>Detalhes</th>'+(avRegra()?'<th title="Marque quando o serviço terminou neste lote: o avanço passa a contar 100%, com qualquer quantidade">Concluído?</th>':'')+'<th></th>'+
         '</tr></thead><tbody>'+linhas.map(function(L,ix){
           var sv=servPorId(L.servId);
           return '<tr data-rdoix="'+ix+'">'+
@@ -18022,6 +18317,11 @@
             '<td class="r"><input class="einp" data-rdof="qtd" type="number" min="0" style="width:100px;text-align:right" value="'+(L.qtd||'')+'"'+(somenteLer?' disabled':'')+'>'+
               '<span class="note" style="margin:0"> '+escAttr(sv?sv.u:'')+'</span></td>'+
             '<td><input class="einp" data-rdof="obs" style="min-width:200px" placeholder="o que foi feito, frente, material" value="'+escAttr(L.obs)+'"'+(somenteLer?' disabled':'')+'></td>'+
+            (avRegra()?('<td style="text-align:center">'+((function(){
+                var e=avEvento(AVANCO[L.loteId+'::'+L.servId]);
+                return (e&&e.tipo==='concluido')?('<span class="pill good" title="Concluído em '+brDate(e.em)+'">✓ '+brDate(e.em).slice(0,5)+'</span>')
+                  :('<input type="checkbox" data-rdof="conc" style="width:16px;height:16px"'+(L.conc?' checked':'')+(somenteLer?' disabled':'')+'>');
+              })())+'</td>'):'')+
             '<td style="width:30px">'+(somenteLer?'':'<button class="iconbtn" data-rdodel="'+ix+'" title="Tirar este serviço do dia">✕</button>')+'</td></tr>';
         }).join('')+'</tbody></table></div>';
     }
@@ -18040,6 +18340,10 @@
       });
       /* Trocar o lote troca as sugestões de estaca daquela linha. */
       alvo.querySelectorAll('[data-rdof="lote"]').forEach(function(sel){
+        if(avRegra()){   // a marca de concluído é do lote: redesenha a linha (e recarrega as estacas)
+          sel.addEventListener('change',function(){ leDom(); pintaLinhas(); });
+          return;
+        }
         sel.addEventListener('change',function(){
           var tr=sel.closest('tr'), ix=tr?tr.getAttribute('data-rdoix'):null;
           if(ix==null)return;
@@ -18103,6 +18407,8 @@
         else if(!(L.qtd>0))ruim='Linha '+(ix+1)+': a quantidade precisa ser maior que zero.';
       });
       if(ruim){ toast(ruim); return; }
+      var novas=linhas.filter(function(L){ return !L.id; });
+      var volta=await avPerguntaConcluido(novas,false); if(!volta)return;
       bOk.disabled=true; bOk.textContent='Salvando…';
       try{
         await sbSalvaRdoDia(data,cabDom());
@@ -18129,7 +18435,23 @@
                                       estIni:L.estIni,estFim:L.estFim,obs:L.obs});
           }
         }
-        fecha(); renderProd(); toast('RDO de '+brDate(data)+' salvo.');
+        /* As marcações depois de TODAS as linhas: o mesmo serviço pode aparecer duas vezes no dia. */
+        var pares={};
+        linhas.forEach(function(L){
+          var k=L.loteId+'::'+L.servId, p=pares[k]||(pares[k]={servId:L.servId,loteId:L.loteId,conc:false,nova:false});
+          if(L.conc)p.conc=true;
+          if(novas.indexOf(L)>=0)p.nova=true;
+        });
+        var passou=0;
+        if(avRegra())for(var kp in pares){
+          var pr=pares[kp];
+          if(pr.conc||pr.nova)await avDepoisDeLancar(pr.servId,pr.loteId,data,{conc:pr.conc},pr.nova?volta:'nada');
+          var liP=(window._LOTIDS||[]).indexOf(pr.loteId), siP=-1;
+          svcsOp().forEach(function(s,i){ if(s.id===pr.servId)siP=i; });
+          if(liP>=0&&siP>=0&&avSituacao(liP,siP).pend)passou++;
+        }
+        fecha(); renderProd();
+        toast('RDO de '+brDate(data)+' salvo.'+(passou?(' '+passou+' serviço(s) com avanço a confirmar — veja a aba Avanço.'):''));
       }catch(e){
         alert('Falha ao salvar o RDO: '+((e&&e.message)||e));
         bOk.disabled=false; bOk.textContent='💾 Salvar RDO';
@@ -18539,7 +18861,9 @@
      * Tempo-Caminho que se olha pro que falta preencher. Agora ele fica ao lado das abas,
      * nas três. */
     var tabs='<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:14px">'+
-      '<div class="subtabs" style="margin:0">'+[['lista','Lista'],['tc','Tempo-Caminho'],['realizado','Realizado'],['matriz','Matriz de estacas']].map(function(t){return '<button class="subtab'+(window._prodMode===t[0]?' active':'')+'" data-pmode="'+t[0]+'">'+t[1]+'</button>';}).join('')+'</div>'+
+      '<div class="subtabs" style="margin:0">'+[['lista','Lista'],['tc','Tempo-Caminho'],['realizado','Realizado'],['avanco','Avanço'],['matriz','Matriz de estacas']].map(function(t){
+        var n=(t[0]==='avanco'&&avRegra())?avLista().filter(function(x){ return x.pend; }).length:0;
+        return '<button class="subtab'+(window._prodMode===t[0]?' active':'')+'" data-pmode="'+t[0]+'"'+(n?' title="'+n+' lote × serviço com avanço a confirmar"':'')+'>'+t[1]+(n?' <span class="pill warn" style="padding:0 6px;font-size:10px">'+n+'</span>':'')+'</button>';}).join('')+'</div>'+
       '<div style="display:flex;gap:8px;flex-wrap:wrap">'+
         '<button class="btn" id="prodModeloBtn" title="Planilha do RDO: uma aba para o cabeçalho do dia (clima, condição, efetivo, ocorrências) e outra para os serviços, com serviço e lote em lista suspensa">↧ Modelo de RDO</button>'+
         '<button class="btn" id="prodModeloImp" title="Importa o RDO preenchido no modelo: cabeçalho do dia e os serviços lançados nele">↥ Importar RDO</button>'+
@@ -18567,6 +18891,7 @@
           '<input id="pdObs" class="einp" style="width:100%" placeholder="frente, material, equipamento — o que ajuda a entender o lançamento depois"></div>'+
         '<div class="mpf"><label>Saldo deste serviço neste lote</label>'+
           '<div id="pdSaldo" class="pd-saldo"></div></div>'+
+        (avRegra()?'<div class="mpf" style="grid-column:span 2"><label>Avanço neste lote</label>'+avCamposHTML('pd')+'</div>':'')+
         '</div><datalist id="pdEstList"></datalist>'+
         '<div style="margin-top:10px"><button class="btn primary" id="pdAdd">+ Lançar produção</button></div></div>';
       content=(SEM_TAB_RDO?'<div class="banner" style="margin-bottom:12px;border-color:var(--crit)">A migração <b>sql/42_rdo.sql</b> ainda não rodou no Supabase. O lançamento funciona, mas o <b>intervalo de estacas</b> e o <b>cabeçalho do dia</b> (clima, condição, efetivo, ocorrências) não têm onde ser gravados.</div>':'')+
@@ -18581,8 +18906,10 @@
       content='<div class="banner" style="margin-bottom:12px"><div>Quadro do <b>realizado</b>: linha é a semana, coluna é o lote, e a célula existe porque houve produção — '+
         'não porque estava planejada. Cada faixa é um serviço; a cor fica mais forte quanto maior o volume da semana. '+
         'Os serviços escondidos na matriz Tempo-Caminho também ficam de fora daqui.</div></div>'+realizadoQuadroHTML();
+    } else if(window._prodMode==='avanco'){ content=avTelaHTML();
     } else { content=estacasHTML(); }
     root.innerHTML=tabs+content;
+    if(window._prodMode==='avanco')avTelaWire(root);
     if(window._prodMode==='tc'){
       wireMatrixZoom();
       var segsAp=segsObra();
@@ -18637,6 +18964,7 @@
     });
     var qEl=document.getElementById('pdQtd');
     if(qEl){ qEl.addEventListener('input',pdAtualizaSaldo); qEl.addEventListener('change',pdAtualizaSaldo); }
+    avCamposWire(root,'pd');
     pdAtualizaSaldo();
     var add=document.getElementById('pdAdd');
     if(add)add.addEventListener('click',async function(){
@@ -18648,11 +18976,14 @@
       var eFim=(document.getElementById('pdEstFim').value||'').trim();
       var obs=(document.getElementById('pdObs').value||'').trim();
       if(!servId||!loteId||qtd<=0)return;
+      var av=avCamposLe(root,'pd'); if(!av)return;
+      var volta=await avPerguntaConcluido([{servId:servId,loteId:loteId}],av.conc||av.p>0); if(!volta)return;
       add.disabled=true;
       try{
         var id=await prodCria({servico_id:servId,lote_id:loteId,data:data,quantidade:qtd,
                                estaca_ini:eIni||null,estaca_fim:eFim||null,observacao:obs||null});
         window.PROD_LIST.unshift({id:id,data:data,servId:servId,loteId:loteId,qtd:qtd,estIni:eIni,estFim:eFim,obs:obs});
+        await avDepoisDeLancar(servId,loteId,data,av,volta);
         renderProd(); toast('Produção lançada.');
       }catch(e){ alert('Falha ao lançar: '+((e&&e.message)||e)); }
       add.disabled=false;
@@ -20492,7 +20823,7 @@
     var anc=null, dCart=null;
     try{ dCart=curvaSData(); anc=dCart.ancora; }catch(e2){ anc=curvaAncoraInfo(tw); }
     var acimaCart=(dCart&&dCart.acimaDoCadastro)||[];
-    var avisoAcima=(acimaCart.length        ?('<div class="banner" style="margin:10px 0 0;color:var(--warn)"><div><b>'+acimaCart.length+' serviço(s) com realizado acima da quantidade cadastrada</b> — a curva deles é limitada em 100%, mas o apontado passa disso: '+          escAttr(acimaCart.slice(0,4).map(function(x){ return x.nome+' '+fmtDec(x.pct,0)+'%'; }).join(', '))+(acimaCart.length>4?(' e mais '+(acimaCart.length-4)):'')+          '. Ou o cadastro de quantidades está desatualizado, ou há apontamento a mais.</div></div>'):'');
+    var avisoAcima=avRegra()?avAvisoCurva():(acimaCart.length        ?('<div class="banner" style="margin:10px 0 0;color:var(--warn)"><div><b>'+acimaCart.length+' serviço(s) com realizado acima da quantidade cadastrada</b> — a curva deles é limitada em 100%, mas o apontado passa disso: '+          escAttr(acimaCart.slice(0,4).map(function(x){ return x.nome+' '+fmtDec(x.pct,0)+'%'; }).join(', '))+(acimaCart.length>4?(' e mais '+(acimaCart.length-4)):'')+          '. Ou o cadastro de quantidades está desatualizado, ou há apontamento a mais.</div></div>'):'');
     if(!c){
       return '<div class="card" style="margin-bottom:12px"><div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">'+
         '<div><div class="eyebrow" style="margin-bottom:4px">Curva S da obra</div>'+
@@ -20850,6 +21181,21 @@
     }
     return {series:series,totalSeries:totalSeries,baseExecutada:true};
   }
+  /** No lugar do antigo "limitada em 100%": o que está travado ou fora da conta, e onde resolver. */
+  function avAvisoCurva(){
+    var n={}, tot=0;
+    avLista(lotInView).forEach(function(x){ if(x.pend&&x.pend!=='apos'){ n[x.pend]=(n[x.pend]||0)+1; tot++; } });
+    if(!tot)return '';
+    var parte=[], trav=(n.acima||0)+(n.limite||0)+(n.final||0);
+    if(trav)parte.push('<b>'+trav+'</b> em que o apontado chegou ou passou da quantidade e ninguém marcou como concluído nem informou o % (contam no máximo 95%)');
+    if(n.semcad)parte.push('<b>'+n.semcad+'</b> com produção e sem quantidade cadastrada (não contam)');
+    return '<div class="banner" style="margin:10px 0 0;color:var(--warn)"><div>Avanço a confirmar, por lote e serviço: '+parte.join('; ')+
+      '. <button class="btn" data-iravanco="1" style="padding:3px 10px;font-size:11.5px;margin-left:6px">Ver pendências</button></div></div>';
+  }
+  document.addEventListener('click',function(e){
+    var b=e.target&&e.target.closest&&e.target.closest('[data-iravanco]'); if(!b)return;
+    window._prodMode='avanco'; AV_TELA.f='pend'; AV_TELA.serv=''; go('ac-prod');
+  });
   function curvaSData(){
     var pacote=window._curvaSPacote||'';
     var baseline=activeBaseline();
@@ -20910,7 +21256,11 @@
       var t=0; for(var wq=1;wq<=tw;wq++)t+=realWeekly[wq][si]||0;
       if(t>totalByServ[si]*1.001)acimaDoCadastro.push({nome:sv.n,pct:100*t/totalByServ[si]});
     });
-    var real=cumulativePct(realWeekly,tw,totalByServ,grandTotal);
+    /* O avanço sai da regra por lote × serviço; `realWeekly` continua sendo a quantidade crua,
+     * que é o que o report mostra em m³, m², t. */
+    var okLi=function(li){ return lotInView(li)&&(!pacote||pacoteOfLote(li)===pacote); };
+    var eqWeekly=avRegra()?avEquivSemanal(tw,okLi):realWeekly;
+    var real=cumulativePct(eqWeekly,tw,totalByServ,grandTotal);
     /* O contrato é o executado mais o saldo: com o histórico escolhido, TODA curva — do
      * serviço, do grupo e a geral — parte da fatia já executada e o plano preenche o resto.
      * Sem o contrato por serviço (histórico importado antes disso) fica o caminho antigo. */
@@ -20952,8 +21302,26 @@
     if(projMode==='previsto'||projMode==='historico'){
       var segsProj=filterSegsByPacote(buildProjectedSchedule(projMode),pacote);
       var weeklyProj=[]; for(var wp=0;wp<=tw;wp++)weeklyProj[wp]=SERV.map(function(){return 0;});
-      for(var wp2=1;wp2<=Math.min(hojeW,tw);wp2++)weeklyProj[wp2]=realWeekly[wp2].slice();
-      segsProj.forEach(function(sg){ for(var i=0;i<sg.dur;i++){ var w5=sg.start+i; if(w5>hojeW&&w5<=tw)weeklyProj[w5][sg.si]+=sg.wq[i]||0; } });
+      for(var wp2=1;wp2<=Math.min(hojeW,tw);wp2++)weeklyProj[wp2]=eqWeekly[wp2].slice();
+      /* O saldo projetado está na quantidade de campo; a curva, na equivalente. O fator leva o
+       * lote de onde ele está até 100% — com quantidade final maior que o cadastro, cada m³ de
+       * campo vale menos avanço. */
+      var fatorProj={};
+      if(avRegra())avGrupos(okLi).forEach(function(g){
+        if(!(g.cad>0))return;
+        var q=g.prod.reduce(function(a,p){ return a+p.q; },0), ev=avEvento(g.evs);
+        var falta=(1-avFrac(q,g.cad,ev))*g.cad, saldo=avSaldo(q,g.cad,ev);
+        if(saldo>0)fatorProj[g.li+'::'+g.si]=falta/saldo;
+        /* Apontado já passou e ninguém concluiu: não há saldo para projetar, e os 5% que faltam
+         * fecham na semana seguinte — antes a curva já dava esse lote por pronto hoje. */
+        else if(falta>0&&q>0&&hojeW+1<=tw)weeklyProj[hojeW+1][g.si]+=falta;
+      });
+      segsProj.forEach(function(sg){
+        var ft=fatorProj[sg.li+'::'+sg.si]; if(ft==null)ft=1;
+        /* A semana de hoje entra: ela tem o apontado até agora e o saldo que a projeção coloca
+         * nela. Antes essa parte do saldo sumia e a curva projetada não fechava em 100%. */
+        for(var i=0;i<sg.dur;i++){ var w5=sg.start+i; if(w5>=hojeW&&w5<=tw)weeklyProj[w5][sg.si]+=(sg.wq[i]||0)*ft; }
+      });
       projetado=cumulativePct(weeklyProj,tw,totalByServ,grandTotal);
       if(anc)projetado=ancoraAplica(projetado,anc);
     }
@@ -22088,8 +22456,12 @@
      * que a quantidade cadastrada não é "mais de 100% de avanço", é quantidade desatualizada no
      * cadastro. Vale o mesmo que na Curva S do cronograma — para em 100% e o aviso conta. */
     var realSeries=[0], racc=0, realTotal=0;
-    for(var w5=1;w5<=maxTw;w5++){ racc+=realWeekly[w5]||0; realSeries.push(totalDaObra>0?Math.min(100,racc/totalDaObra*100):0); }
-    realTotal=racc;
+    var eqCmp=avRegra()?avEquivSemanal(maxTw,lotInView):null;
+    for(var w5=1;w5<=maxTw;w5++){
+      racc+=eqCmp?eqCmp[w5].reduce(function(a,b){ return a+b; },0):(realWeekly[w5]||0);
+      realTotal+=realWeekly[w5]||0;
+      realSeries.push(totalDaObra>0?Math.min(100,racc/totalDaObra*100):0);
+    }
     var W=620,H=220,pl=34,pr=10,pt=10,pb=20,iw=W-pl-pr,ih=H-pt-pb, n=maxTw+1;
     var xx=function(i){return pl+iw*i/Math.max(1,n-1);}, yy=function(v){return pt+ih-ih*v/100;};
     function path(a){var d='';for(var j=0;j<a.length;j++){d+=(j?'L':'M')+xx(j).toFixed(1)+' '+yy(a[j]).toFixed(1)+' ';}return d;}
@@ -23028,6 +23400,133 @@
     });
     return m;
   }
+  /* ================= Avanço físico: a regra, num lugar só =================
+   * O avanço era apontado ÷ cadastro, somado na obra inteira. Com a quantidade de campo
+   * diferente da cadastrada isso erra nos dois sentidos: o lote que executou mais do que o
+   * cadastro compensava o que falta em outro, e o lote que terminou com menos ficava devendo
+   * para sempre. Agora a conta é por LOTE × SERVIÇO, e a obra diz quando terminou:
+   *   - concluído .......... 100%, qualquer que seja a quantidade;
+   *   - % informado ........ apontado ÷ quantidade final estimada (a que saiu do % informado);
+   *   - sem marcação ....... apontado ÷ cadastro, travado em 95%: quantidade não é conclusão;
+   *   - sem cadastro ....... não conta, e aparece como pendência.
+   * As marcações têm data. Olhando uma semana passada vale a marcação daquela semana, então
+   * marcar hoje não reescreve a curva que já foi apresentada.
+   * Tudo aqui fala em "quantidade equivalente" = fração × cadastro: entra no lugar do apontado
+   * nas contas que já existiam, sem mudar o peso de ninguém. */
+  var AVANCO={};              // 'loteId::servId' -> [{em,tipo:'concluido'|'final'|'reaberto',qf,p,por,ts}]
+  var SEM_TAB_AVANCO=true;    // true enquanto a migração 62 não rodar
+  var AV_TETO=0.95;
+  function avRegra(){ return !SEM_TAB_AVANCO; }
+  function avOrdena(evs){
+    return (Array.isArray(evs)?evs:[]).filter(function(e){ return e&&e.em&&e.tipo; }).sort(function(a,b){
+      return a.em!==b.em?(a.em<b.em?-1:1):((a.ts||'')<(b.ts||'')?-1:((a.ts||'')>(b.ts||'')?1:0));
+    });
+  }
+  /** A marcação que vale ANTES da data dada (limite exclusivo; sem limite = agora). Reaberto é
+   *  ausência de marcação. */
+  function avEvento(evs,antesDe){
+    var ev=null;
+    (evs||[]).forEach(function(e){ if(!antesDe||e.em<antesDe)ev=e; });
+    return (ev&&ev.tipo!=='reaberto')?ev:null;
+  }
+  function avFrac(q,cad,ev){
+    if(!(cad>0))return 0;
+    if(ev&&ev.tipo==='concluido')return 1;
+    if(ev&&ev.tipo==='final'&&ev.qf>0)
+      return Math.max(0,Math.min(q/ev.qf,Math.max(AV_TETO,Math.min(1,+ev.p||0))));
+    return Math.max(0,Math.min(q/cad,AV_TETO));
+  }
+  /** O que ainda falta produzir no lote: zero se concluído, o resto da quantidade final
+   *  estimada se há % informado, o resto do cadastro nos demais casos. */
+  function avSaldo(q,cad,ev){
+    if(ev&&ev.tipo==='concluido')return 0;
+    return Math.max(0,((ev&&ev.tipo==='final'&&ev.qf>0)?ev.qf:cad)-q);
+  }
+  /** Produção e marcações agrupadas por lote × serviço, com os índices do SERV em uso. */
+  function avGrupos(okLi,soServId){
+    var liDe={}, siDe={}, g={};
+    (window._LOTIDS||[]).forEach(function(id,li){ liDe[id]=li; });
+    SERV.forEach(function(s,si){ if(!soServId||s.id===soServId)siDe[s.id]=si; });
+    function pega(loteId,servId){
+      var li=liDe[loteId], si=siDe[servId];
+      if(li==null||si==null||(okLi&&!okLi(li)))return null;
+      var k=li+'::'+si;
+      return g[k]||(g[k]={li:li,si:si,cad:orcNum((QTY[li]||[])[si])||0,prod:[],evs:AVANCO[loteId+'::'+servId]||[]});
+    }
+    (window.PROD_LIST||[]).forEach(function(r){
+      var x=pega(r.loteId,r.servId);
+      if(x)x.prod.push({d:r.data||'',q:+r.qtd||0});
+    });
+    Object.keys(AVANCO).forEach(function(k){ if(AVANCO[k].length){ var p=k.split('::'); pega(p[0],p[1]); } });
+    return Object.keys(g).map(function(k){ return g[k]; });
+  }
+  /** Quantidade equivalente ACUMULADA em cada limite (datas exclusivas). `ini`: lançamento sem
+   *  marcação anterior a essa data fica de fora — a Curva S já não contava o que veio antes da
+   *  semana 1, porque essa parte é a do histórico da obra. Lote marcado conta inteiro: o que a
+   *  obra afirmou sobre ele vale mais que a data do apontamento. */
+  function avSerie(g,lims,ini){
+    return lims.map(function(L){
+      var tudo=0, desde=0;
+      g.prod.forEach(function(p){ if(p.d<L){ tudo+=p.q; if(!ini||p.d>=ini)desde+=p.q; } });
+      var ev=avEvento(g.evs,L);
+      return avFrac(ev?tudo:desde,g.cad,ev)*g.cad;
+    });
+  }
+  /** Equivalente por semana do plano e serviço: o formato do realizado da Curva S. O incremento
+   *  pode ser negativo na semana em que a obra corrige o % para baixo. */
+  function avEquivSemanal(tw,okLi){
+    var out=[]; for(var w=0;w<=tw;w++)out[w]=SERV.map(function(){ return 0; });
+    var mons=mondaysDoPlano(tw+1), lims=[], iso=function(d){ return d.toISOString().slice(0,10); };
+    for(var w2=1;w2<=tw;w2++)lims.push(w2<tw&&mons[w2+1]?iso(mons[w2+1]):'9999-12-31');
+    avGrupos(okLi).forEach(function(g){
+      if(!(g.cad>0))return;
+      var s=avSerie(g,lims,mons[1]?iso(mons[1]):null), ant=0;
+      for(var i=0;i<s.length;i++){ out[i+1][g.si]+=s[i]-ant; ant=s[i]; }
+    });
+    return out;
+  }
+  /** Situação de hoje de um lote × serviço, contra a quantidade da OBRA (svcsOp/qtdObra): é o
+   *  que a Produção Diária mostra, com ou sem cenário aberto. `pend` diz o que falta resolver. */
+  function avSituacao(li,si,soma){
+    var sv=svcsOp()[si], loteId=(window._LOTIDS||[])[li], k=loteId+'::'+(sv&&sv.id);
+    var cad=qtdObra(li,si)||0, q=0, ult='';
+    if(soma){ q=(soma[k]||{}).q||0; ult=(soma[k]||{}).ult||''; }
+    else (window.PROD_LIST||[]).forEach(function(r){
+      if(r.loteId!==loteId||!sv||r.servId!==sv.id)return;
+      q+=+r.qtd||0; if(r.data>ult)ult=r.data;
+    });
+    var evs=AVANCO[k]||[], ev=avEvento(evs);
+    var x={li:li,si:si,sv:sv,loteId:loteId,servId:sv&&sv.id,cad:cad,q:q,ult:ult,evs:evs,ev:ev,
+           frac:avFrac(q,cad,ev),saldo:avSaldo(q,cad,ev),pend:'',sit:'andamento'};
+    if(ev)x.sit=ev.tipo; else if(!(q>0))x.sit='nao';
+    if(!(cad>0)&&(q>0||ev))x.pend='semcad';
+    else if(ev&&ev.tipo==='concluido'){ if(ult>ev.em)x.pend='apos'; }
+    else if(ev&&ev.tipo==='final'){ if(q/ev.qf>Math.max(AV_TETO,+ev.p||0)+1e-9)x.pend='final'; }
+    else if(cad>0&&q>cad*1.0005)x.pend='acima';
+    else if(cad>0&&q/cad>AV_TETO+1e-9)x.pend='limite';
+    return x;
+  }
+  var AV_PEND={
+    semcad:['Sem quantidade cadastrada','Não conta no avanço até alguém cadastrar a quantidade em Lotes & Quantidades.'],
+    acima: ['Passou do cadastro','Travado em 95%: marque como concluído ou informe o % de avanço.'],
+    limite:['Chegou no cadastro','Travado em 95%: marque como concluído quando o serviço terminar, ou informe o %.'],
+    final: ['Passou da quantidade final estimada','Marque como concluído ou informe um novo %.'],
+    apos:  ['Produção depois da conclusão','Conta 100%. Confirme a conclusão na data nova ou reabra o serviço.']
+  };
+  /** Todos os lotes × serviços da obra com a situação de cada um. */
+  function avLista(okLi){
+    var soma={}, out=[];
+    (window.PROD_LIST||[]).forEach(function(r){
+      var k=r.loteId+'::'+r.servId, s=soma[k]||(soma[k]={q:0,ult:''});
+      s.q+=+r.qtd||0; if(r.data>s.ult)s.ult=r.data;
+    });
+    svcsOp().forEach(function(sv,si){ LOTS.forEach(function(_,li){
+      if(okLi&&!okLi(li))return;
+      var x=avSituacao(li,si,soma);
+      if(x.cad>0||x.q>0||x.ev)out.push(x);
+    }); });
+    return out;
+  }
   function realizadoQtyForLoteServ(li,si){
     var loteId=(window._LOTIDS||[])[li], servId=SERV[si]&&SERV[si].id;
     if(!loteId||!servId)return 0;
@@ -23151,6 +23650,10 @@
                       dur:(o&&o.duration>0)?o.duration:undefined}];
         }
         var realLote=realizadoQtyForLoteServ(li,si);
+        /* Com marcação de avanço o saldo é o dela: nada, se concluído; o resto da quantidade
+         * final estimada, se há % informado. */
+        var evLote=avRegra()?avEvento(AVANCO[((window._LOTIDS||[])[li])+'::'+s.id]):null;
+        var saldoLote=evLote?avSaldo(realLote,QTY[li][si],evLote):null;
         var earliestPos=predReadyWeek(s,li)-1;
         var svcMin=(s.cfg&&s.cfg.minStartWeek>0)?s.cfg.minStartWeek-1:0;
         var iniLote=null, fimLote=null;
@@ -23158,7 +23661,7 @@
           /* O realizado do lote e por lote x serviço, nao por equipe: cada uma leva a mesma
            * fatia que leva da quantidade. */
           var real=realLote*t.fatia;
-          var remaining=Math.max(0,t.total-real);
+          var remaining=saldoLote!=null?saldoLote*t.fatia:Math.max(0,t.total-real);
           var effProd=(o&&o.productivity>0)?o.productivity:prodDaEquipe(s,teamProds,prod,t.team,li);
           var startPos=Math.max(earliestPos,Math.max(0,t.pinPos),svcMin,teamPos[t.team]||0);
           // Nada que ainda não terminou pode ser projetado no passado: o saldo só pode ser feito
@@ -30391,6 +30894,40 @@
     d.setHours(23,59,59,0); return d;
   }
   /** Avanço físico acumulado (fração 0..1) de um serviço do app até o fim do mês. */
+  function avMesSeguinte(k){
+    var p=String(k).split('-'), a=+p[0], m=+p[1]+1; if(m>12){ m=1; a++; }
+    return a+'-'+('0'+m).slice(-2);
+  }
+  /* De onde a AVA tira o realizado, em duas escolhas separadas porque respondem coisas diferentes:
+   *   cotr — o valor AGREGADO: quanto do orçamento a obra ganhou. Padrão: avanço físico.
+   *   fifi — custo e receita REALIZADOS: o excesso também custa. Padrão: quantidade executada.
+   * A escolha fica no orçamento (vai junto no Salvar). Quem só visualiza troca na própria tela. */
+  var AVA_BASE_TELA={};
+  var AVA_BASE_CFG={cotr:['avancoCotr','regra'],fifi:['avancoFifi','qtd']};
+  function avaBaseAvanco(qual){
+    if(!avRegra())return 'qtd';
+    var v=AVA_BASE_TELA[((selectedObra&&selectedObra.id)||'')+'::'+qual];
+    if(!v){ var O=orcAtual(); v=O&&O.cfg&&O.cfg[AVA_BASE_CFG[qual][0]]; }
+    return (v==='regra'||v==='qtd')?v:AVA_BASE_CFG[qual][1];
+  }
+  function avaBaseSelHTML(qual){
+    if(!avRegra())return '';
+    var v=avaBaseAvanco(qual);
+    return '<select class="inp" id="avaBase_'+qual+'" data-avabase="'+qual+'" style="width:300px">'+
+      '<option value="regra"'+(v==='regra'?' selected':'')+'>Avanço físico (concluído e % informado)</option>'+
+      '<option value="qtd"'+(v==='qtd'?' selected':'')+'>Quantidade executada ÷ cadastro</option></select>';
+  }
+  function avaBaseWire(){
+    document.querySelectorAll('[data-avabase]').forEach(function(s){
+      s.addEventListener('change',function(){
+        var qual=s.getAttribute('data-avabase'), v=s.value==='regra'?'regra':'qtd', O=orcAtual();
+        var kT=((selectedObra&&selectedObra.id)||'')+'::'+qual;
+        if(isReadOnly()||CENARIO_VISTA||(O&&O._combinado))AVA_BASE_TELA[kT]=v;
+        else { delete AVA_BASE_TELA[kT]; O.cfg=O.cfg||{}; O.cfg[AVA_BASE_CFG[qual][0]]=v; orcSujo(); }
+        go('ac-ava');
+      });
+    });
+  }
   function avaAvancoServico(svcId,mes){
     if(orcEhComposto(svcId)){
       var sV=0, sP=0;
@@ -30407,6 +30944,11 @@
     var idxs=viewLotIdxs(), lotIds=window._LOTIDS||[];
     var total=0; idxs.forEach(function(li){ total+=orcNum((QTY[li]||[])[si]); });
     if(!(total>0))return null;
+    if(avaBaseAvanco('cotr')==='regra'){
+      var eqT=0, L=[avMesSeguinte(mes)+'-01'];
+      avGrupos(lotInView,svcId).forEach(function(g){ eqT+=avSerie(g,L)[0]; });
+      return Math.max(0,Math.min(1,eqT/total));
+    }
     var lim=avaFimDoMes(mes).getTime(), feito=0;
     (window.PROD_LIST||[]).forEach(function(p){
       if(p.servId!==svcId)return;
@@ -30941,6 +31483,8 @@
           '<input class="inp" id="orcLA" type="number" step="0.01" min="0" max="2" value="'+(O.cfg.limiarAtencao||0.95)+'" style="width:120px"></div>'+
         '<div class="field" style="margin:0"><label>Limiar crítico</label>'+
           '<input class="inp" id="orcLC" type="number" step="0.01" min="0" max="2" value="'+(O.cfg.limiarCritico||0.9)+'" style="width:120px"></div>'+
+        (avRegra()?('<div class="field" style="margin:0"><label>COTR (valor agregado) calculado por</label>'+avaBaseSelHTML('cotr')+'</div>'+
+          '<div class="field" style="margin:0"><label>Custo e receita realizados por</label>'+avaBaseSelHTML('fifi')+'</div>'):'')+
       '</div>'+
       '<div class="note" style="margin-top:8px">O <b>BAC</b> em branco usa a soma da planilha ('+fmtMoeda(total)+'). '+
       'Os limiares pintam os índices da AVA: abaixo do crítico fica vermelho, entre os dois fica amarelo.</div></div>';
@@ -31163,6 +31707,8 @@
       if(!/^\d{4}-\d{2}-\d{2}$/.test(r.data||''))return;
       mesSet[orcMesKey(new Date(r.data+'T12:00:00'))]=1;
     });
+    var porRegra=avaBaseAvanco('fifi')==='regra';
+    if(porRegra)avGrupos(lotInView).forEach(function(g){ g.evs.forEach(function(e){ mesSet[e.em.slice(0,7)]=1; }); });
     var meses=Object.keys(mesSet).sort(), N=meses.length, idx={};
     meses.forEach(function(k3,i){ idx[k3]=i; });
     var zeros=function(){ var a=[]; for(var i=0;i<N;i++)a.push(0); return a; };
@@ -31193,6 +31739,14 @@
         var ki=idx[orcMesKey(new Date(r.data+'T12:00:00'))];
         if(ki!=null)realQ[ki]+=+r.qtd||0;
       });
+      if(porRegra){
+        realQ=zeros();
+        var limsM=meses.map(function(k){ return avMesSeguinte(k)+'-01'; });
+        avGrupos(lotInView,sv.id).forEach(function(g){
+          var sr=avSerie(g,limsM), ant=0;
+          for(var im=0;im<N;im++){ realQ[im]+=sr[im]-ant; ant=sr[im]; }
+        });
+      }
       if(cad>0)for(var i3=0;i3<N;i3++){
         var fr=realQ[i3]/cad;
         bCustoR[i3]+=fr*cTot; bRecR[i3]+=fr*vTot;
@@ -31271,7 +31825,8 @@
         '<div><div class="eyebrow" style="margin:0">Curva físico-financeira</div>'+
         '<div class="note">Barra = o que entra no mês; linha = acumulado. Custo e receita juntos, previsto e realizado. '+
         'Eixos diferentes: acumulado à esquerda, mês à direita.</div></div>'+
-        '<div style="display:flex;gap:6px">'+
+        '<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">'+
+          (avRegra()?('<span class="note" style="margin:0">Realizado por</span>'+avaBaseSelHTML('fifi')):'')+
           '<button class="subtab'+(pct?'':' active')+'" data-fifiunid="rs">R$</button>'+
           '<button class="subtab'+(pct?' active':'')+'" data-fifiunid="pct">%</button></div>'+
       '</div>'+chips+
@@ -32246,7 +32801,7 @@
       (porPacAva.length
         ? ('O <b>peso</b> de cada atividade vem do orçamento de <b>'+porPacAva.map(function(v){ return escAttr(v.pacote); }).join(' + ')+'</b>. ')
         : 'O <b>peso</b> de cada atividade vem do orçamento, que não tem lote — ele continua o do contrato inteiro. ')+
-      'Já o <b>avanço</b> dos serviços vinculados é o produzido ÷ quantidade cadastrada <b>desses lotes</b>.</div>'):'');
+      'Já o <b>avanço</b> dos serviços vinculados é o '+(avaBaseAvanco('cotr')==='regra'?'avanço físico':'produzido ÷ quantidade cadastrada')+' <b>desses lotes</b>.</div>'):'');
     var corpo;
     if(AVA_TAB==='dist')corpo=avaDistHTML();
     else if(AVA_TAB==='fifi')corpo=fifiHTML();
@@ -32310,6 +32865,7 @@
     }
   }
   function avaWire(){
+    avaBaseWire();
     var ir=document.getElementById('avaIrOrc'); if(ir)ir.addEventListener('click',function(){ go('cad-orc'); });
     document.querySelectorAll('[data-avatab]').forEach(function(b){
       b.addEventListener('click',function(){ AVA_TAB=b.getAttribute('data-avatab'); go('ac-ava'); });
