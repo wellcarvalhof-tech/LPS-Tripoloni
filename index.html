@@ -23556,18 +23556,50 @@
     var b=e.target&&e.target.closest&&e.target.closest('[data-iravanco]'); if(!b)return;
     window._prodMode='avanco'; AV_TELA.f='pend'; AV_TELA.serv=''; go('ac-prod');
   });
+  /** Segmentos de um retrato (linha de base, cenário) com `si` na ordem dos serviços da obra,
+   *  casados pelo id. Dentro do retrato `si` é posição na lista DELE; somar isso num vetor na
+   *  ordem viva punha a quantidade no serviço errado quando a ordem mudava. Serviço que a obra
+   *  já não tem sai da conta (não há onde comparar com o realizado). */
+  function segsNaOrdemViva(segs,snap){
+    if(!segs||!snap||!snap.servicos||!snap.servicos.length)return segs;
+    var pos={}; SERV.forEach(function(s,i){ pos[s.id]=i; });
+    var de=snap.servicos.map(function(s){ return pos[s.id]; }), out=[];
+    segs.forEach(function(g){
+      var si=de[g.si]; if(si==null)return;
+      out.push(si===g.si?g:Object.assign({},g,{si:si}));
+    });
+    return out;
+  }
+  /** Quantidade por lote × serviço do retrato, na ordem da obra; par ausente do retrato cai no
+   *  cadastro da obra (lote ou serviço criado depois dele) — mesma regra de withSnapshot e
+   *  totaisDoSnap. Sem retrato: null, e quem chama usa o cadastro vivo. */
+  function cadDoRetrato(snap){
+    var q=(snap&&snap.quantidades)||null; if(!q)return null;
+    return function(li,si){
+      var id=(window._LOTIDS||[])[li], sv=SERV[si], v=(id&&sv)?q[id+'::'+sv.id]:undefined;
+      var n=(v!==undefined&&v!==null&&v!=='')?orcNum(v):null;
+      return (n!=null&&isFinite(n))?n:(orcNum((QTY[li]||[])[si])||0);
+    };
+  }
   function curvaSData(){
     var pacote=window._curvaSPacote||'';
     var baseline=activeBaseline();
-    var segsExecAll=buildSchedule();
-    var segsClienteAll=baseline?scheduleWithSnapshot(baseline.snap):null;
+    /* Previsto, metas e trava do realizado saem do MESMO retrato: o cronograma do cenário (ou da
+     * referência), as quantidades por lote dele e a ordem de serviços da obra. Antes o desenho
+     * vinha do cenário, mas o denominador e a trava vinham do cadastro de agora da obra — e o
+     * `si` do retrato era somado na posição da lista viva, o que punha quantidade no serviço
+     * errado quando a ordem mudava. */
+    var refSnap=refAtiva()?snapRef():null;
+    var segsExecAll=segsNaOrdemViva(buildSchedule(),refSnap);
+    var segsClienteAll=baseline?segsNaOrdemViva(scheduleWithSnapshot(baseline.snap),baseline.snap):null;
+    var cadRef=cadDoRetrato(refSnap);
     var segsExec=filterSegsByPacote(segsExecAll,pacote);
     var segsCliente=segsClienteAll?filterSegsByPacote(segsClienteAll,pacote):null;
     var twExec=1; segsExecAll.forEach(function(sg){twExec=Math.max(twExec,sg.start+sg.dur-1);});
     var twCliente=0; if(segsClienteAll)segsClienteAll.forEach(function(sg){twCliente=Math.max(twCliente,sg.start+sg.dur-1);});
     var tw=Math.max(twExec,twCliente,1); // horizonte sempre com base no cronograma integrado inteiro
 
-    var totalByServ=SERV.map(function(s,si){var t=0;LOTS.forEach(function(l,li){if(!lotInView(li))return;if(pacote&&pacoteOfLote(li)!==pacote)return;t+=QTY[li][si]||0;});return t;});
+    var totalByServ=SERV.map(function(s,si){var t=0;LOTS.forEach(function(l,li){if(!lotInView(li))return;if(pacote&&pacoteOfLote(li)!==pacote)return;t+=cadRef?cadRef(li,si):(QTY[li][si]||0);});return t;});
     var grandTotal=totalByServ.reduce(function(a,b){return a+b;},0);
     /* A linha de base mede contra o saldo DELA, não contra o de hoje. Os dois saldos usando
      * o mesmo denominador era o que fazia a curva do cenário inicial não bater: um escopo
@@ -23619,7 +23651,7 @@
     /* O avanço sai da regra por lote × serviço; `realWeekly` continua sendo a quantidade crua,
      * que é o que o report mostra em m³, m², t. */
     var okLi=function(li){ return lotInView(li)&&(!pacote||pacoteOfLote(li)===pacote); };
-    var eqWeekly=avRegra()?avEquivSemanal(tw,okLi):realWeekly;
+    var eqWeekly=avRegra()?avEquivSemanal(tw,okLi,cadRef):realWeekly;
     var real=cumulativePct(eqWeekly,tw,totalByServ,grandTotal);
     /* O contrato é o executado mais o saldo: com o histórico escolhido, TODA curva — do
      * serviço, do grupo e a geral — parte da fatia já executada e o plano preenche o resto.
@@ -23667,7 +23699,7 @@
        * lote de onde ele está até 100% — com quantidade final maior que o cadastro, cada m³ de
        * campo vale menos avanço. */
       var fatorProj={};
-      if(avRegra())avGrupos(okLi).forEach(function(g){
+      if(avRegra())avGrupos(okLi,null,cadRef).forEach(function(g){
         if(!(g.cad>0))return;
         var q=g.prod.reduce(function(a,p){ return a+p.q; },0), ev=avEvento(g.evs);
         var falta=(1-avFrac(q,g.cad,ev))*g.cad, saldo=avSaldo(q,g.cad,ev);
@@ -25940,7 +25972,9 @@
     return Math.max(0,((ev&&ev.tipo==='final'&&ev.qf>0)?ev.qf:cad)-q);
   }
   /** Produção e marcações agrupadas por lote × serviço, com os índices do SERV em uso. */
-  function avGrupos(okLi,soServId){
+  /** `cadDe(li,si)`: de onde vem a quantidade do lote. Sem ele, o cadastro da obra (Produção
+   *  Diária, pendências); a Curva S passa o do cenário/referência, o mesmo que desenha as metas. */
+  function avGrupos(okLi,soServId,cadDe){
     var liDe={}, siDe={}, g={}, ini=iniPrevisto();
     (window._LOTIDS||[]).forEach(function(id,li){ liDe[id]=li; });
     SERV.forEach(function(s,si){ if(!soServId||s.id===soServId)siDe[s.id]=si; });
@@ -25948,7 +25982,7 @@
       var li=liDe[loteId], si=siDe[servId];
       if(li==null||si==null||(okLi&&!okLi(li)))return null;
       var k=li+'::'+si;
-      return g[k]||(g[k]={li:li,si:si,cad:orcNum((QTY[li]||[])[si])||0,prod:[],evs:avEvsConta(AVANCO[loteId+'::'+servId],ini)});
+      return g[k]||(g[k]={li:li,si:si,cad:(cadDe?cadDe(li,si):orcNum((QTY[li]||[])[si]))||0,prod:[],evs:avEvsConta(AVANCO[loteId+'::'+servId],ini)});
     }
     prodConta(ini).forEach(function(r){
       var x=pega(r.loteId,r.servId);
@@ -25971,11 +26005,11 @@
   }
   /** Equivalente por semana do plano e serviço: o formato do realizado da Curva S. O incremento
    *  pode ser negativo na semana em que a obra corrige o % para baixo. */
-  function avEquivSemanal(tw,okLi){
+  function avEquivSemanal(tw,okLi,cadDe){
     var out=[]; for(var w=0;w<=tw;w++)out[w]=SERV.map(function(){ return 0; });
     var mons=mondaysDoPlano(tw+1), lims=[], iso=function(d){ return d.toISOString().slice(0,10); };
     for(var w2=1;w2<=tw;w2++)lims.push(w2<tw&&mons[w2+1]?iso(mons[w2+1]):'9999-12-31');
-    avGrupos(okLi).forEach(function(g){
+    avGrupos(okLi,null,cadDe).forEach(function(g){
       if(!(g.cad>0))return;
       var s=avSerie(g,lims,mons[1]?iso(mons[1]):null), ant=0;
       for(var i=0;i<s.length;i++){ out[i+1][g.si]+=s[i]-ant; ant=s[i]; }
