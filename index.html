@@ -11061,6 +11061,7 @@
             '<option value="previsto"'+(window._curvaSProjMode==='previsto'?' selected':'')+'>Projeção · ritmo previsto</option>'+
             '<option value="historico"'+(window._curvaSProjMode==='historico'?' selected':'')+'>Projeção · ritmo histórico</option>'+
           '</select>'+
+          realDesdeSelHTML(data.tw)+
           '<button class="btn" id="cvPrintBtn" style="padding:5px 10px;font-size:12px">🖨 Imprimir</button>'+
         '</div>'+
       '</div>'+
@@ -13346,7 +13347,7 @@
   function realizadoSemanalPorSvc(tw){
     var M=SERV.map(function(){ var a=[]; for(var i=0;i<=tw;i++)a.push(0); return a; });
     var idx={}; SERV.forEach(function(sv,i){ idx[sv.id]=i; });
-    var lotIds=window._LOTIDS||[], semDa=mapaSemanaPorData(tw), cache={};
+    var lotIds=window._LOTIDS||[], semDa=semanaDaProducao(tw), cache={};
     prodConta().forEach(function(r){
       var li=lotIds.indexOf(r.loteId);
       if(li>=0&&!lotInView(li))return;
@@ -20407,7 +20408,7 @@
     if(antes>0)Promise.resolve().then(function(){
       if(alvo.querySelector('.pd-antes'))return;
       alvo.insertAdjacentHTML('beforeend','<div class="note pd-antes" style="margin:4px 0 0">Mais '+fmtBR(antes)+' '+escAttr((sv&&sv.u)||'')+
-        ' apontados antes de '+brDate(iniO)+', a primeira semana prevista: não entram no saldo.</div>');
+        ' apontados antes de '+brDate(iniO)+', '+(iniEscolhido()?'a semana escolhida na Curva S':'a primeira semana prevista')+': não entram no saldo.</div>');
     });
     var novo=+(inpQ&&inpQ.value)||0;
     var saldo=cadastrado-apontado;
@@ -21761,6 +21762,15 @@
         window._curvaSProjMode=projSelEl.value||null;
         renderCurvaS();
       });
+      var desdeSelEl=document.getElementById('cvDesdeSel');
+      if(desdeSelEl)desdeSelEl.addEventListener('change',async function(){
+        var v=desdeSelEl.value; desdeSelEl.disabled=true;
+        try{
+          await salvarRealDesde(v);
+          toast(v?('O realizado passa a contar desde '+brDate(v)+', em todos os cenários da obra.'):'O realizado volta a contar da primeira semana prevista.');
+        }catch(e){ alert('Não deu para gravar: '+((e&&e.message)||e)); }
+        go('ac-curvas');
+      });
       var weekSelEl=document.getElementById('cvWeekSel');
       if(weekSelEl){
         weekSelEl.value=window._curvaSWeek==null?'auto':window._curvaSWeek;
@@ -22669,6 +22679,44 @@
     await sbUpdateObra(selectedObra.id,{historico:obj});
     window._OBRA=Object.assign({},window._OBRA,{historico:obj});
   }
+  /** Grava de que semana o realizado conta ('' volta ao automático). Parte do que está no banco
+   *  agora, e não da cópia da tela: o mesmo bloco guarda a curva importada e o histograma. */
+  async function salvarRealDesde(iso){
+    if(!selectedObra)throw new Error('Nenhuma obra aberta.');
+    var r=await SB.from('obras').select('historico').eq('id',selectedObra.id).single();
+    if(r.error)throw r.error;
+    var h=Object.assign({},(r.data&&r.data.historico&&typeof r.data.historico==='object')?r.data.historico:{});
+    if(iso)h.realDesde=iso; else delete h.realDesde;
+    await salvarHistorico(h);
+  }
+  /** As semanas que dá para escolher: do primeiro lançamento (ou da semana 1) ao fim do plano. */
+  function realDesdeSelHTML(tw){
+    var mons=mondaysDoPlano(tw), iso=function(d){ return d.toISOString().slice(0,10); };
+    var L=[], s1=mons[1]?iso(mons[1]):mondayOfIso(TC_START()), prim='';
+    (window.PROD_LIST||[]).forEach(function(r){ if(r.data&&(!prim||r.data<prim))prim=r.data; });
+    if(prim&&prim<s1){
+      /* Teto de 2 anos: data digitada errada não pode encher a lista. */
+      var d=new Date(s1+'T00:00:00'), ate=mondayOfIso(prim);
+      for(var i=0;i<104;i++){ d.setDate(d.getDate()-7); if(iso(d)<ate)break; L.unshift(iso(d)); }
+    }
+    for(var w=1;w<=tw&&mons[w];w++)L.push(iso(mons[w]));
+    var esc=iniEscolhido(), auto=iniPrevistoAuto();
+    if(esc&&L.indexOf(esc)<0){ L.push(esc); L.sort(); }
+    var rot=function(x){ return rotSem(new Date(x+'T00:00:00'))+' · '+brDate(x); };
+    return '<label class="note" style="margin:0;display:inline-flex;align-items:center;gap:5px;white-space:nowrap">Realizado desde'+
+      '<select class="esel" id="cvDesdeSel" style="height:28px"'+(isReadOnly()?' disabled':'')+
+      ' title="A partir de que semana a produção conta no avanço. Vale para a obra, em todos os cenários. O que foi lançado antes continua guardado.">'+
+        '<option value="">1ª semana prevista'+(auto?(' ('+rot(auto)+')'):'')+'</option>'+
+        L.map(function(x){ return '<option value="'+x+'"'+(x===esc?' selected':'')+'>'+rot(x)+(x<s1?' — antes do plano':'')+'</option>'; }).join('')+
+      '</select></label>';
+  }
+  /** O que a escolha provoca quando recua para antes da semana 1 do plano. */
+  function realDesdeNota(){
+    var esc=iniEscolhido(), m=mondaysDoPlano(1)[1], s1=m?m.toISOString().slice(0,10):'';
+    if(!esc||!s1||esc>=s1)return '';
+    return 'O realizado conta desde <b>'+brDate(esc)+'</b>, antes da semana 1 do plano: o que foi produzido até lá entra somado na semana 1.'+
+      (histCurva()?' Confira se o histórico da obra usado nesta curva já não traz essa mesma produção, para não contar duas vezes.':'');
+  }
   function histCasaServico(nomeGrupo){
     var alvo=estNorm(nomeGrupo);
     var exato=-1;
@@ -23544,6 +23592,7 @@
     var n={}, tot=0;
     avLista(lotInView).forEach(function(x){ if(x.pend&&x.pend!=='apos'){ n[x.pend]=(n[x.pend]||0)+1; tot++; } });
     var nota=iniNotaProd(iniPrevisto());
+    var notaD=realDesdeNota(); if(notaD)nota+=(nota?' ':'')+notaD;
     nota=nota?('<div class="note" style="margin:8px 0 0">'+nota+'</div>'):'';
     if(!tot)return nota;
     var parte=[], trav=(n.acima||0)+(n.limite||0)+(n.final||0);
@@ -23594,7 +23643,7 @@
 
     // realizado: apontamentos reais de Produção Diária, agregados na semana de trabalho correspondente à data
     var realWeekly=[]; for(var w3=0;w3<=tw;w3++)realWeekly[w3]=SERV.map(function(){return 0;});
-    var weekIdxCache={}, semDaData=mapaSemanaPorData(tw);
+    var weekIdxCache={}, semDaData=semanaDaProducao(tw);
     prodConta().forEach(function(r){
       var li0=(window._LOTIDS||[]).indexOf(r.loteId);
       if(li0>=0&&!lotInView(li0))return;
@@ -24858,13 +24907,12 @@
     if(!SERV.length||!lines.length){ el.innerHTML=''; if(legEl)legEl.innerHTML=''; return; }
     var computed=lines.map(function(l){return Object.assign({},l,totalSeriesFor(l));});
     var maxTw=1; computed.forEach(function(c){maxTw=Math.max(maxTw,c.tw);});
-    var realWeekly=[]; for(var w3=0;w3<=maxTw;w3++)realWeekly[w3]=0;
+    var realWeekly=[], semCmp=semanaDaProducao(maxTw); for(var w3=0;w3<=maxTw;w3++)realWeekly[w3]=0;
     prodConta().forEach(function(r){
       var liR=(window._LOTIDS||[]).indexOf(r.loteId);
       if(liR>=0&&!lotInView(liR))return;
-      var mon=mondayOfIso(r.data), w4=null;
-      for(var wi=1;wi<=maxTw;wi++){ if(mondayOf(wi).toISOString().slice(0,10)===mon){w4=wi;break;} }
-      if(w4!=null)realWeekly[w4]+=r.qtd||0;
+      var w4=semCmp(r.data);
+      if(w4!=null&&w4<=maxTw)realWeekly[w4]+=r.qtd||0;
     });
     /* O realizado é medido contra o escopo da obra, e aqui o limite é outro: apontar mais do
      * que a quantidade cadastrada não é "mais de 100% de avanço", é quantidade desatualizada no
@@ -25814,7 +25862,11 @@
    *
    * São duas datas. iniPrevisto() é a do plano que está na tela e vale para curva, histograma e
    * comparações, que usam a quantidade dele. iniObra() é a do plano da OBRA e vale para o saldo e
-   * o avanço dos lançamentos, que são os mesmos em todos os cenários. */
+   * o avanço dos lançamentos, que são os mesmos em todos os cenários.
+   *
+   * A obra pode trocar essa semana na Curva S ("Realizado desde"). A escolha é da obra, guardada
+   * no bloco `historico`, e manda nas duas: produção é uma só, qualquer que seja o cenário. O
+   * histograma não a usa — efetivo tem o início dele, iniHist(). */
   var INI_MEMO=null, INI_DENTRO=false, INI_OBRA_VIVO='';
   /** O valor vale só até o fim da tarefa em curso: no próximo clique a conta é refeita. */
   function iniMemo(k,calc){
@@ -25837,8 +25889,24 @@
     });
     return m?mondayOf(m).toISOString().slice(0,10):'';
   }
-  function iniPrevisto(){ return iniMemo('tela',function(){ return iniDosSegs(buildSchedule()); }); }
+  /** A segunda-feira escolhida pela obra; '' = automático, a primeira semana prevista. */
+  function iniEscolhido(){
+    var h=histObra(), v=h&&h.realDesde;
+    return (typeof v==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(v))?v:'';
+  }
+  function iniPrevistoAuto(){ return iniMemo('tela',function(){ return iniDosSegs(buildSchedule()); }); }
+  function iniPrevisto(){ return iniEscolhido()||iniPrevistoAuto(); }
+  /** Semana do plano de um lançamento que conta. Escolhida uma semana anterior à semana 1, o que
+   *  foi produzido antes do plano entra somado na semana 1: a curva não tem coluna para ele. */
+  function semanaDaProducao(maxW){
+    var semDe=mapaSemanaPorData(maxW), desde=iniEscolhido();
+    return function(iso){
+      var w=semDe(iso);
+      return (w==null&&desde&&iso&&iso>=desde)?1:w;
+    };
+  }
   function iniObra(){
+    if(iniEscolhido())return iniEscolhido();
     var b=activeBaseline();
     if(b&&b.snap)return iniMemo('base',function(){ return iniDosSegs(scheduleWithSnapshot(b.snap)); })||iniPrevisto();
     if(ACTIVE_CENARIO)return INI_OBRA_VIVO||iniPrevisto();
@@ -25874,7 +25942,7 @@
   function iniNotaProd(ini){
     if(!ini)return '';
     var n=(window.PROD_LIST||[]).filter(function(r){ return (r.data||'')<ini; }).length;
-    return n?('A produção conta a partir de <b>'+brDate(ini)+'</b>, a primeira semana prevista: '+
+    return n?('A produção conta a partir de <b>'+brDate(ini)+'</b>, '+(iniEscolhido()?'a semana escolhida na Curva S':'a primeira semana prevista')+': '+
       (n===1?'1 lançamento anterior continua guardado, mas não entra':fmtBR(n)+' lançamentos anteriores continuam guardados, mas não entram')+' no avanço.'):'';
   }
   function iniNotaHist(){
@@ -25886,7 +25954,7 @@
     var m={}, idxS={};
     (svcs||SERV).forEach(function(sv,i){ idxS[sv.id]=i; });
     var lotIds=window._LOTIDS||[];
-    var semDe=mapaSemanaPorData(520);
+    var semDe=soQueConta?semanaDaProducao(520):mapaSemanaPorData(520);
     (soQueConta?prodConta():(window.PROD_LIST||[])).forEach(function(r){
       var li=lotIds.indexOf(r.loteId); if(li<0)return;
       var si=idxS[r.servId]; if(si==null)return;
@@ -25975,9 +26043,11 @@
     var out=[]; for(var w=0;w<=tw;w++)out[w]=SERV.map(function(){ return 0; });
     var mons=mondaysDoPlano(tw+1), lims=[], iso=function(d){ return d.toISOString().slice(0,10); };
     for(var w2=1;w2<=tw;w2++)lims.push(w2<tw&&mons[w2+1]?iso(mons[w2+1]):'9999-12-31');
+    var de=mons[1]?iso(mons[1]):null, esc=iniEscolhido();
+    if(de&&esc&&esc<de)de=esc;
     avGrupos(okLi).forEach(function(g){
       if(!(g.cad>0))return;
-      var s=avSerie(g,lims,mons[1]?iso(mons[1]):null), ant=0;
+      var s=avSerie(g,lims,de), ant=0;
       for(var i=0;i<s.length;i++){ out[i+1][g.si]+=s[i]-ant; ant=s[i]; }
     });
     return out;
@@ -26039,7 +26109,7 @@
     var minDate=null;
     prodConta().forEach(function(r){ if(r.loteId===loteId&&r.servId===servId&&(!minDate||r.data<minDate))minDate=r.data; });
     if(!minDate)return null;
-    return mapaSemanaPorData(520)(minDate);   // apontamento em semana parada cai na anterior
+    return semanaDaProducao(520)(minDate);   // apontamento em semana parada cai na anterior
   }
   /** Semana de CALENDÁRIO w (1 = segunda-feira do início da obra), contando também as semanas
    *  de recesso/feriado — diferente de mondayOf(w), que pula essas semanas (semana de trabalho,
@@ -45425,7 +45495,7 @@
        * cronograma" (previsto por semana de trabalho e a média do período), com o apontado da
        * Produção Diária na mesma semana por cima. Os lotes são os escolhidos para a obra. */
       try{
-        var semDe=mapaSemanaPorData(1040), monC={};
+        var semDe=semanaDaProducao(1040), monC={};
         var monW=function(w){ return monC[w]||(monC[w]=mondayOf(w).toISOString().slice(0,10)); };
         var rd=function(v){ return Math.round((+v||0)*1000)/1000; };
         var ps={}, psOrd=[];
