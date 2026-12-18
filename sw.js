@@ -7,7 +7,7 @@
  * Pra publicar uma versão nova: suba o VERSAO. O app avisa na tela e recarrega quando o usuário
  * mandar.
  */
-var VERSAO='lps-v383';
+var VERSAO='lps-v384';
 var SHELL=['./','./index.html','./manifest.webmanifest','./quadros-img.json','./icons/icon-192.png','./icons/icon-512.png'];
 
 self.addEventListener('install',function(e){
