@@ -4660,7 +4660,7 @@
       var d=curvaSData(), ex=curveSeries(d.executivo,'total')||[], cl=curveSeries(d.cliente,'total');
       var series=[{values:ex.slice(1),color:cssHex('--warn'),dots:ex.length<=60}];
       if(cl)series.unshift({values:cl.slice(1),color:cssHex('--crit'),dashed:true});
-      lineChartSVG(cEl,series,{W:900,H:290,dateFn:mondayOf,ymax:100,fmt:function(v){return Math.round(v)+'%';}});
+      lineChartSVG(cEl,series,{W:900,H:290,dateFn:mondayOf,recorte:null,ymax:100,fmt:function(v){return Math.round(v)+'%';}});
     }
   }
 
@@ -13400,7 +13400,7 @@
       series.push({values:S[p[0]],color:cssHex(cor[p[0]]),dashed:p[2],label:p[1],
                    dots:(p[0]==='realizado'&&eixo.length<=60)});
     });
-    lineChartSVG(el,series,{W:900,H:280,datas:eixo,ymax:100,fmt:function(v){return Math.round(v)+'%';}});
+    lineChartSVG(el,series,{W:900,H:280,datas:eixo,recorte:S.realizado||null,ymax:100,fmt:function(v){return Math.round(v)+'%';}});
     var leg=document.getElementById('torreCurvaLeg');
     if(leg)leg.innerHTML=series.map(function(sr){
       return '<span><span class="swatch" style="background:'+sr.color+'"></span>'+escAttr(sr.label)+'</span>';
@@ -13551,9 +13551,12 @@
     var pega=function(a,ate){ return a?ix.map(function(i){ return (ate!=null&&i>ate)?null:a[i]; }):null; };
     var barras=[]; for(var w=Math.max(1,R-3);w<=Math.min(d.tw,R+3);w++)
       barras.push({w:w,lab:lab(w),con:S.contratual?passo(S.contratual,w):null,exe:passo(S.execAtual,w),rea:w<=R?(passo(S.realizado,w)||0):null});
+    var con=pega(S.contratual), exe=pega(S.execAtual), rea=pega(S.realizado,E.pre+R), mk=ix.indexOf(E.pre+R);
+    var J=curvaJanela([con,exe,rea],mk,rea), corta=function(a){ return a?a.slice(J.i0,J.i1+1):null; };
     return {
-      datas:ix.map(function(i){ return E.eixo[i]; }),marca:ix.indexOf(E.pre+R),
-      con:pega(S.contratual),exe:pega(S.execAtual),rea:pega(S.realizado,E.pre+R),
+      /* marca fora de 0..n-1: a semana de referência está antes ou depois deste trecho */
+      datas:corta(ix.map(function(i){ return E.eixo[i]; })),marca:mk-J.i0,
+      con:corta(con),exe:corta(exe),rea:corta(rea),
       conAc:v(S.contratual,R),exeAc:v(S.execAtual,R),reaAc:v(S.realizado,R)||0,
       idpCon:idp(S.contratual,R),idpExe:idp(S.execAtual,R),barras:barras,
       idp:d.janela.map(function(w){ return {w:w,lab:lab(w),con:idp(S.contratual,w),exe:idp(S.execAtual,w)}; }),
@@ -14114,8 +14117,8 @@
       var I=repPrazo(d,sel), se=[]; if(!I.exe)return;
       if(I.con)se.push({values:I.con,color:'#'+REP_COR.lb});
       se.push({values:I.exe,color:'#'+REP_COR.prev,dashed:true});
-      if(I.rea)se.push({values:I.rea,color:'#'+REP_COR.real});
-      lineChartSVG(el,se,{W:W,H:H,ymax:100,datas:I.datas,marca:I.marca,fmt:function(v){ return Math.round(v)+'%'; }});
+      if(I.rea)se.push({values:I.rea,color:'#'+REP_COR.real,dots:I.datas.length<=60});
+      lineChartSVG(el,se,{W:W,H:H,ymax:100,datas:I.datas,marca:I.marca,marcaRot:d.labRef,fmt:function(v){ return Math.round(v)+'%'; }});
     };
     desenha('repCurvaG','total',1240,300);
     SERV.forEach(function(_,si){ desenha('repCurvaS'+si,si,repLargServ(d),220); });
@@ -14169,8 +14172,8 @@
     if(I.con)se.push({nome:'Contratual',vals:repArr(I.con,1),tipo:'line',cor:REP_COR.lb,solida:true});
     se.push({nome:'Executiva atual',vals:repArr(I.exe,1),tipo:'line',cor:REP_COR.prev});
     if(I.rea)se.push({nome:'Realizado',vals:repArr(I.rea,1),tipo:'line',cor:REP_COR.real,solida:true});
-    se.push({nome:'Semana '+d.labRef,vals:I.datas.map(function(_,i){ return i===I.marca?100:null; }),cor:'9DB9EC'});
-    return deck.chart({cats:I.datas.map(function(x){ return rotSem(new Date(x+'T00:00:00')); }),series:se,numFmt:'0"%"',yMax:100,yMin:0,szLegenda:1000,limpo:true,pulaRot:Math.ceil(I.datas.length/nRot),aba:'Curva S'});
+    if(I.marca>=0&&I.marca<I.datas.length)se.push({nome:'Semana '+d.labRef,vals:I.datas.map(function(_,i){ return i===I.marca?100:null; }),cor:'9DB9EC'});
+    return deck.chart({cats:I.datas.map(function(x){ return rotSem(new Date(x+'T00:00:00')); }),series:se,numFmt:'0"%"',yMax:100,yMin:0,szLegenda:1000,limpo:true,vao:I.datas.length<=40?500:40,pulaRot:Math.ceil(I.datas.length/nRot),aba:'Curva S'});
   }
   /** IDP no slide: as faixas são áreas empilhadas atrás das linhas, fora da legenda. */
   function repGrafIdp(deck,I){
@@ -14739,7 +14742,7 @@
     põe('execAtual','Executiva atual',true);
     if(S.base)põe('base','Linha de base',true);
     põe('realizado','Realizado');
-    lineChartSVG(el,series,{W:900,H:280,datas:eixo,ymax:100,fmt:function(v){return Math.round(v)+'%';}});
+    lineChartSVG(el,series,{W:900,H:280,datas:eixo,recorte:S.realizado||null,ymax:100,fmt:function(v){return Math.round(v)+'%';}});
     var leg=document.getElementById('torrePainelCurvaLeg');
     if(leg)leg.innerHTML=series.map(function(sr){
       return '<span><span class="swatch" style="background:'+sr.color+'"></span>'+escAttr(sr.label)+'</span>';
@@ -23780,6 +23783,38 @@
     }
     return {eixo:pre.concat(plano),pre:pre.length};
   }
+  /** Janela de tempo de uma curva S: da semana antes do primeiro avanço à semana depois do último,
+   *  para o gráfico ter a duração do que mostra e não a da obra inteira. Só o MOVIMENTO conta:
+   *  realizado parado em 8% ou plano já em 100% é reta, e reta não pede largura.
+   *  `marca` (semana de leitura) entra se estiver perto, ou sempre que o serviço passou do fim
+   *  previsto sem terminar — o atraso tem que aparecer. Longe disso fica fora, e quem desenha diz
+   *  para que lado ela está. Sem `marca`, vale o último ponto do realizado. */
+  function curvaJanela(curvas,marca,real){
+    var n=0, ini=-1, fim=-1;
+    curvas.forEach(function(a){
+      if(!a)return;
+      n=Math.max(n,a.length);
+      var u=a.length-1, i;
+      while(u>=0&&(a[u]==null||isNaN(a[u])))u--;
+      for(i=0;i<=u;i++)if(a[i]>0.1){ if(ini<0||i<ini)ini=i; break; }
+      if(i>u)return;                       // nunca saiu do zero
+      var f=u;
+      while(f>0&&(a[f-1]==null||Math.abs(a[f-1]-a[u])<=0.1))f--;
+      fim=Math.max(fim,f);
+    });
+    if(ini<0)return {i0:0,i1:Math.max(0,n-1)};   // curva ainda sem movimento: mostra tudo
+    fim=Math.max(fim,ini);
+    var uR=-1; if(real)for(var k=0;k<real.length;k++)if(real[k]!=null&&!isNaN(real[k]))uR=k;
+    if(marca==null&&uR>=0&&uR<n-1)marca=uR;
+    var i0=Math.max(0,ini-1), i1=Math.min(n-1,fim+1), perto=Math.max(4,Math.ceil((fim-ini+1)/2));
+    if(marca!=null&&marca>=0&&marca<n){
+      var aberto=!!real&&!(uR>=0&&real[Math.min(uR,marca)]>=99.5);
+      if(marca<i0&&i0-marca<=perto)i0=marca;
+      if(marca>i1&&(aberto||marca-i1<=perto))i1=marca;
+    }
+    while(i1-i0<5&&(i0>0||i1<n-1)){ if(i1<n-1)i1++; if(i1-i0<5&&i0>0)i0--; }
+    return {i0:i0,i1:i1};
+  }
   function sCurve(id,data,sel,wSel,Eop,Sop){
     var el=document.getElementById(id); if(!el)return;
     var W=700,H=210,pl=30,pr=10,pt=10,pb=18,iw=W-pl-pr,ih=H-pt-pb;
@@ -23799,24 +23834,9 @@
     });
     if(!linhas.length){ el.innerHTML=''; el.removeAttribute('viewBox'); return; }
 
-    /* Recorte: as pontas em que TODAS as curvas ainda estão no zero, ou já estão todas em
-     * 100%, não dizem nada e comem metade da largura. Fora elas, com uma semana de folga de
-     * cada lado pra não cortar rente ao primeiro movimento. */
-    var i0=0, i1=n-1;
-    var paradoEm=function(i,alvo){
-      return linhas.every(function(L){
-        var v=L.d[i];
-        return v==null||(alvo==='zero'?v<=0.1:v>=99.9);
-      });
-    };
-    while(i0<i1&&paradoEm(i0,'zero'))i0++;
-    while(i1>i0&&paradoEm(i1,'cem'))i1--;
-    i0=Math.max(0,i0-1); i1=Math.min(n-1,i1+1);
-    if(i1-i0<2){ i0=0; i1=n-1; }   // curva ainda sem movimento: mostra tudo
-    /* O cursor tem que caber no desenho: escolher uma semana da cauda que o recorte tirou
-     * faria a linha sumir, e os cartoes continuariam mostrando aquele periodo. */
+    /* O eixo tem a duração do que está desenhado (ver curvaJanela). */
     var iCur=pre+((wSel!=null&&wSel>0&&wSel<=tw)?wSel:data.hojeW);
-    if(iCur>=0&&iCur<n){ i0=Math.min(i0,iCur); i1=Math.max(i1,iCur); }
+    var J=curvaJanela(linhas.map(function(L){ return L.d; }),(iCur>=0&&iCur<n)?iCur:null,S.realizado), i0=J.i0, i1=J.i1;
 
     /* Escala do eixo: semana (um ponto por semana) ou mês (o último ponto de cada mês, que
      * num acumulado é o fechamento do mês). */
@@ -23893,6 +23913,12 @@
       s+='<line x1="'+hx+'" y1="'+pt+'" x2="'+hx+'" y2="'+(pt+ih)+'" stroke="var(--accent)" stroke-width="1.2" stroke-dasharray="3 3"/>'+
         '<rect x="'+(lx-lw/2).toFixed(1)+'" y="0.5" width="'+lw.toFixed(1)+'" height="10" rx="3" fill="var(--accent)"/>'+
         '<text x="'+lx.toFixed(1)+'" y="7.8" text-anchor="middle" style="font-size:7.5px;font-weight:700" fill="#fff">'+rotCur+'</text>';
+    } else if(wCur>0&&wCur<=tw){
+      /* A semana escolhida está longe desta curva: em vez de espremer o gráfico, só se diz o lado. */
+      var antes=hi<i0, dF=mondayOf(wCur), rF=porMes?(MESES[dF.getMonth()]+'/'+String(dF.getFullYear()).slice(2)):rotSem(dF);
+      var tF=antes?('◂ '+rF):(rF+' ▸'), wF=tF.length*4.2+10, xF=antes?pl:(W-pr-wF);
+      s+='<g><title>A semana escolhida fica '+(antes?'antes':'depois')+' deste trecho</title><rect x="'+xF.toFixed(1)+'" y="0.5" width="'+wF.toFixed(1)+'" height="10" rx="3" fill="var(--muted)"/>'+
+        '<text x="'+(xF+wF/2).toFixed(1)+'" y="7.8" text-anchor="middle" style="font-size:7.5px;font-weight:700" fill="#fff">'+tF+'</text></g>';
     }
     el.setAttribute('viewBox','0 0 '+W+' '+H); el.innerHTML=s;
     /* O cursor se arrasta: a semana que o painel inteiro mostra passa a ser escolhida no
@@ -24653,6 +24679,21 @@
    *  indexado pela semana (índice 0 = semana 1). Eixo Y começa no zero e vai até o maior valor. */
   function lineChartSVG(el,series,opts){
     opts=opts||{};
+    /* Curva S: o eixo fica com a duração da própria curva. `recorte` é a série do realizado. */
+    if(opts.recorte!==undefined){
+      var J=curvaJanela(series.map(function(sr){ return sr.values; }),opts.marca,opts.recorte), o2={};
+      for(var ko in opts)o2[ko]=opts[ko];
+      o2.weekStart=(opts.weekStart||1)+J.i0;
+      if(opts.datas)o2.datas=opts.datas.slice(J.i0,J.i1+1);
+      if(opts.marca!=null)o2.marca=opts.marca-J.i0;
+      opts=o2;
+      series=series.map(function(sr){
+        var c={}; for(var ks in sr)c[ks]=sr[ks];
+        c.values=sr.values.slice(J.i0,J.i1+1);
+        if(sr.label==='Realizado'&&c.values.length<=60)c.dots=true;
+        return c;
+      });
+    }
     var W=opts.W||620,H=opts.H||220,pl=52,pr=10,pt=10,pb=22,iw=W-pl-pr,ih=H-pt-pb, w0=opts.weekStart||1, dateFn=opts.dateFn||calWeekDate;
     var n=1, ymax=opts.ymax||0;
     series.forEach(function(sr){ n=Math.max(n,sr.values.length); if(!opts.ymax)sr.values.forEach(function(v){ymax=Math.max(ymax,v||0);}); });
@@ -24686,6 +24727,10 @@
       s+='<line x1="'+xm.toFixed(1)+'" y1="'+pt+'" x2="'+xm.toFixed(1)+'" y2="'+(pt+ih)+'" stroke="var(--accent)" stroke-width="1.4" stroke-dasharray="4 3"/>'+
         '<rect x="'+(xr-26).toFixed(1)+'" y="0" width="52" height="15" rx="4" fill="var(--accent)"/>'+
         '<text x="'+xr.toFixed(1)+'" y="11" text-anchor="middle" font-size="10" font-weight="700" fill="#fff">'+rotX(opts.marca)+'</text>';
+    } else if(opts.marca!=null&&opts.marcaRot){
+      var mE=opts.marca<0, xE=mE?pl:(W-pr-64);
+      s+='<rect x="'+xE+'" y="0" width="64" height="15" rx="4" fill="var(--muted)"/>'+
+        '<text x="'+(xE+32)+'" y="11" text-anchor="middle" font-size="10" font-weight="700" fill="#fff">'+(mE?'◂ '+opts.marcaRot:opts.marcaRot+' ▸')+'</text>';
     }
     el.setAttribute('viewBox','0 0 '+W+' '+H); el.innerHTML=s;
   }
@@ -37369,7 +37414,7 @@
         var ser=[{values:ex2.slice(1),color:cssHex('--warn'),label:'Previsto'},
                  {values:re2.slice(1,hw+1),color:cssHex('--accent'),label:'Realizado'}];
         if(cl2)ser.unshift({values:cl2.slice(1),color:cssHex('--crit'),dashed:true,label:'Linha de base'});
-        lineChartSVG(el,ser,{W:GW,H:GH,dateFn:mondayOf,ymax:100,fmt:function(v){return Math.round(v)+'%';}});
+        lineChartSVG(el,ser,{W:GW,H:GH,dateFn:mondayOf,recorte:re2.slice(1,hw+1),ymax:100,fmt:function(v){return Math.round(v)+'%';}});
       },GW,GH);
       relColaGrafico(wb,wsG1,pngC,1,'Curva S — avanço físico acumulado (%) · laranja previsto, azul realizado'+(dC.cliente?', vermelho linha de base':''),GW,GH);
     }
@@ -45647,7 +45692,7 @@
         var v=r.curva.S[c[0]]; if(!v)return;
         series.push({values:gerPega(v,ix),color:cssHex(c[2]),dashed:c[3],label:c[1],dots:(c[0]==='realizado'&&ix.length<=60)});
       });
-      lineChartSVG(svg,series,{W:900,H:280,datas:gerPega(r.curva.datas,ix),ymax:100,fmt:function(v){ return Math.round(v)+'%'; }});
+      lineChartSVG(svg,series,{W:900,H:280,datas:gerPega(r.curva.datas,ix),recorte:r.curva.S.realizado?gerPega(r.curva.S.realizado,ix):null,ymax:100,fmt:function(v){ return Math.round(v)+'%'; }});
       var leg=el.querySelector('[data-gercurvaleg="'+r.id+'"]');
       if(leg)leg.innerHTML=series.map(function(sr){ return '<span><span class="swatch" style="background:'+sr.color+'"></span>'+escAttr(sr.label)+'</span>'; }).join('');
     });
@@ -45689,7 +45734,7 @@
     var ixA=gerIdxAnos(eixo);
     if(!ixA.length){ svg.innerHTML='<text x="20" y="30" class="axm">Sem cronograma em '+escAttr(gerAnosTxt())+'.</text>'; return; }
     series.forEach(function(sr){ sr.values=gerPega(sr.values,ixA); });
-    lineChartSVG(svg,series,{W:900,H:300,datas:gerPega(eixo,ixA),ymax:100,fmt:function(v){ return Math.round(v)+'%'; }});
+    lineChartSVG(svg,series,{W:900,H:300,datas:gerPega(eixo,ixA),recorte:gerPega(realCort,ixA),ymax:100,fmt:function(v){ return Math.round(v)+'%'; }});
     /* As linhas das obras ficam finas e apagadas: o assunto aqui é o consolidado. */
     var ps=svg.querySelectorAll('path');
     for(var i=0;i<porObra.length&&i<ps.length;i++){ ps[i].setAttribute('stroke-width','1.2'); ps[i].setAttribute('opacity','.55'); }
