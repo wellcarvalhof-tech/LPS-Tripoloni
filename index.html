@@ -2894,7 +2894,7 @@
       p('Em <b>Tempo Caminho › Executivo ⇄ Contratual</b> o sistema refaz um cronograma pronto com outra produção. Serve para tirar do executivo um contratual menos arrojado, ou o contrário.')+
       ul(['Escolha o cronograma de origem e o percentual: um só para todos, por macrofluxo ou serviço a serviço. <b>−20%</b> em Corte reduz a produção do corte em todos os lotes.',
           'Os blocos esticam ou encolhem, e o que vem depois acompanha. As <b>quantidades e o número de equipes não mudam</b>.',
-          'No modo manual, o que vem depois é a mesma equipe no próximo lote e, por padrão, o serviço seguinte desenhado no mesmo lote. Dá para usar só as predecessoras cadastradas.',
+          'No modo manual, o que vem depois é a mesma equipe no próximo lote e, por padrão, o serviço que vem depois dele em pelo menos 80% dos lotes. Dá para usar só as predecessoras cadastradas. Embaixo do nome de cada serviço que andou, a tabela diz quem o moveu.',
           'Antes de gravar a tela mostra o término novo, a duração de cada serviço e a curva. <b>Criar cenário</b> guarda o resultado como cenário: a obra e a origem ficam como estão.',
           'Para voltar, reduzir 20% pede <b>+25%</b>. Num cenário criado aqui, o botão <i>Usar os percentuais inversos</i> faz essa conta.']))+
     ajSecao('curva','Curva S e AVA',
@@ -27046,6 +27046,17 @@
       vazio=plano.filter(function(it){ return !tem[it.id]; });
     } else segs=buildScheduleCalc();
     var porId={}; if(plano)plano.forEach(function(it){ porId[it.id]=it; });
+    /* Semana digitada desconta a chuva ou não? Depende de quem montou. Se alguma passa do que a
+     * praticabilidade deixaria fazer, o bloco anda pelo calendário; sem semana de chuva nele, vale
+     * o costume do resto do cronograma. */
+    var chuva={}, vS=0, vN=0;
+    segs.forEach(function(g,i){
+      var it=MAN?porId[g.id]:null; if(!(MAN?(it.fix&&Object.keys(it.fix).length):g.fix))return;
+      var sv=SERV[g.si], pr=ofiProd(sv,g.team), tem=false, passa=false;
+      (g.wq||[]).forEach(function(v,j){ if(!(v>1e-9))return; var F=weekFactor(g.start+j,periods,cache,sv.id);
+        if(F<0.999){ tem=true; if(v>pr*F*1.02+0.01)passa=true; } });
+      if(tem){ chuva[i]=!passa; if(passa)vN++; else vS++; }
+    });
     segs.forEach(function(g,i){
       var s=SERV[g.si], it=MAN?porId[g.id]:null, q=(g.wq||[]).slice(), w0=g.start;
       var p0=MAN?g.startPos:(g.p0!=null?g.p0:g.start-1), p1=MAN?g.endPos:(g.p1!=null?g.p1:g.start-1+g.dur);
@@ -27068,17 +27079,18 @@
         }
       }
       if(!(b>a+1e-9))b=a+0.01;
+      var cx=fix?(chuva[i]!=null?chuva[i]:vS>=vN):true;
       var pecas=q.map(function(v,j){
         var x=Math.max(a,w0-1+j), y=Math.min(b,w0+j), dt=Math.max(0,y-x), F=weekFactor(w0+j,periods,cache,s.id), L;
-        if(!(v>1e-9)){ v=0; L=dt*F; }
-        /* Semana digitada costuma não descontar a chuva: o esforço dela é o maior entre o que a
-         * praticabilidade permite e o que a quantidade pede, sem passar da semana. */
-        else if(fix)L=Math.max(1e-6,Math.min(dt,Math.max(F*dt,prod>0?v/prod:dt)));
-        else L=prod>0?v/prod:dt;
+        if(!(v>1e-9))v=0;
+        /* O esforço é o tempo que o bloco gastou na semana: mudar a produção estica ou encolhe esse
+         * tempo, e o ritmo digitado por quem montou (acima ou abaixo da equipe) vai na proporção. */
+        L=cx?dt*F:dt;
+        if(v>0&&!(L>1e-9))L=prod>0?Math.max(1e-6,v/prod):1e-6;
         return {a:x,b:y,q:v,L:L};
       });
       out.push({i:i,id:MAN?g.id:('s'+i),li:g.li,si:g.si,team:g.team,qty:g.qty,s:a,e:b,w0:w0,wf:w0+q.length-1,pecas:pecas,
-        prod:prod,fix:fix,forca:MAN?!!it.forca:!!g.forca,pino:!!g.pinned,it:it,ord:it?it.ord:i,wq:g.wq,start:g.start,dur:g.dur});
+        prod:prod,fix:fix,chuva:cx,forca:MAN?!!it.forca:!!g.forca,pino:!!g.pinned,it:it,ord:it?it.ord:i,wq:g.wq,start:g.start,dur:g.dur});
     });
     /* Semana que já passava da capacidade na origem (quantidade digitada ou bloco forçado por cima
      * de outro) foi decisão de quem montou: vai como está, sem empurrar o resto para resolver. */
@@ -27092,7 +27104,10 @@
   /** Anda com o bloco a partir de `s`, na produção nova. */
   function trfAnda(B,s,f,fator){
     var d=s-B.s;
-    if(f===1&&Math.abs(d-Math.round(d))<1e-6){        // só mudou de lugar: o desenho vai igual
+    var k=Math.round(d), reto=f===1&&Math.abs(d-k)<1e-6&&(k===0||B.fix);
+    // semana de chuva no destino, e não na origem (ou o contrário), rende diferente: aí refaz a conta
+    if(reto&&k!==0&&B.pecas.some(function(p,j){ return p.q>0&&Math.abs(fator(B.w0+j)-fator(B.w0+j+k))>1e-6; }))reto=false;
+    if(reto){        // só mudou de lugar: o desenho vai igual
       var sq={}; B.pecas.forEach(function(p,j){ if(p.q>0)sq[B.w0+j+Math.round(d)]=p.q; });
       return {s:s,e:B.e+d,m:[[B.s,s],[B.e,B.e+d]],wq:sq,igual:true};
     }
@@ -27123,47 +27138,75 @@
     return n.e;
   }
   /** Recoloca todos os blocos. `regra`: 'desenho' = no lote, vale a sequência em que os serviços
-   *  foram desenhados; 'cadastro' = só as predecessoras cadastradas. */
-  function trfPosiciona(blocos,fat,regra){
+   *  foram desenhados (ver trfSequencia); 'cadastro' = só as predecessoras cadastradas. */
+  function trfPosiciona(blocos,fat,regra,man){
     var periods=calRainPeriods(), cache={}, lote={}, eq={}, EPS=0.01;
     var pred=SERV.map(function(s){ var m={}; ((s.cfg&&s.cfg.predecessors)||[]).forEach(function(id){ m[id]=1; }); return m; });
+    var seq=(regra==='cadastro')?null:trfSequencia(blocos,pred);
     blocos.forEach(function(B){
       var s=SERV[B.si], f=fat[s.id]||1, par=!!(s.cfg&&s.cfg.parallelWithPredecessor), lag=+s.lag||0;
-      var fator=function(w){ return weekFactor(w,periods,cache,s.id); };
-      var ke=B.si+'::'+B.team, tm=eq[ke]||null, ls=[];
-      if(tm)ls.push({a:tm,eq:true});
+      var fator=B.chuva?function(w){ return weekFactor(w,periods,cache,s.id); }:function(){ return 1; };
+      var ke=B.si+'::'+B.team, fila=eq[ke]||(eq[ke]=[]), tm=null, ls=[];
+      fila.forEach(function(A){ ls.push({a:A,eq:true}); if(A.e<=B.s+EPS&&(!tm||A.e>tm.e))tm=A; });
       (lote[B.li]||[]).forEach(function(A){
         if(A.si===B.si&&A.team===B.team)return;
         var ehPred=!!pred[B.si][SERV[A.si].id];
-        if(regra==='cadastro'&&A.si!==B.si&&!ehPred)return;
+        if(A.si!==B.si&&!ehPred&&(!seq||!seq[A.si+'>'+B.si]))return;
         if(A.s<B.s-EPS)ls.push({a:A,pred:ehPred});
       });
-      var max=-Infinity, t=null;
+      var max=-Infinity, t=null, quem=null;
+      var leva=function(v,l){ if(t==null||v>t){ t=v; quem=l; } };
       ls.forEach(function(l){ l.fim=l.a.e<=B.s+EPS; l.ev=l.fim?l.a.e:l.a.s; if(l.ev>max)max=l.ev; });
-      ls.forEach(function(l){ if(l.ev>=max-EPS){ l.guia=true; var v=trfOnde(l.a,B.s,l.a.z); t=(t==null)?v:Math.max(t,v); } });
+      ls.forEach(function(l){ if(l.ev>=max-EPS){ l.guia=true; leva(trfOnde(l.a,B.s,l.a.z),l); } });
       if(t==null)t=B.s;
       ls.forEach(function(l){
         if(l.guia)return;
-        if(l.fim){ t=Math.max(t,l.a.z.e); return; }
-        var v=trfOnde(l.a,B.s,l.a.z); if(v>B.s+EPS)t=Math.max(t,v);   // o que está em andamento só segura se atrasou
-        t=Math.max(t,l.a.z.s);
-      });
-      B.z=trfAnda(B,Math.max(0,t),f,fator);
-      /* Começo quebrado só faz sentido encostado na própria equipe (ela parou no meio da semana).
-       * Fora disso o desenho é por semana inteira, como foi montado. */
-      var tq=(tm&&!B.forca)?trfOnde(tm,Math.min(B.s,tm.e),tm.n):null;
-      if(tq!=null&&Math.abs(t-trfOnde(tm,Math.min(B.s,tm.e),tm.z))<0.02)t=tq; else t=Math.round(t);
-      if(tq!=null)t=Math.max(t,tq);
-      ls.forEach(function(l){
-        var A=l.a; if(l.eq)return;
-        if(l.pred&&par){ if(B.w0>=A.w0+lag)t=Math.max(t,Math.floor(A.n.s+1e-6)+lag); return; }
-        var folga=l.pred?lag:0;
-        if(B.w0>A.wf+folga){ l.dura=folga; t=Math.max(t,Math.ceil(A.n.e-1e-6)+folga); }
+        if(l.fim){ leva(l.a.z.e,l); return; }
+        var v=trfOnde(l.a,B.s,l.a.z); if(v>B.s+EPS)leva(v,l);   // o que está em andamento só segura se atrasou
+        leva(l.a.z.s,l);
       });
       t=Math.max(0,t);
-      B.n=trfAnda(B,t,f,fator); B.lig=ls;
-      eq[ke]=B; (lote[B.li]||(lote[B.li]=[])).push(B);
+      B.por=(quem&&Math.abs(t-B.s)>=0.5)?(quem.a.si===B.si?(quem.a.por==null?null:quem.a.por):quem.a.si):null;
+      B.z=trfAnda(B,t,f,fator);
+      /* No desenho o bloco anda em semanas inteiras a partir de onde estava: fração de semana não
+       * desloca ninguém, e quem não foi atingido fica exatamente no lugar. A sobra de quem vem
+       * antes divide a semana com ele. Só a própria equipe é contínua (ela parou no meio da semana
+       * e segue dali), porque não faz dois lotes ao mesmo tempo. */
+      var n=B.s+Math.round(t-B.s);
+      if(tm&&!B.forca){
+        if(f!==1&&B.s-tm.e<0.02&&Math.abs(t-tm.z.e-(B.s-tm.e))<0.02)n=tm.n.e+Math.max(0,B.s-tm.e);
+        /* Lotes que a equipe divide numa semana só continuam dividindo: quem vem atrás não fica
+         * parado recebendo por cima quem andou. */
+        fila.forEach(function(A){ var v=(A.e>B.s+EPS)?trfOnde(A,B.s,A.n):A.n.e; if(v<=n+0.02)return; n=(f===1)?(B.s+Math.ceil(v-B.s-0.02)):v; });
+      }
+      if(!man)ls.forEach(function(l){            // no automático a predecessora é cobrada pelo motor, em semana fechada
+        var A=l.a; if(l.eq)return;
+        if(l.pred&&par){ if(B.w0>=A.w0+lag)n=Math.max(n,Math.floor(A.n.s+1e-6)+lag); return; }
+        var folga=l.pred?lag:0;
+        if(B.w0>A.wf+folga){ l.dura=folga; n=Math.max(n,Math.ceil(A.n.e-1e-6)+folga); }
+      });
+      n=Math.max(0,n);
+      B.n=trfAnda(B,n,f,fator); B.lig=ls; B.parado=!!(B.n.igual&&Math.abs(n-B.s)<1e-6);
+      fila.push(B); (lote[B.li]||(lote[B.li]=[])).push(B);
     });
+  }
+  /** Que serviço vem depois de qual, pelo desenho: {'a>b':1}. Começar antes num lote só pode ser
+   *  coincidência (uma drenagem adiantada não vira predecessora do corte); vira sequência quando
+   *  se repete em pelo menos 80% dos lotes que têm os dois. Com menos de três lotes, só conta se
+   *  também for a ordem do cadastro de serviços. */
+  function trfSequencia(blocos,pred){
+    var ini={}, n={}, out={};
+    blocos.forEach(function(B){ var l=ini[B.li]||(ini[B.li]={}); if(l[B.si]==null||B.s<l[B.si])l[B.si]=B.s; });
+    Object.keys(ini).forEach(function(li){
+      var l=ini[li], ks=Object.keys(l);
+      ks.forEach(function(a){ ks.forEach(function(b){ if(l[a]<l[b]-0.01)n[a+'>'+b]=(n[a+'>'+b]||0)+1; }); });
+    });
+    Object.keys(n).forEach(function(k){
+      var p=k.split('>'), a=+p[0], b=+p[1], v=n[k], c=n[b+'>'+a]||0;
+      if(pred[a][SERV[b].id])return;                       // o cadastro diz o contrário
+      if(v>=3?(v>=4*c):(c===0&&a<b))out[k]=1;
+    });
+    return out;
   }
   /** Quantidades por semana arredondadas para baixo, com o resto na última semana, que é a que tem
    *  folga: para cima estouraria a equipe numa semana cheia. As casas saem do tamanho da produção
@@ -27171,17 +27214,24 @@
   function trfCasas(B){ return B.prod>=1000?100:(B.prod>=20?1000:10000); }
   function trfFix(B){
     var ws=Object.keys(B.n.wq).map(Number).sort(function(a,b){ return a-b; }), out={}, soma=0, k=trfCasas(B);
-    if(B.n.igual){ ws.forEach(function(w){ out[w]=B.n.wq[w]; }); return out; }
-    var tot=0, min=B.prod*0.005, i; ws.forEach(function(w){ tot+=B.n.wq[w]; });
+    if(B.n.igual){ ws.forEach(function(w){ out[w]=B.n.wq[w]; }); return trfZeros(out); }
+    var tot=0, mx=0, min, i; ws.forEach(function(w){ tot+=B.n.wq[w]; mx=Math.max(mx,B.n.wq[w]); });
+    min=Math.min(B.prod,mx)*0.005;             // a régua é o ritmo do próprio bloco: há lote com 1 por semana só para marcar lugar
     // ponta de semana que não chega a meio por cento da equipe não vira mais uma semana no desenho
     var q=ws.map(function(w){ return B.n.wq[w]; });
-    while(q.length>1&&q[0]<min){ q[1]+=q.shift(); ws.shift(); }
+    while(q.length>1&&q[0]<min){ i=q.shift(); q[0]+=i; ws.shift(); }
     while(q.length>1&&q[q.length-1]<min){ i=q.pop(); q[q.length-1]+=i; ws.pop(); }
     ws.forEach(function(w,j){
       var v=(j===ws.length-1)?Math.ceil((tot-soma)*k-1e-6)/k:Math.floor(q[j]*k+1e-6)/k;
       if(v>0){ out[w]=v; soma+=v; }
     });
-    return out;
+    return trfZeros(out);
+  }
+  /** Semana parada no meio do bloco vai com zero escrito: em branco, o motor produziria nela. */
+  function trfZeros(o){
+    var ws=Object.keys(o).map(Number), a=Math.min.apply(null,ws), b=Math.max.apply(null,ws);
+    for(var w=a;w<b;w++)if(!(w in o))o[w]=0;
+    return o;
   }
   /** Semanas digitadas que somariam mais do que a equipe faz: o excesso passa para a semana
    *  seguinte, em cadeia. `usado` é o que os blocos anteriores da equipe já tomaram. */
@@ -27199,28 +27249,57 @@
     return mudou?out:fix;
   }
   function trfAnda1(fix,d){ var o={}; Object.keys(fix).forEach(function(w){ o[+w+d]=fix[w]; }); return o; }
+  /** Modo manual: grava o plano e confere com o motor. Bloco parado vai como estava. Onde o motor
+   *  não repete a conta (lote repartido entre equipes, equipe sobrecarregada de propósito), as
+   *  semanas daquele lote × serviço vão digitadas; se ainda assim ele empurrar, posição forçada. */
+  function trfGravaManual(X){
+    var gr={}, plano=[], MAX=30;
+    X.blocos.forEach(function(B){
+      var it=B.it, p={id:B.id,li:B.li,si:B.si,team:B.team,ord:it.ord,ini:it.ini,fix:it.fix||null,forca:!!it.forca};
+      B.alvo=B.parado?null:trfFix(B);
+      if(!B.parado){ B.sem1=Math.min.apply(null,Object.keys(B.alvo).map(Number)); p.ini=B.sem1; p.fix=B.fix?B.alvo:null; }
+      B.p=p; plano.push(p);
+      var k=B.li+'::'+B.si, g=gr[k]||(gr[k]={k:k,si:B.si,bl:[],nivel:0,s:1e9}); g.bl.push(B); g.s=Math.min(g.s,B.n.s);
+    });
+    var grupos=Object.keys(gr).map(function(k){ return gr[k]; }).sort(function(a,b){ return a.s-b.s; });
+    var errado=function(B,g){
+      if(!g)return true;
+      if(!B.parado&&!B.fix&&!B.p.fix)               // calculado: o motor reparte a semana do jeito dele
+        return Math.abs(g.startPos-B.n.s)>0.35||Math.abs(g.endPos-B.n.e)>0.35;
+      var alvo=B.alvo||trfAlvoDe(B), mx=0, v={}, ruim=false; Object.keys(alvo).forEach(function(w){ mx=Math.max(mx,alvo[w]); });
+      var tol=Math.max(0.02,Math.min(B.prod,mx)*0.01);
+      (g.wq||[]).forEach(function(q,i){ if(q>0)v[g.start+i]=q; });
+      Object.keys(alvo).forEach(function(w){ if(Math.abs((v[w]||0)-alvo[w])>tol)ruim=true; delete v[w]; });
+      Object.keys(v).forEach(function(w){ if(v[w]>tol)ruim=true; });
+      return ruim;
+    };
+    for(var passo=0;passo<=MAX;passo++){
+      var sf=OFI_SEM_FATIA, M={}, visto={}, mexeu=false;
+      ofiCalc(plano).forEach(function(g){ M[g.id]=g; }); OFI_SEM_FATIA=sf;
+      grupos.forEach(function(G){
+        if(G.nivel>=2||!G.bl.some(function(B){ return errado(B,M[B.id]); }))return;
+        // um erro desloca a fila inteira da equipe: acerta o primeiro de cada serviço e confere de novo
+        if(passo<MAX-6&&(visto[G.si]||0)>=1+passo)return; visto[G.si]=(visto[G.si]||0)+1;
+        G.nivel++; mexeu=true;
+        G.bl.forEach(function(B){
+          B.p.fix=B.alvo||trfAlvoDe(B); B.p.ini=Math.min.apply(null,Object.keys(B.p.fix).map(Number));
+          if(G.nivel===2)B.p.forca=true;
+        });
+      });
+      X.passos=passo; if(!mexeu)break;
+    }
+    tcmGravaPlano(plano);
+  }
+  function trfAlvoDe(B){ var o={}; (B.wq||[]).forEach(function(q,i){ if(q>1e-9)o[B.start+i]=q; }); return trfZeros(o); }
   /** Grava as posições novas em OVR (dentro do retrato novo) e acerta o que sobrar fora de ordem. */
   function trfGrava(X){
     var periods=calRainPeriods(), wc={};
-    /* Lote dividido entre equipes, num serviço que também tem semanas digitadas: o motor repartiria
-     * o lote de novo em volta das semanas fixas, e a fatia de cada equipe andaria. Ali as semanas
-     * vão gravadas, com a divisão que o desenho de origem tinha. */
-    if(X.man){
-      var dig={}, eqs={}; X.blocos.forEach(function(B){ if(B.fix)dig[B.si]=1; var k=B.li+'::'+B.si; eqs[k]=(eqs[k]||0)+1; });
-      X.blocos.forEach(function(B){ if(dig[B.si]&&eqs[B.li+'::'+B.si]>1)B.fix=true; });
-    }
+    if(X.man){ trfGravaManual(X); return; }
     X.blocos.forEach(function(B){ B.ini=Math.floor(B.n.s+1e-6)+1; B.nfix=B.fix?trfFix(B):null;
       if(B.nfix){ var k=Object.keys(B.nfix).map(Number); if(k.length)B.ini=Math.min.apply(null,k); } });
     var ordem=X.blocos.slice().sort(function(a,b){ return (a.n.s-b.n.s)||(a.ord-b.ord)||(a.i-b.i); });
     var aplica, le;
-    if(X.man){
-      var plano=ordem.map(function(B,i){ var p={id:B.id,li:B.li,si:B.si,team:B.team,ini:B.ini,ord:i,fix:B.nfix,
-        forca:B.forca||!!(B.cheio&&B.nfix)}; B.p=p; return p; });   // a sobrecarga da origem só se mantém forçada: solto, o motor empurraria o bloco inteiro
-      /* Equipe colocada que não recebia nada na origem (as outras fechavam o lote antes) fica de
-       * fora: com as durações novas ela passaria a receber uma fatia, e a divisão do lote mudaria. */
-      aplica=function(B){ B.p.ini=B.ini; B.p.fix=B.nfix; };
-      le=function(){ var sf=OFI_SEM_FATIA, m={}; ofiCalc(plano).forEach(function(g){ m[g.id]=g; }); OFI_SEM_FATIA=sf; return m; };
-    } else {
+    {
       var pins={}, usados={};
       ordem.forEach(function(B){
         var k=ovrKey(B.li,B.si), o=k&&OVR[k]; if(!o)return;
@@ -27286,8 +27365,7 @@
       });
       X.passos=passo; if(!mexeu)break;
     }
-    if(X.man)tcmGravaPlano(plano);
-    else Object.keys(OVR).forEach(function(k){ if(OVR[k]&&OVR[k].novo)delete OVR[k].novo; });
+    Object.keys(OVR).forEach(function(k){ if(OVR[k]&&OVR[k].novo)delete OVR[k].novo; });
   }
   /** Resumo de um cronograma por serviço, para as tabelas e a curva. */
   /** Semanas em que a equipe recebe mais do que produz: [{si,team,w,x}], da maior sobrecarga para a
@@ -27333,12 +27411,17 @@
       R.lotes={}; X.segs.forEach(function(g){ var k=g.li+'::'+g.si; R.lotes[k]=(R.lotes[k]||0)+trfSoma(g); });
     });
     R.limpos=muda?trfEscala(novo,fat):0;
-    if(muda)withSnapshot(novo,function(){ trfPosiciona(X.blocos,fat,regra); trfGrava(X); novo.ovr=OVR; });
+    if(muda)withSnapshot(novo,function(){ trfPosiciona(X.blocos,fat,regra,X.man); trfGrava(X); novo.ovr=OVR; });
     var segs=muda?scheduleWithSnapshot(novo):X.segs;
     withSnapshot(novo,function(){ R.depois=trfResumo(segs,peso); R.depois.sobre=X.man?trfSobre(segs):[]; R.depois.prod=SERV.map(function(s){ return trfProd(s); }); });
     /* A quantidade é da obra, não do ritmo: se algum lote perder ou ganhar quantidade, avisa. */
     var l2={}; segs.forEach(function(g){ var k=g.li+'::'+g.si; l2[k]=(l2[k]||0)+trfSoma(g); });
     R.dif=Object.keys(R.lotes).concat(Object.keys(l2)).filter(function(k,i,a){ return a.indexOf(k)===i&&Math.abs((l2[k]||0)-(R.lotes[k]||0))>Math.max(0.05,(R.lotes[k]||0)*0.001); });
+    /* Por que cada serviço andou: de quem veio o empurrão, do mais frequente para o menos. */
+    R.por={}; if(muda&&X.man){
+      var qp={}; X.blocos.forEach(function(B){ if(B.por==null||B.por===B.si||!B.n||Math.abs(B.n.s-B.s)<0.5)return; var m=qp[B.si]||(qp[B.si]={}); m[B.por]=(m[B.por]||0)+1; });
+      Object.keys(qp).forEach(function(k){ R.por[k]=Object.keys(qp[k]).map(Number).sort(function(a,b){ return qp[k][b]-qp[k][a]; }); });
+    }
     R.snap=novo; R.segs=segs; R.segsAntes=X.segs; R.fat=fat; R.muda=muda; R.man=X.man; R.passos=X.passos||0;
     return R;
   }
@@ -27384,7 +27467,7 @@
           '<button class="subtab'+(T.dir==='exe'?' active':'')+'" data-trfdir="exe">Contratual → Executivo</button></div></div>'+
         '<div style="min-width:0;max-width:100%"><div class="note" style="margin-bottom:4px">Cronograma de origem</div><select class="esel" id="trfOrig" style="max-width:100%;width:340px">'+ops+'</select></div>'+
         '<div><div class="note" style="margin-bottom:4px">O que vem depois acompanha</div><select class="esel" id="trfRegra" title="No modo manual: quem é empurrado quando um serviço muda de duração. No automático, os lotes não fixados seguem sempre as predecessoras do cadastro.">'+
-          '<option value="desenho"'+(T.regra==='desenho'?' selected':'')+'>pela sequência desenhada no lote</option>'+
+          '<option value="desenho"'+(T.regra==='desenho'?' selected':'')+'>pela sequência que se repete nos lotes</option>'+
           '<option value="cadastro"'+(T.regra==='cadastro'?' selected':'')+'>só pelas predecessoras cadastradas</option></select></div>'+
       '</div>'+
       '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:14px;padding-top:12px;border-top:1px solid var(--line)">'+
@@ -27420,12 +27503,12 @@
     if(comp)av.push('Em equipe compartilhada, o limite do conjunto acompanha o maior percentual entre os serviços do grupo.');
     var linhas=R.serv.map(function(s,i){
       var a=A.por[i], d=D.por[i]; if(!a)return '';
-      var pct=+T.pct[s.id]||0, da=a.fim-a.ini+1, dd=d?(d.fim-d.ini+1):0, df=d?(d.fim-a.fim):0;
-      return '<tr><td style="white-space:nowrap"><span class="swatch" style="background:'+s.hex+'"></span> '+escAttr(s.n)+'</td>'+
+      var pct=+T.pct[s.id]||0, da=a.fim-a.ini+1, dd=d?(d.fim-d.ini+1):0, df=d?(d.fim-a.fim):0, q=(R.por&&R.por[i])||[];
+      return '<tr><td style="white-space:nowrap"><span class="swatch" style="background:'+s.hex+'"></span> '+escAttr(s.n)+(q.length?('<div class="note" style="font-size:11px;margin-left:20px">movido por '+q.slice(0,2).map(function(x){ return escAttr(R.serv[x].n); }).join(' e ')+(q.length>2?(' e mais '+(q.length-2)):'')+'</div>'):'')+'</td>'+
         '<td class="r"><input class="einp" type="number" step="1" min="-90" max="300" data-trfpct="'+escAttr(s.id)+'" value="'+pct+'" style="width:72px;text-align:right" aria-label="Percentual de '+escAttr(s.n)+'"></td>'+
         '<td class="r mono">'+trfProdTxt(A.prod[i])+'</td><td class="r mono"'+(pct?' style="font-weight:700"':'')+'>'+trfProdTxt(D.prod[i])+'</td><td>'+escAttr(s.u)+'/sem</td>'+
         '<td class="r mono">'+da+'</td><td class="r mono">'+dd+'</td>'+
-        '<td class="mono">'+a.ri+' a '+a.rf+'</td><td class="mono">'+(d?(d.ri+' a '+d.rf):'—')+'</td>'+
+        '<td class="mono" style="white-space:nowrap">'+a.ri+' a '+a.rf+'</td><td class="mono" style="white-space:nowrap">'+(d?(d.ri+' a '+d.rf):'—')+'</td>'+
         '<td class="r mono" style="color:'+trfCorDif(df)+'">'+(df?trfDifTxt(df):'—')+'</td></tr>';
     });
     var tabela='<div class="card" style="margin-bottom:14px"><div class="eyebrow" style="margin-bottom:2px">Produção por serviço</div>'+
