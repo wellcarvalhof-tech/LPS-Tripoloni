@@ -13620,6 +13620,47 @@
     if(I.con)out.splice(1,0,['crit',REP_COR.lb,'Contratual acumulado',S.lbAc==null?'—':(fmtDec(S.lbAc,1)+'%'),'IDP '+repIdpTxt(I.idpCon)]);
     return out;
   }
+  /** Curva do serviço abaixo do previsto com produção que já passou do cadastro: quem lê o gráfico
+   *  entende que a obra parou, e não parou. Devolve {forte,texto,tudo,abertos}, ou null.
+   *  Mede quanto da diferença é excedente antes de falar: só diz que é o motivo quando ele cobre a
+   *  diferença inteira; cobrindo parte, diz quanto; abaixo de 5% dela não diz nada, porque aí o
+   *  motivo é outro e a mensagem esconderia produção baixa. */
+  function repAvisoExced(S,d,sel){
+    var dif=S.prevAc-S.realAc;
+    if(!avRegra()||typeof sel!=='number'||dif<0.05)return null;
+    var mons=mondaysDoPlano(d.tw+1), prox=d.wRef<d.tw?mons[d.wRef+1]:null;
+    var x=avExcedente(SERV[sel].id,prox?prox.toISOString().slice(0,10):'9999-12-31',avDesde(mons[1]),lotInView);
+    if(!(x.lotes||x.semLotes))return null;
+    var tot=0; LOTS.forEach(function(_,li){ if(lotInView(li))tot+=orcNum((QTY[li]||[])[sel])||0; });
+    /* Com o histórico do orçamento a curva está em outra régua: pelo contrato dá para converter;
+     * sem ele, não, e aí a mensagem fica só na quantidade. */
+    var fator=1;
+    if(curvaHistFonte()==='orcamento'){
+      var BE=curvaBaseExecutada();
+      fator=BE?(1-(BE.pct[sel]||0)):(orcHistRealPorServico()?null:1);
+    }
+    var pp=(fator!=null&&tot>0)?(100*fator*x.eq/tot):null;
+    if(pp!=null&&pp<0.05*dif)return null;
+    var un=SERV[sel].u||'', nL=function(n){ return n+(n===1?' lote':' lotes'); }, tudo=pp!=null&&pp>=dif-0.05;
+    var onde=x.lotes?('a quantidade já superou a prevista em '+nL(x.lotes)):('há produção em '+nL(x.semLotes)+' sem quantidade cadastrada');
+    /* Só diz que está produzindo com apontamento na semana de referência ou nas duas antes dela. */
+    var ativa=S.sem.slice(-3).some(function(s){ return s.real>0; });
+    var forte=tudo
+      ? (ativa?('A obra está produzindo: '+onde+', por isso a curva não avança.'):(onde.charAt(0).toUpperCase()+onde.slice(1)+', por isso a curva está abaixo do previsto.'))
+      : (pp==null?('Parte da produção não aparece na curva: '+onde+'.'):('Parte da diferença não é falta de produção: '+onde+', e a curva não avança com esse excedente.'));
+    var partes=[];
+    if(x.lotes)partes.push(fmtBR(Math.round(x.q))+' '+un+' além do cadastro');
+    if(x.semLotes)partes.push(fmtBR(Math.round(x.semQ))+' '+un+' em '+nL(x.semLotes)+' sem quantidade cadastrada');
+    var texto='Foram '+partes.join(' e ')+', que não contam no avanço.';
+    if(tudo)texto+=' Contando toda a produção, o realizado seria '+repPct(S.realAc+pp)+' (previsto: '+repPct(S.prevAc)+').';
+    else if(pp!=null)texto+=' Isso responde por '+fmtDec(pp,1)+' dos '+fmtDec(dif,1)+' pp; o restante é produção menor que a prevista.';
+    return {forte:forte,texto:texto,tudo:tudo,abertos:x.abertos,pp:pp,dif:dif};
+  }
+  function repAvisoHTML(A){
+    if(!A)return '';
+    return '<div class="banner" style="margin:0 0 10px;border-color:var(--warn)"><div><b>'+escAttr(A.forte)+'</b> '+escAttr(A.texto)+
+      (A.abertos?' <button class="btn" data-iravanco="1" style="padding:3px 10px;font-size:11.5px;margin-left:6px">Ver pendências</button>':'')+'</div></div>';
+  }
   /** Os números do histograma em cartões: os acumulados e o IAH de cada recorte. */
   function repCartoesHist(g,d){
     var n=g.n, tp=g.totP[n-1], tr=g.totR[n-1], iah=function(rot,p,r,sub){
@@ -13926,7 +13967,7 @@
   function repCurvaCard(d,sel,titulo,idSvg){
     var S=repSerie(d,sel); if(!S)return '';
     var I=repPrazo(d,sel), L=repLargServ(d);
-    return '<div class="card" style="margin-bottom:12px"><div class="eyebrow" style="margin-bottom:6px">'+escAttr(titulo)+'</div>'+repKpis(repCartoesServ(S,I,d))+
+    return '<div class="card" style="margin-bottom:12px"><div class="eyebrow" style="margin-bottom:6px">'+escAttr(titulo)+'</div>'+repKpis(repCartoesServ(S,I,d))+repAvisoHTML(repAvisoExced(S,d,sel))+
       '<div class="grid" style="gap:12px;align-items:start;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr))">'+
         '<div><div class="note" style="margin:0 0 4px">Avanço acumulado (%) — realizado até '+d.labRef+'</div>'+
           '<svg class="chart" id="'+idSvg+'" viewBox="0 0 '+L+' 220" style="width:100%;height:auto"></svg>'+repLegendaCurva(I)+'</div>'+
@@ -14248,9 +14289,18 @@
     var id=10, rels=[];
     var graf=function(i,x,y,w,h){ rels.push({tipo:'chart',i:i}); corpo+=pxGraficoFrame(id++,x,y,w,h,'rId'+(rels.length+1)); };
     var cartoes=repCartoesServ(S,I,d); corpo+=repCartoesPx(id,cartoes); id+=5*cartoes.length;
-    corpo+=pxTituloBloco(id++,PXG.esqX,pxCm(5.7),PXG.esqW,'Curva S',' — avanço acumulado (%)');
-    graf(repGrafCurva(deck,I,d,10),PXG.esqX,pxCm(6.4),PXG.esqW,pxCm(12.1));
-    corpo+=pxTituloBloco(id++,PXG.dirX,pxCm(5.7),PXG.dirW,'Produção',' por semana ('+S.un+')'+(S.qtd?' · previsto do tempo-caminho':''));
+    /* A mensagem entra entre os cartões e os gráficos, que descem e encolhem o que ela ocupa. */
+    var A=repAvisoExced(S,d,sel), dy=0;
+    if(A){
+      var hA=pxCm(A.texto.length>165?1.6:1.2), yA=pxCm(5.65);
+      dy=hA+pxCm(0.15);
+      corpo+=pxRet(id++,PXG.regX,yA,PXG.regW,hA,'FFF6DF',{borda:'EBD9A6'})+pxRet(id++,PXG.regX,yA,pxCm(0.12),hA,'C98A1B')+
+        pxTexto(id++,PXG.regX+pxCm(0.25),yA,PXG.regW-pxCm(0.4),hA,[{txt:A.forte,sz:1100,b:true,cor:PXC.tinta},{txt:A.texto,sz:1000,cor:PXC.tinta}],{anchor:'ctr'});
+    }
+    var meio=Math.round(dy/2);
+    corpo+=pxTituloBloco(id++,PXG.esqX,pxCm(5.7)+dy,PXG.esqW,'Curva S',' — avanço acumulado (%)');
+    graf(repGrafCurva(deck,I,d,10),PXG.esqX,pxCm(6.4)+dy,PXG.esqW,pxCm(12.1)-dy);
+    corpo+=pxTituloBloco(id++,PXG.dirX,pxCm(5.7)+dy,PXG.dirW,'Produção',' por semana ('+S.un+')'+(S.qtd?' · previsto do tempo-caminho':''));
     var n=S.sem.length, fmtN=S.qtd?'#,##0':'0.0';
     var arr=function(v){ return v==null?null:(S.qtd?Math.round(v):Math.round(v*100)/100); };
     var bs=[
@@ -14258,9 +14308,9 @@
        rotulo:n<=12,corRotulo:PXC.tinta,posRotulo:'outEnd',szRotulo:n<=6?900:750,fmtRotulo:fmtN},
       {nome:'Previsto',tipo:'line',solida:true,marcador:true,cor:REP_COR.meta,vals:S.sem.map(function(x){ return arr(x.prev); })},
       {nome:'Média do realizado ('+S.fmt(S.media)+')',tipo:'line',solida:true,cor:REP_COR.media,vals:S.sem.map(function(_,i){ return i<S.iniMedia?null:arr(S.media); })}];
-    graf(deck.chart({cats:S.sem.map(function(x){ return x.lab; }),series:bs,numFmt:fmtN,limpo:true,szLegenda:900,semGrade:true,aba:'Semanas'}),PXG.dirX,pxCm(6.4),PXG.dirW,pxCm(5.6));
-    corpo+=pxTituloBloco(id++,PXG.dirX,pxCm(12.1),PXG.dirW,'IDP',' — Índice de Desempenho de Prazo, até '+d.labRef);
-    if(repIdpTem(I))graf(repGrafIdp(deck,I),PXG.dirX,pxCm(12.8),PXG.dirW,pxCm(5.7));
+    graf(deck.chart({cats:S.sem.map(function(x){ return x.lab; }),series:bs,numFmt:fmtN,limpo:true,szLegenda:900,semGrade:true,aba:'Semanas'}),PXG.dirX,pxCm(6.4)+dy,PXG.dirW,pxCm(5.6)-meio);
+    corpo+=pxTituloBloco(id++,PXG.dirX,pxCm(12.1)+dy-meio,PXG.dirW,'IDP',' — Índice de Desempenho de Prazo, até '+d.labRef);
+    if(repIdpTem(I))graf(repGrafIdp(deck,I),PXG.dirX,pxCm(12.8)+dy-meio,PXG.dirW,pxCm(5.7)-dy+meio);
     else corpo+=pxTexto(id++,PXG.dirX,pxCm(14.6),PXG.dirW,pxCm(1),REP_SEM_IDP,{sz:1000,cor:PXC.fraca,anchor:'ctr'});
     deck.add(corpo,rels);
   }
@@ -26037,14 +26087,35 @@
       return avFrac(ev?tudo:desde,g.cad,ev)*g.cad;
     });
   }
+  /** De quando contam os lançamentos de um lote sem marcação: a semana 1, ou antes dela se a obra
+   *  escolheu assim na Curva S. */
+  function avDesde(seg1){
+    var de=seg1?seg1.toISOString().slice(0,10):null, esc=iniEscolhido();
+    return (de&&esc&&esc<de)?esc:de;
+  }
+  /** O que foi produzido num serviço e não vira avanço, até o limite (data exclusiva): o que passou
+   *  da quantidade do lote — a cadastrada, ou a final estimada se há % informado — e o que está em
+   *  lote sem quantidade. `eq` é tudo o que ficou retido, na quantidade da curva. */
+  function avExcedente(servId,lim,de,okLi){
+    var x={q:0,lotes:0,eq:0,abertos:0,semQ:0,semLotes:0};
+    avGrupos(okLi,servId).forEach(function(g){
+      var ev=avEvento(g.evs,lim), q=0;
+      g.prod.forEach(function(p){ if(p.d<lim&&(ev||!de||p.d>=de))q+=p.q; });
+      if(!(q>0))return;
+      if(!(g.cad>0)){ x.semQ+=q; x.semLotes++; x.eq+=q; x.abertos++; return; }
+      var ref=(ev&&ev.tipo==='final'&&ev.qf>0)?ev.qf:g.cad, fora=q-avFrac(q,g.cad,ev)*ref;
+      if(fora>0)x.eq+=fora*g.cad/ref;
+      if(q>ref*1.0005){ x.q+=q-ref; x.lotes++; if(!ev||ev.tipo!=='concluido')x.abertos++; }
+    });
+    return x;
+  }
   /** Equivalente por semana do plano e serviço: o formato do realizado da Curva S. O incremento
    *  pode ser negativo na semana em que a obra corrige o % para baixo. */
   function avEquivSemanal(tw,okLi){
     var out=[]; for(var w=0;w<=tw;w++)out[w]=SERV.map(function(){ return 0; });
     var mons=mondaysDoPlano(tw+1), lims=[], iso=function(d){ return d.toISOString().slice(0,10); };
     for(var w2=1;w2<=tw;w2++)lims.push(w2<tw&&mons[w2+1]?iso(mons[w2+1]):'9999-12-31');
-    var de=mons[1]?iso(mons[1]):null, esc=iniEscolhido();
-    if(de&&esc&&esc<de)de=esc;
+    var de=avDesde(mons[1]);
     avGrupos(okLi).forEach(function(g){
       if(!(g.cad>0))return;
       var s=avSerie(g,lims,de), ant=0;
