@@ -14967,22 +14967,25 @@
     {k:'resp', lab:'Responsável',todos:'Todos os responsáveis',v:function(r){ return r.responsavel||''; },nome:function(x){ return x||'(sem responsável)'; }},
     {k:'env',  lab:'Envio',      todos:'Envio e resposta',     v:function(r){ return envEstado(r); },     nome:function(x){ return ENV_EST[x]||x; }}];
   /** Valores que o filtro oferece, com quantas restrições cada um tem. Situação e categoria saem
-   *  na ordem da legenda; setor e responsável, em ordem alfabética, com o "sem" no fim. */
+   *  na ordem da legenda; setor e responsável, em ordem alfabética, com o "sem" no fim.
+   *  Em cascata, como no filtro do Excel: conta só as linhas que passam nos OUTROS filtros e na
+   *  busca — o próprio filtro não se restringe, senão não daria para marcar mais de um. */
   function mpFOpcoes(f){
-    var n={}; mpTodos().forEach(function(r){ var x=f.v(r); n[x]=(n[x]||0)+1; });
+    var n={}; mpFiltrada(f.k).forEach(function(r){ var x=f.v(r); n[x]=(n[x]||0)+1; });
     var ks;
     if(f.k==='sit')ks=MP_SIT_ORDEM.slice();
     else if(f.k==='cat'){
       ks=MP_CATS.map(function(c){ return c.id; });
       Object.keys(n).forEach(function(x){ if(ks.indexOf(x)<0)ks.push(x); });
     } else ks=Object.keys(n).sort(function(a,b){ return !a?1:(!b?-1:a.localeCompare(b,'pt-BR')); });
-    /* marcado que sumiu dos dados (alguém editou a última restrição daquele setor) continua na
-     * lista, senão o filtro ficaria valendo sem ter como desmarcar */
+    /* Sem nenhuma linha, a opção sai da lista. A marcada continua, em cinza no fim, senão o
+     * filtro ficaria valendo sem ter como desmarcar. */
+    ks=ks.filter(function(x){ return n[x]; });
     MP_F[f.k].forEach(function(x){ if(ks.indexOf(x)<0)ks.push(x); });
     return ks.map(function(x){ return {v:x,n:n[x]||0}; });
   }
   function mpFiltroHTML(f){
-    var sel=MP_F[f.k];
+    var sel=MP_F[f.k], ops=mpFOpcoes(f);
     var rot=!sel.length?f.todos:(sel.length===1?f.nome(sel[0]):(f.lab+': '+sel.length+' marcados'));
     return '<details class="mpMulti" data-mpfd="'+f.k+'" style="position:relative">'+
       '<summary class="esel" style="cursor:pointer;list-style:none;display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:150px;max-width:230px'+(sel.length?';border-color:var(--accent);font-weight:600':'')+'" title="'+escAttr(sel.length?sel.map(f.nome).join(', '):f.todos)+'">'+
@@ -14990,8 +14993,9 @@
       '<div data-mpfl="'+f.k+'" style="position:absolute;z-index:40;top:calc(100% + 2px);left:0;min-width:240px;max-width:320px;max-height:320px;overflow:auto;background:var(--surface);border:1px solid var(--line);border-radius:6px;padding:6px 10px;box-shadow:var(--shadow)">'+
         '<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin:2px 0 4px"><span class="note">Marque um ou mais</span>'+
           '<button class="btn" data-mpftodos="'+f.k+'" style="padding:2px 8px;font-size:11.5px"'+(sel.length?'':' disabled')+'>Todos</button></div>'+
-        mpFOpcoes(f).map(function(o){
-          return '<label style="display:flex;gap:7px;align-items:center;font-size:12.5px;padding:3px 0;cursor:pointer">'+
+        (ops.length?'':'<div class="note" style="padding:4px 0">Nenhuma opção com os outros filtros.</div>')+
+        ops.map(function(o){
+          return '<label style="display:flex;gap:7px;align-items:center;font-size:12.5px;padding:3px 0;cursor:pointer'+(o.n?'':';opacity:.55" title="Nenhum item com os outros filtros')+'">'+
             '<input type="checkbox" data-mpfm="'+f.k+'" value="'+escAttr(o.v)+'"'+(sel.indexOf(o.v)>=0?' checked':'')+'>'+
             '<span style="flex:1">'+escAttr(f.nome(o.v))+'</span><span class="note">'+o.n+'</span></label>';
         }).join('')+'</div></details>';
@@ -15024,12 +15028,13 @@
       });
     }
   }
-  function mpFiltrada(){
+  /** As linhas que passam nos filtros e na busca. `menos` = filtro a ignorar (ver mpFOpcoes). */
+  function mpFiltrada(menos){
     var q=(MP_F.q||'').toLowerCase();
     return mpTodos().filter(function(r){
       for(var i=0;i<MP_FILTROS.length;i++){
         var sel=MP_F[MP_FILTROS[i].k];
-        if(sel.length&&sel.indexOf(MP_FILTROS[i].v(r))<0)return false;
+        if(MP_FILTROS[i].k!==menos&&sel.length&&sel.indexOf(MP_FILTROS[i].v(r))<0)return false;
       }
       if(q&&((r.descricao||'')+' '+(r.codigo||'')).toLowerCase().indexOf(q)<0)return false;
       return true;
